@@ -36,6 +36,7 @@ import {
   normalizarWhatsApp,
   obterDiaSemanaAbrev
 } from '../utils/formatters';
+import { ParsedCsvLeadRow } from '../utils/leadCsv';
 import {
   executeDriveRequest,
   fetchFromGoogleDrive,
@@ -2037,6 +2038,189 @@ class StorageService {
     this.purgeLeadsByIds(trashedIds);
     this.log('AUDIT', 'LEADS_TRASH_EMPTIED', `${count} lead(s) removido(s) definitivamente ao limpar a lixeira.`);
     this.salvar(this.db);
+  }
+
+  public importLeadsBatch(
+    rows: ParsedCsvLeadRow[],
+    options: {
+      duplicateStrategy: 'UPSERT' | 'SKIP';
+      createCrmForNew?: boolean;
+      defaultResponsavelId?: string;
+      defaultEventoId?: string;
+    }
+  ): { created: number; updated: number; skipped: number } {
+    const nowIso = new Date().toISOString();
+    let created = 0;
+    let updated = 0;
+    let skipped = 0;
+
+    const eventoById = new Map(this.db.eventos.map(e => [e.id_evento.toLowerCase(), e]));
+    const eventoByName = new Map(this.db.eventos.map(e => [e.nome.trim().toLowerCase(), e]));
+    const userById = new Map((this.db.usuarios || []).map(u => [u.id_usuario.toLowerCase(), u]));
+    const userByName = new Map((this.db.usuarios || []).map(u => [u.nome.trim().toLowerCase(), u]));
+
+    const novosLeads: LeadEntity[] = [];
+    const novasOportunidades: CrmOportunidadeEntity[] = [];
+
+    for (const row of rows) {
+      if (!row.isValid) {
+        skipped++;
+        continue;
+      }
+
+      const rowZap = row.whatsapp ? normalizarWhatsApp(row.whatsapp) : '';
+      const rowEmail = (row.email || '').trim().toLowerCase();
+      const rowId = (row.id_lead || '').trim();
+
+      const resolvedEvent =
+        (row.origem_primeiro_evento ? eventoById.get(row.origem_primeiro_evento.trim().toLowerCase()) : undefined) ||
+        (row.evento_origem_nome ? eventoByName.get(row.evento_origem_nome.trim().toLowerCase()) : undefined) ||
+        (options.defaultEventoId ? eventoById.get(options.defaultEventoId.toLowerCase()) : undefined);
+
+      const resolvedUser =
+        (row.responsavel_id ? userById.get(row.responsavel_id.trim().toLowerCase()) : undefined) ||
+        (row.responsavel_nome ? userByName.get(row.responsavel_nome.trim().toLowerCase()) : undefined);
+
+      const responsavelId =
+        resolvedUser?.id_usuario ||
+        row.responsavel_id ||
+        options.defaultResponsavelId ||
+        resolvedEvent?.responsavel_id ||
+        'USR-001';
+
+      const origemEventoId =
+        resolvedEvent?.id_evento ||
+        row.origem_primeiro_evento ||
+        options.defaultEventoId ||
+        this.db.eventos[0]?.id_evento ||
+        '';
+
+      const extraTxt = row.extraNotes.length > 0 ? row.extraNotes.join(' | ') : '';
+      const mergedObs = [row.observacoes?.trim(), extraTxt]
+        .filter((part, idx, arr) => Boolean(part) && arr.indexOf(part) === idx)
+        .join('\n');
+
+      const existing = this.db.leads.find(
+        l =>
+          (rowId && l.id_lead.toLowerCase() === rowId.toLowerCase()) ||
+          (rowZap && normalizarWhatsApp(l.whatsapp) === rowZap) ||
+          (rowEmail && (l.email || '').trim().toLowerCase() === rowEmail)
+      );
+
+      if (existing) {
+        if (options.duplicateStrategy === 'SKIP') {
+          skipped++;
+          continue;
+        }
+
+        if (row.nome) existing.nome = row.nome;
+        if (rowZap) existing.whatsapp = rowZap;
+        if (rowEmail) existing.email = rowEmail;
+        if (row.empresa !== undefined) existing.empresa = row.empresa;
+        if (row.cargo !== undefined) existing.cargo = row.cargo;
+        if (row.local !== undefined) existing.local = row.local;
+        if (row.aluno_ganhador !== undefined) existing.aluno_ganhador = row.aluno_ganhador;
+        if (row.status_cliente) existing.status_cliente = row.status_cliente;
+        if (origemEventoId && !existing.origem_primeiro_evento) {
+          existing.origem_primeiro_evento = origemEventoId;
+        }
+        if (row.responsavel_id || resolvedUser) {
+          existing.responsavel_id = responsavelId;
+        }
+        if (typeof row.total_agendamentos === 'number') {
+          existing.total_agendamentos = row.total_agendamentos;
+        }
+        if (row.data_ultimo_agendamento) {
+          existing.data_ultimo_agendamento = row.data_ultimo_agendamento;
+        }
+        if (mergedObs) {
+          existing.observacoes = mergedObs;
+        }
+        if (typeof row.excluido === 'boolean') {
+          existing.excluido = row.excluido;
+          existing.excluido_em = row.excluido ? (row.excluido_em || nowIso) : undefined;
+        }
+        existing.atualizado_em = nowIso;
+        updated++;
+      } else {
+        let newId = rowId && !this.db.leads.some(l => l.id_lead === rowId) && !novosLeads.some(l => l.id_lead === rowId)
+          ? rowId
+          : `LED-${gerarCodigoAleatorio(6)}`;
+        while (this.db.leads.some(l => l.id_lead === newId) || novosLeads.some(l => l.id_lead === newId)) {
+          newId = `LED-${gerarCodigoAleatorio(6)}`;
+        }
+
+        const novoLead: LeadEntity = {
+          id_lead: newId,
+          nome: row.nome,
+          whatsapp: rowZap,
+          email: rowEmail,
+          empresa: row.empresa || undefined,
+          cargo: row.cargo || undefined,
+          local: row.local || undefined,
+          aluno_ganhador: row.aluno_ganhador || undefined,
+          status_cliente: row.status_cliente || 'LEAD',
+          origem_primeiro_evento: origemEventoId,
+          total_agendamentos: typeof row.total_agendamentos === 'number' ? row.total_agendamentos : 0,
+          data_ultimo_agendamento: row.data_ultimo_agendamento || nowIso,
+          responsavel_id: responsavelId,
+          observacoes: mergedObs || undefined,
+          excluido: row.excluido === true ? true : undefined,
+          excluido_em: row.excluido === true ? (row.excluido_em || nowIso) : undefined,
+          criado_em: row.criado_em || nowIso,
+          atualizado_em: nowIso
+        };
+
+        novosLeads.push(novoLead);
+        created++;
+
+        if (options.createCrmForNew && !novoLead.excluido) {
+          const valorMensal = Number(resolvedEvent?.produto_valor_mensal) || 0;
+          const parcelas = Math.max(1, Number(resolvedEvent?.produto_parcelas) || 1);
+          const valorProduto = Number(resolvedEvent?.produto_valor) || (valorMensal > 0 ? valorMensal * parcelas : 0);
+
+          novasOportunidades.push({
+            id_oportunidade: `CRM-${gerarCodigoAleatorio(6)}`,
+            id_lead: newId,
+            titulo: novoLead.nome,
+            produto_nome: resolvedEvent?.produto_nome || resolvedEvent?.nome || undefined,
+            produto_valor_mensal: valorMensal > 0 ? valorMensal : undefined,
+            produto_parcelas: valorMensal > 0 ? parcelas : undefined,
+            estagio: 'ENTRADA',
+            valor_estimado: valorProduto,
+            valor_fechado: 0,
+            responsavel_id: responsavelId,
+            data_proximo_followup: nowIso.slice(0, 10),
+            ordem_coluna: 1,
+            criado_em: nowIso,
+            atualizado_em: nowIso
+          });
+        }
+      }
+    }
+
+    if (novosLeads.length > 0) {
+      this.db.leads = [...novosLeads, ...this.db.leads];
+    }
+    if (novasOportunidades.length > 0) {
+      this.db.crm = [...novasOportunidades, ...this.db.crm];
+    }
+
+    if (created > 0 || updated > 0) {
+      this.log(
+        'AUDIT',
+        'LEADS_CSV_IMPORTED',
+        `Importação CSV concluída: ${created} criado(s), ${updated} atualizado(s), ${skipped} ignorado(s).`
+      );
+      this.adicionarNotificacao(
+        'LEAD',
+        'Importação de Leads via CSV',
+        `${created} novo(s) lead(s) importado(s) e ${updated} atualizado(s) com sucesso.`
+      );
+      this.salvar(this.db);
+    }
+
+    return { created, updated, skipped };
   }
 
   public updateConfig(chave: string, valor: string) {

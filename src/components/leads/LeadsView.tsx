@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { storage } from '../../services/storageService';
 import { getLoggedInUser, podeAcessarTodoCrm } from '../../services/authService';
 import { LeadEntity, StatusClienteLead, UsuarioEntity } from '../../types/database';
@@ -12,6 +12,13 @@ import {
   sanitizarEmailInput,
   isEmailValido
 } from '../../utils/formatters';
+import {
+  buildLeadsCsvContent,
+  buildLeadsCsvTemplate,
+  CsvParseResult,
+  downloadCsvFile,
+  parseLeadsCsvText
+} from '../../utils/leadCsv';
 import {
   Users,
   Search,
@@ -31,7 +38,10 @@ import {
   Award,
   Tag,
   UserCheck,
-  MapPin
+  MapPin,
+  Download,
+  Upload,
+  CheckCircle2
 } from 'lucide-react';
 
 export const LeadsView: React.FC = () => {
@@ -78,6 +88,17 @@ export const LeadsView: React.FC = () => {
   const [confirmPurgeId, setConfirmPurgeId] = useState<string | null>(null);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
   const [ultimoMovidoLixeira, setUltimoMovidoLixeira] = useState<LeadEntity | null>(null);
+  const [csvFeedback, setCsvFeedback] = useState<{ tipo: 'sucesso' | 'erro'; texto: string } | null>(null);
+
+  // Modal e estados de Importação CSV
+  const [modalImportCsvOpen, setModalImportCsvOpen] = useState(false);
+  const [csvFileName, setCsvFileName] = useState('');
+  const [csvParseResult, setCsvParseResult] = useState<CsvParseResult | null>(null);
+  const [csvImportError, setCsvImportError] = useState<string | null>(null);
+  const [duplicateStrategy, setDuplicateStrategy] = useState<'UPSERT' | 'SKIP'>('UPSERT');
+  const [createCrmForNew, setCreateCrmForNew] = useState(false);
+  const [defaultEventoImportId, setDefaultEventoImportId] = useState('');
+  const csvFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Estados de Edição do Lead
   const [editNome, setEditNome] = useState('');
@@ -267,6 +288,85 @@ export const LeadsView: React.FC = () => {
     return db.respostas.filter(r => r.id_lead === leadSelecionado.id_lead);
   }, [leadSelecionado, db.respostas]);
 
+  const handleExportCsv = () => {
+    const listaExportar = leadsFiltrados;
+    if (listaExportar.length === 0) {
+      setCsvFeedback({
+        tipo: 'erro',
+        texto: 'Não há leads para exportar com os filtros atuais.'
+      });
+      return;
+    }
+
+    const csvContent = buildLeadsCsvContent({
+      leads: listaExportar,
+      eventos: db.eventos,
+      usuarios: db.usuarios || [],
+      crm: db.crm,
+      agendamentos: db.agendamentos,
+      respostas: db.respostas,
+      campos: db.campos_formulario
+    });
+
+    const today = new Date().toISOString().slice(0, 10);
+    const suffix = abaAtiva === 'LIXEIRA' ? 'lixeira' : 'completo';
+    downloadCsvFile(`leads_agenda_ativa_${suffix}_${today}.csv`, csvContent);
+    setCsvFeedback({
+      tipo: 'sucesso',
+      texto: `${listaExportar.length} lead(s) exportado(s) em CSV com todos os dados cadastrais, eventos, CRM, agendamentos e respostas.`
+    });
+  };
+
+  const handleOpenImportModal = () => {
+    setCsvFileName('');
+    setCsvParseResult(null);
+    setCsvImportError(null);
+    setDuplicateStrategy('UPSERT');
+    setCreateCrmForNew(false);
+    setDefaultEventoImportId(eventoFiltro !== 'todos' ? eventoFiltro : (db.eventos[0]?.id_evento || ''));
+    setModalImportCsvOpen(true);
+  };
+
+  const handleProcessCsvFile = async (file: File) => {
+    setCsvImportError(null);
+    setCsvFileName(file.name);
+    try {
+      const text = await file.text();
+      const parsed = parseLeadsCsvText(text);
+      if (parsed.rows.length === 0) {
+        setCsvParseResult(null);
+        setCsvImportError('O arquivo CSV está vazio ou não contém linhas de dados após o cabeçalho.');
+        return;
+      }
+      setCsvParseResult(parsed);
+    } catch (err: any) {
+      setCsvParseResult(null);
+      setCsvImportError(err?.message || 'Não foi possível ler o arquivo CSV selecionado.');
+    }
+  };
+
+  const handleConfirmImportCsv = () => {
+    if (!csvParseResult || csvParseResult.validRows.length === 0) {
+      setCsvImportError('Nenhuma linha válida encontrada para importar.');
+      return;
+    }
+
+    const summary = storage.importLeadsBatch(csvParseResult.rows, {
+      duplicateStrategy,
+      createCrmForNew,
+      defaultResponsavelId: currentUser.id_usuario || 'USR-001',
+      defaultEventoId: defaultEventoImportId || undefined
+    });
+
+    setModalImportCsvOpen(false);
+    setCsvParseResult(null);
+    setRefreshKey(k => k + 1);
+    setCsvFeedback({
+      tipo: 'sucesso',
+      texto: `Importação CSV concluída: ${summary.created} criado(s), ${summary.updated} atualizado(s)${summary.skipped > 0 ? ` e ${summary.skipped} ignorado(s)` : ''}.`
+    });
+  };
+
   return (
     <div className="space-y-6">
       {/* Top Banner com Abas Ativos / Lixeira */}
@@ -281,6 +381,26 @@ export const LeadsView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            title="Exportar lista de leads filtrada em CSV com todos os dados"
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-neutral-700 dark:text-neutral-200 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-400 transition-colors cursor-pointer"
+          >
+            <Download className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <span>Exportar CSV</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenImportModal}
+            title="Importar lista de leads de um arquivo CSV"
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 text-neutral-700 dark:text-neutral-200 hover:border-orange-500 hover:text-orange-600 dark:hover:text-orange-400 transition-colors cursor-pointer"
+          >
+            <Upload className="w-4 h-4 text-orange-600 dark:text-orange-400" />
+            <span>Importar CSV</span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -325,6 +445,33 @@ export const LeadsView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Feedback de Exportação / Importação CSV */}
+      {csvFeedback && (
+        <div
+          className={`p-3.5 rounded-xl flex items-center justify-between gap-3 text-xs border ${
+            csvFeedback.tipo === 'sucesso'
+              ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-900 dark:text-emerald-200'
+              : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-900 dark:text-rose-200'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {csvFeedback.tipo === 'sucesso' ? (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            )}
+            <span>{csvFeedback.texto}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCsvFeedback(null)}
+            className="p-1 hover:opacity-75 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Feedback ao mover lead para Lixeira (com desfazer rápido) */}
       {ultimoMovidoLixeira && abaAtiva === 'ATIVOS' && (
@@ -1123,6 +1270,227 @@ export const LeadsView: React.FC = () => {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Importação de Leads via CSV */}
+      {modalImportCsvOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-sm">
+          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden text-neutral-900 dark:text-neutral-100 transition-colors">
+            <div className="px-6 py-4 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Upload className="w-5 h-5 text-orange-500" />
+                <div>
+                  <h3 className="text-base font-semibold">Importar Lista de Leads em CSV</h3>
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                    Compatível com arquivos exportados pelo sistema ou planilhas externas (; , ou TAB)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalImportCsvOpen(false)}
+                className="p-1.5 text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5 flex-1 overflow-y-auto text-xs">
+              {/* Modelo + Seleção do Arquivo */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl">
+                <div className="space-y-1">
+                  <p className="font-semibold text-neutral-800 dark:text-neutral-200">
+                    1. Selecione seu arquivo .CSV
+                  </p>
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                    Colunas aceitas: nome, whatsapp/telefone, email, empresa, cargo, local/escola, aluno_ganhador, status_cliente, observacoes e demais campos do sistema.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => downloadCsvFile('modelo_importacao_leads.csv', buildLeadsCsvTemplate())}
+                    className="px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-emerald-500 text-neutral-700 dark:text-neutral-200 rounded-lg font-medium flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span>Baixar Modelo</span>
+                  </button>
+
+                  <input
+                    ref={csvFileInputRef}
+                    type="file"
+                    accept=".csv,text/csv,.txt"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) handleProcessCsvFile(file);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => csvFileInputRef.current?.click()}
+                    className="px-3.5 py-2 bg-orange-600 hover:bg-orange-500 text-white font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{csvFileName ? 'Trocar Arquivo' : 'Escolher CSV'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {csvImportError && (
+                <div className="p-3 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded-xl text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{csvImportError}</span>
+                </div>
+              )}
+
+              {csvParseResult && (
+                <>
+                  {/* Resumo do Arquivo */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="p-3 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl">
+                      <p className="text-[10px] uppercase tracking-wider text-neutral-500 font-semibold">Arquivo</p>
+                      <p className="font-semibold truncate mt-0.5" title={csvFileName}>{csvFileName}</p>
+                    </div>
+                    <div className="p-3 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl">
+                      <p className="text-[10px] uppercase tracking-wider text-neutral-500 font-semibold">Total de Linhas</p>
+                      <p className="text-base font-bold font-mono mt-0.5">{csvParseResult.rows.length}</p>
+                    </div>
+                    <div className="p-3 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60 rounded-xl">
+                      <p className="text-[10px] uppercase tracking-wider text-emerald-700 dark:text-emerald-300 font-semibold">Válidas</p>
+                      <p className="text-base font-bold font-mono text-emerald-700 dark:text-emerald-300 mt-0.5">
+                        {csvParseResult.validRows.length}
+                      </p>
+                    </div>
+                    <div className="p-3 bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60 rounded-xl">
+                      <p className="text-[10px] uppercase tracking-wider text-amber-700 dark:text-amber-300 font-semibold">Ignoradas</p>
+                      <p className="text-base font-bold font-mono text-amber-700 dark:text-amber-300 mt-0.5">
+                        {csvParseResult.invalidRows.length}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Opções de Importação */}
+                  <div className="p-4 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-3">
+                    <p className="font-semibold text-neutral-800 dark:text-neutral-200">
+                      2. Regras de Importação
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-medium text-neutral-600 dark:text-neutral-400 mb-1">
+                          Leads duplicados (mesmo ID, WhatsApp ou E-mail)
+                        </label>
+                        <select
+                          value={duplicateStrategy}
+                          onChange={(e) => setDuplicateStrategy(e.target.value as 'UPSERT' | 'SKIP')}
+                          className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white"
+                        >
+                          <option value="UPSERT">Atualizar existentes e criar novos (Recomendado)</option>
+                          <option value="SKIP">Pular duplicados (Importar somente novos)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-medium text-neutral-600 dark:text-neutral-400 mb-1">
+                          Evento de origem padrão (se não houver na planilha)
+                        </label>
+                        <select
+                          value={defaultEventoImportId}
+                          onChange={(e) => setDefaultEventoImportId(e.target.value)}
+                          className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white"
+                        >
+                          <option value="">Sem evento padrão específico</option>
+                          {db.eventos.map(ev => (
+                            <option key={ev.id_evento} value={ev.id_evento}>
+                              {ev.nome}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <label className="flex items-center gap-2 pt-1 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={createCrmForNew}
+                        onChange={(e) => setCreateCrmForNew(e.target.checked)}
+                        className="rounded border-neutral-300 text-orange-600 focus:ring-orange-500"
+                      />
+                      <span className="text-neutral-700 dark:text-neutral-300">
+                        Criar card automático na coluna <strong>Entrada</strong> do CRM Kanban para cada novo lead importado
+                      </span>
+                    </label>
+                  </div>
+
+                  {/* Pré-visualização */}
+                  <div className="space-y-2">
+                    <p className="font-semibold text-neutral-800 dark:text-neutral-200">
+                      Pré-visualização ({Math.min(10, csvParseResult.rows.length)} de {csvParseResult.rows.length} linha(s))
+                    </p>
+                    <div className="border border-neutral-200 dark:border-neutral-800 rounded-xl overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-[11px]">
+                        <thead>
+                          <tr className="bg-neutral-50 dark:bg-neutral-950 border-b border-neutral-200 dark:border-neutral-800 text-neutral-500">
+                            <th className="py-2 px-3">Linha</th>
+                            <th className="py-2 px-3">Nome</th>
+                            <th className="py-2 px-3">WhatsApp</th>
+                            <th className="py-2 px-3">E-mail</th>
+                            <th className="py-2 px-3">Escola / Local</th>
+                            <th className="py-2 px-3">Aluno Ganhador</th>
+                            <th className="py-2 px-3">Situação</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                          {csvParseResult.rows.slice(0, 10).map((row) => (
+                            <tr key={row.rowNumber} className={!row.isValid ? 'bg-rose-50/50 dark:bg-rose-950/20' : ''}>
+                              <td className="py-2 px-3 font-mono text-neutral-500">{row.rowNumber}</td>
+                              <td className="py-2 px-3 font-medium">{row.nome || '-'}</td>
+                              <td className="py-2 px-3 font-mono">{row.whatsapp ? formatarTelefoneBR(row.whatsapp) : '-'}</td>
+                              <td className="py-2 px-3">{row.email || '-'}</td>
+                              <td className="py-2 px-3">{row.local || '-'}</td>
+                              <td className="py-2 px-3">{row.aluno_ganhador || '-'}</td>
+                              <td className="py-2 px-3">
+                                {row.isValid ? (
+                                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Válido</span>
+                                ) : (
+                                  <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                                    {row.errors.join(', ')}
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-neutral-200 dark:border-neutral-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setModalImportCsvOpen(false)}
+                className="px-4 py-2 bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded-xl text-xs font-medium cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={!csvParseResult || csvParseResult.validRows.length === 0}
+                onClick={handleConfirmImportCsv}
+                className="px-4 py-2 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>
+                  Importar {csvParseResult ? `${csvParseResult.validRows.length} Lead(s)` : 'CSV'}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
       )}
