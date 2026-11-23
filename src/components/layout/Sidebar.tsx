@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   LayoutDashboard,
   CalendarCheck,
+  CalendarPlus,
   Clock,
   FileSpreadsheet,
   Users,
@@ -18,7 +19,8 @@ import {
   CheckCircle2,
   RefreshCw,
   Pin,
-  PinOff
+  PinOff,
+  FolderKanban
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
 import { buildPublicEventPath, isCloudActive } from '../../services/driveSyncService';
@@ -57,6 +59,17 @@ interface SidebarProps {
   theme?: 'light' | 'dark';
 }
 
+type NavGroupId = 'eventos' | 'cadastros' | 'config';
+
+interface SubNavItem {
+  id: ActiveTab;
+  label: string;
+  icon: React.ElementType;
+  count?: number;
+  badge?: number;
+  allowed: boolean;
+}
+
 export const Sidebar: React.FC<SidebarProps> = ({
   activeTab,
   onTabChange,
@@ -66,7 +79,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   theme
 }) => {
   const [isHovered, setIsHovered] = useState(false);
-  const [isConfigHovered, setIsConfigHovered] = useState(false);
+  const [hoveredGroup, setHoveredGroup] = useState<NavGroupId | null>(null);
   const [currentUser, setCurrentUser] = useState(() => getLoggedInUser());
   const db = storage.getDatabase();
   const gasConfigured = isCloudActive();
@@ -79,44 +92,60 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   // A barra fica expandida se estiver fixada (pinned) OU quando o usuário passa o mouse por cima
   const isExpanded = isPinned || isHovered;
-  const isConfigTabActive =
-    activeTab === 'config_empresa' ||
-    activeTab === 'config_banco' ||
-    activeTab === 'config_usuarios' ||
-    activeTab === 'config_engseg';
-  const isConfigExpanded = isExpanded && isConfigHovered;
-
-  const mainNavItems: {
-    id: Exclude<ActiveTab, 'config_empresa' | 'config_banco' | 'config_usuarios' | 'config_engseg'>;
-    label: string;
-    icon: React.ElementType;
-    count?: number;
-  }[] = [
-    { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'eventos', label: 'Eventos', icon: CalendarCheck, count: db.eventos.length },
-    { id: 'disponibilidade', label: 'Disponibilidade', icon: Clock },
-    { id: 'formularios', label: 'Formulários', icon: FileSpreadsheet },
-    { id: 'leads', label: 'Leads & Cadastros', icon: Users, count: db.leads.length },
-    {
-      id: 'crm',
-      label: 'CRM Kanban',
-      icon: Kanban,
-      count: db.crm.filter(c => c.estagio !== 'GANHO' && c.estagio !== 'PERDIDO').length
-    },
-    { id: 'metas', label: 'Metas & Desempenho', icon: Target, count: (db.metas || []).length },
-    { id: 'qrcode', label: 'Links e QR Codes', icon: QrCode }
-  ];
 
   const canManageUsers = podeCriarOuAprovarUsuarios(currentUser);
   const pendingUsersCount = canManageUsers ? (db.usuarios || []).filter(u => u.ativo === false).length : 0;
+  const leadsAtivosCount = (db.leads || []).filter(l => !l.excluido).length;
+  const crmAbertosCount = (db.crm || []).filter(
+    c => c.estagio !== 'GANHO' && c.estagio !== 'PERDIDO' && c.estagio !== 'CANCELADO'
+  ).length;
 
-  const configNavItems: {
-    id: Extract<ActiveTab, 'config_empresa' | 'config_banco' | 'config_usuarios' | 'config_engseg'>;
-    label: string;
-    icon: React.ElementType;
-    badge?: number;
-    allowed: boolean;
-  }[] = [
+  const eventosSubItems: SubNavItem[] = [
+    {
+      id: 'eventos',
+      label: 'Criar Evento',
+      icon: CalendarPlus,
+      count: db.eventos.length,
+      allowed: podeAcessarModulo(currentUser, 'eventos')
+    },
+    {
+      id: 'disponibilidade',
+      label: 'Disponibilidade',
+      icon: Clock,
+      allowed: podeAcessarModulo(currentUser, 'disponibilidade')
+    },
+    {
+      id: 'formularios',
+      label: 'Formulários',
+      icon: FileSpreadsheet,
+      allowed: podeAcessarModulo(currentUser, 'formularios')
+    },
+    {
+      id: 'qrcode',
+      label: 'Links e QR Codes',
+      icon: QrCode,
+      allowed: podeAcessarModulo(currentUser, 'qrcode')
+    }
+  ];
+
+  const cadastrosSubItems: SubNavItem[] = [
+    {
+      id: 'crm',
+      label: 'CRM',
+      icon: Kanban,
+      count: crmAbertosCount,
+      allowed: podeAcessarModulo(currentUser, 'crm')
+    },
+    {
+      id: 'leads',
+      label: 'Leads Cadastrados',
+      icon: Users,
+      count: leadsAtivosCount,
+      allowed: podeAcessarModulo(currentUser, 'leads')
+    }
+  ];
+
+  const configSubItems: SubNavItem[] = [
     {
       id: 'config_empresa',
       label: 'Dados da Empresa',
@@ -144,15 +173,166 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   ];
 
-  const visibleMainItems = mainNavItems.filter(item => podeAcessarModulo(currentUser, item.id));
-  const visibleConfigItems = configNavItems.filter(item => item.allowed);
+  const visibleEventosItems = eventosSubItems.filter(item => item.allowed);
+  const visibleCadastrosItems = cadastrosSubItems.filter(item => item.allowed);
+  const visibleConfigItems = configSubItems.filter(item => item.allowed);
+
+  const showDashboard = podeAcessarModulo(currentUser, 'dashboard');
+  const showMetas = podeAcessarModulo(currentUser, 'metas');
+
+  const isEventosTabActive =
+    activeTab === 'eventos' ||
+    activeTab === 'disponibilidade' ||
+    activeTab === 'formularios' ||
+    activeTab === 'qrcode';
+  const isCadastrosTabActive = activeTab === 'crm' || activeTab === 'leads';
+  const isConfigTabActive =
+    activeTab === 'config_empresa' ||
+    activeTab === 'config_banco' ||
+    activeTab === 'config_usuarios' ||
+    activeTab === 'config_engseg';
+
+  const renderCollapsibleGroup = (
+    groupId: NavGroupId,
+    label: string,
+    GroupIcon: React.ElementType,
+    items: SubNavItem[],
+    isGroupActive: boolean,
+    opts?: {
+      withTopDivider?: boolean;
+      groupCount?: number;
+      groupBadge?: number;
+    }
+  ) => {
+    if (items.length === 0) return null;
+    const isGroupExpanded = isExpanded && hoveredGroup === groupId;
+
+    return (
+      <div
+        key={groupId}
+        onMouseEnter={() => setHoveredGroup(groupId)}
+        onMouseLeave={() => setHoveredGroup(prev => (prev === groupId ? null : prev))}
+        className={opts?.withTopDivider ? 'pt-2 mt-2 border-t border-neutral-200 dark:border-neutral-800' : undefined}
+      >
+        <button
+          type="button"
+          onClick={() => {
+            if (hoveredGroup !== groupId) {
+              setHoveredGroup(groupId);
+            } else if (items[0]) {
+              onTabChange(items[0].id);
+            }
+          }}
+          title={!isExpanded ? label : undefined}
+          className={`w-full flex items-center rounded-lg text-sm font-medium transition-all cursor-pointer relative ${
+            isExpanded ? 'justify-between px-3 py-2.5' : 'justify-center p-2.5'
+          } ${
+            isGroupActive
+              ? 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/25'
+              : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900 border border-transparent'
+          }`}
+        >
+          <div className="flex items-center gap-3 truncate">
+            <GroupIcon
+              className={`w-4 h-4 shrink-0 ${
+                isGroupActive ? 'text-orange-500' : 'text-neutral-400 dark:text-neutral-500'
+              }`}
+            />
+            {isExpanded && <span className="truncate">{label}</span>}
+          </div>
+
+          {isExpanded && (
+            <div className="flex items-center gap-1.5 shrink-0">
+              {opts?.groupBadge !== undefined && opts.groupBadge > 0 && !isGroupExpanded && (
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500 text-white">
+                  {opts.groupBadge}
+                </span>
+              )}
+              {opts?.groupCount !== undefined && opts.groupCount > 0 && !isGroupExpanded && (
+                <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400">
+                  {opts.groupCount}
+                </span>
+              )}
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-neutral-400 transition-transform duration-200 ${
+                  isGroupExpanded ? 'rotate-180 text-orange-500' : ''
+                }`}
+              />
+            </div>
+          )}
+
+          {!isExpanded && opts?.groupBadge !== undefined && opts.groupBadge > 0 && (
+            <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-500" />
+          )}
+        </button>
+
+        <div
+          className={`grid transition-all duration-200 ease-in-out ${
+            isGroupExpanded ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'
+          }`}
+        >
+          <div className="overflow-hidden">
+            <div className="pt-1 pl-3 space-y-1">
+              {items.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => onTabChange(item.id)}
+                    className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                      isActive
+                        ? 'bg-orange-600 text-white shadow-sm'
+                        : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 truncate">
+                      <Icon
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          isActive ? 'text-white' : 'text-neutral-400 dark:text-neutral-500'
+                        }`}
+                      />
+                      <span className="truncate">{item.label}</span>
+                    </div>
+
+                    {item.badge !== undefined && (
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
+                          isActive ? 'bg-orange-700 text-white' : 'bg-amber-500 text-white'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+
+                    {item.count !== undefined && item.count > 0 && (
+                      <span
+                        className={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-full ${
+                          isActive
+                            ? 'bg-orange-700 text-white'
+                            : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'
+                        }`}
+                      >
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <aside
       onMouseEnter={() => !isPinned && setIsHovered(true)}
       onMouseLeave={() => {
         if (!isPinned) setIsHovered(false);
-        setIsConfigHovered(false);
+        setHoveredGroup(null);
       }}
       className={`bg-white dark:bg-neutral-950 border-r border-neutral-200 dark:border-neutral-800 flex flex-col shrink-0 select-none transition-all duration-300 ease-in-out relative z-30 ${
         isExpanded ? 'w-64' : 'w-18'
@@ -207,147 +387,94 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         )}
 
-        {visibleMainItems.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() => onTabChange(item.id)}
-              title={!isExpanded ? item.label : undefined}
-              className={`w-full flex items-center rounded-lg text-sm font-medium transition-all cursor-pointer ${
-                isExpanded ? 'justify-between px-3 py-2.5' : 'justify-center p-2.5'
-              } ${
-                isActive
-                  ? 'bg-orange-600 text-white shadow-sm'
-                  : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900'
-              }`}
-            >
-              <div className="flex items-center gap-3 truncate">
-                <Icon
-                  className={`w-4 h-4 shrink-0 ${
-                    isActive ? 'text-white' : 'text-neutral-400 dark:text-neutral-500'
-                  }`}
-                />
-                {isExpanded && <span className="truncate">{item.label}</span>}
-              </div>
-
-              {isExpanded && item.count !== undefined && item.count > 0 && (
-                <span
-                  className={`text-xs font-mono tabular-nums px-2 py-0.5 rounded-full ${
-                    isActive
-                      ? 'bg-orange-700 text-white'
-                      : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'
-                  }`}
-                >
-                  {item.count}
-                </span>
-              )}
-            </button>
-          );
-        })}
-
-        {/* Grupo Retrátil de Configurações (Expande ao passar o mouse, recolhe ao sair) */}
-        {visibleConfigItems.length > 0 && (
-          <div
-            onMouseEnter={() => setIsConfigHovered(true)}
-            onMouseLeave={() => setIsConfigHovered(false)}
-            className="pt-2 mt-2 border-t border-neutral-200 dark:border-neutral-800"
+        {/* 1. Dashboard */}
+        {showDashboard && (
+          <button
+            onClick={() => onTabChange('dashboard')}
+            title={!isExpanded ? 'Dashboard' : undefined}
+            className={`w-full flex items-center rounded-lg text-sm font-medium transition-all cursor-pointer ${
+              isExpanded ? 'justify-between px-3 py-2.5' : 'justify-center p-2.5'
+            } ${
+              activeTab === 'dashboard'
+                ? 'bg-orange-600 text-white shadow-sm'
+                : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900'
+            }`}
           >
-            <button
-              type="button"
-              onClick={() => {
-                if (!isConfigHovered) {
-                  setIsConfigHovered(true);
-                } else if (visibleConfigItems[0]) {
-                  onTabChange(visibleConfigItems[0].id);
-                }
-              }}
-              title={!isExpanded ? 'Configurações' : undefined}
-              className={`w-full flex items-center rounded-lg text-sm font-medium transition-all cursor-pointer relative ${
-                isExpanded ? 'justify-between px-3 py-2.5' : 'justify-center p-2.5'
-              } ${
-                isConfigTabActive
-                  ? 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/25'
-                  : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900 border border-transparent'
-              }`}
-            >
-              <div className="flex items-center gap-3 truncate">
-                <Settings
-                  className={`w-4 h-4 shrink-0 ${
-                    isConfigTabActive ? 'text-orange-500' : 'text-neutral-400 dark:text-neutral-500'
-                  }`}
-                />
-                {isExpanded && <span className="truncate">Configurações</span>}
-              </div>
-
-              {isExpanded && (
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {pendingUsersCount > 0 && !isConfigExpanded && (
-                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500 text-white">
-                      {pendingUsersCount}
-                    </span>
-                  )}
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 text-neutral-400 transition-transform duration-200 ${
-                      isConfigExpanded ? 'rotate-180 text-orange-500' : ''
-                    }`}
-                  />
-                </div>
-              )}
-
-              {!isExpanded && pendingUsersCount > 0 && (
-                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-500" />
-              )}
-            </button>
-
-            {/* Subitens expansíveis no hover */}
-            <div
-              className={`grid transition-all duration-200 ease-in-out ${
-                isConfigExpanded ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0 pointer-events-none'
-              }`}
-            >
-              <div className="overflow-hidden">
-                <div className="pt-1 pl-3 space-y-1">
-                  {visibleConfigItems.map((item) => {
-                    const Icon = item.icon;
-                    const isActive = activeTab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => onTabChange(item.id)}
-                        className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-all cursor-pointer ${
-                          isActive
-                            ? 'bg-orange-600 text-white shadow-sm'
-                            : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2.5 truncate">
-                          <Icon
-                            className={`w-3.5 h-3.5 shrink-0 ${
-                              isActive ? 'text-white' : 'text-neutral-400 dark:text-neutral-500'
-                            }`}
-                          />
-                          <span className="truncate">{item.label}</span>
-                        </div>
-
-                        {item.badge !== undefined && (
-                          <span
-                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
-                              isActive ? 'bg-orange-700 text-white' : 'bg-amber-500 text-white'
-                            }`}
-                          >
-                            {item.badge}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+            <div className="flex items-center gap-3 truncate">
+              <LayoutDashboard
+                className={`w-4 h-4 shrink-0 ${
+                  activeTab === 'dashboard' ? 'text-white' : 'text-neutral-400 dark:text-neutral-500'
+                }`}
+              />
+              {isExpanded && <span className="truncate">Dashboard</span>}
             </div>
-          </div>
+          </button>
+        )}
+
+        {/* 2. Eventos (Criar Evento, Disponibilidade, Formulários, Links e QR Codes) */}
+        {renderCollapsibleGroup(
+          'eventos',
+          'Eventos',
+          CalendarCheck,
+          visibleEventosItems,
+          isEventosTabActive,
+          { groupCount: db.eventos.length }
+        )}
+
+        {/* 3. Cadastros (CRM, Leads Cadastrados) */}
+        {renderCollapsibleGroup(
+          'cadastros',
+          'Cadastros',
+          FolderKanban,
+          visibleCadastrosItems,
+          isCadastrosTabActive,
+          { groupCount: leadsAtivosCount }
+        )}
+
+        {/* 4. Metas & Desempenho */}
+        {showMetas && (
+          <button
+            onClick={() => onTabChange('metas')}
+            title={!isExpanded ? 'Metas & Desempenho' : undefined}
+            className={`w-full flex items-center rounded-lg text-sm font-medium transition-all cursor-pointer ${
+              isExpanded ? 'justify-between px-3 py-2.5' : 'justify-center p-2.5'
+            } ${
+              activeTab === 'metas'
+                ? 'bg-orange-600 text-white shadow-sm'
+                : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900'
+            }`}
+          >
+            <div className="flex items-center gap-3 truncate">
+              <Target
+                className={`w-4 h-4 shrink-0 ${
+                  activeTab === 'metas' ? 'text-white' : 'text-neutral-400 dark:text-neutral-500'
+                }`}
+              />
+              {isExpanded && <span className="truncate">Metas &amp; Desempenho</span>}
+            </div>
+
+            {isExpanded && (db.metas || []).length > 0 && (
+              <span
+                className={`text-xs font-mono tabular-nums px-2 py-0.5 rounded-full ${
+                  activeTab === 'metas'
+                    ? 'bg-orange-700 text-white'
+                    : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'
+                }`}
+              >
+                {(db.metas || []).length}
+              </span>
+            )}
+          </button>
+        )}
+
+        {/* 5. Configurações (Dados da Empresa, Banco de Dados, Usuários, Engseg) */}
+        {renderCollapsibleGroup(
+          'config',
+          'Configurações',
+          Settings,
+          visibleConfigItems,
+          isConfigTabActive,
+          { withTopDivider: true, groupBadge: pendingUsersCount }
         )}
       </nav>
 

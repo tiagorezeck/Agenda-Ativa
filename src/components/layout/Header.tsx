@@ -23,14 +23,14 @@ interface HeaderProps {
 }
 
 const TAB_TITLES: Record<ActiveTab, { title: string; subtitle: string }> = {
-  dashboard: { title: 'Dashboard Executivo', subtitle: 'Métricas de atendimento, ocupação e conversão' },
-  eventos: { title: 'Gestão de Eventos', subtitle: 'Configuração de capacidade, horários e links' },
-  disponibilidade: { title: 'Controle de Disponibilidade', subtitle: 'Vagas em tempo real e bloqueios administrativos' },
-  formularios: { title: 'Formulários Dinâmicos', subtitle: 'Personalização dos campos de qualificação' },
-  leads: { title: 'Base Central de Leads', subtitle: 'Contatos desduplicados e histórico consolidado' },
-  crm: { title: 'CRM Kanban Comercial', subtitle: '6 estágios do funil com Follow-up / Stand By' },
-  metas: { title: 'Metas & Desempenho', subtitle: 'Acompanhamento de metas financeiras, numéricas e personalizadas' },
-  qrcode: { title: 'Links e QR Codes', subtitle: 'Divulgação, WhatsApp e download de QR Code' },
+  dashboard: { title: 'Dashboard', subtitle: 'Métricas de atendimento, ocupação e conversão' },
+  eventos: { title: 'Criar Evento', subtitle: 'Criação e gestão de eventos, capacidade, horários e links' },
+  disponibilidade: { title: 'Disponibilidade', subtitle: 'Vagas em tempo real e bloqueios administrativos' },
+  formularios: { title: 'Formulários', subtitle: 'Personalização dos campos de qualificação' },
+  leads: { title: 'Leads Cadastrados', subtitle: 'Contatos desduplicados, importação CSV e histórico consolidado' },
+  crm: { title: 'CRM', subtitle: 'Funil comercial com Follow-up / Stand By' },
+  metas: { title: 'Metas & Desempenho', subtitle: 'Acompanhamento de metas financeiras, numéricas e por evento' },
+  qrcode: { title: 'Links e QR Codes', subtitle: 'Divulgação, controle de abertura e download de QR Code' },
   config_empresa: { title: 'Dados da Empresa', subtitle: 'Identidade institucional, logotipo, contato e LGPD' },
   config_banco: { title: 'Banco de Dados', subtitle: 'Motor DADOS DRIVE v2.0, multi-drive e Google Sheets' },
   config_usuarios: { title: 'Usuários & Permissões', subtitle: 'Cadastro de colaboradores, senhas, fotos e níveis de acesso' },
