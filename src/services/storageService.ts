@@ -32,6 +32,7 @@ import {
 } from '../types/api';
 import {
   DIAS_SEMANA_MAP,
+  formatarDataBR,
   gerarCodigoAleatorio,
   normalizarWhatsApp,
   obterDiaSemanaAbrev
@@ -889,8 +890,8 @@ class StorageService {
 
     const slotsDoEvento = this.db.horarios.filter((h) => {
       if (h.id_evento !== idEvento || !h.ativo) return false;
-      if (isDatasEspecificas) return true;
-      return !Array.isArray(h.dias_aplicaveis) || h.dias_aplicaveis.length === 0 || h.dias_aplicaveis.includes(diaSemanaAbrev);
+      if (!Array.isArray(h.dias_aplicaveis)) return true;
+      return h.dias_aplicaveis.includes(diaSemanaAbrev);
     });
 
     return slotsDoEvento.map(slot => {
@@ -966,12 +967,23 @@ class StorageService {
     const baseDateStr = evento.data_inicio || hojeIso;
     const baseDate = new Date(baseDateStr + 'T00:00:00');
 
+    const horariosAtivosEvento = this.db.horarios.filter(
+      (h) => h.id_evento === evento.id_evento && h.ativo
+    );
+    const hasSlotForWeekday = (abrev: string) => {
+      if (horariosAtivosEvento.length === 0) return false;
+      return horariosAtivosEvento.some(
+        (h) => !Array.isArray(h.dias_aplicaveis) || h.dias_aplicaveis.includes(abrev)
+      );
+    };
+
     if (modo === 'DATAS_ESPECIFICAS') {
       const especificas = Array.isArray(evento.datas_especificas)
         ? [...evento.datas_especificas].filter((iso) => iso >= hojeIso).sort()
         : [];
       for (const iso of especificas) {
         const abrev = obterDiaSemanaAbrev(iso);
+        if (!hasSlotForWeekday(abrev)) continue;
         let rotulo = DIAS_SEMANA_MAP[abrev] || abrev;
         if (iso === hojeIso) rotulo = 'Hoje';
         else if (iso === amanhaIso) rotulo = 'Amanhã';
@@ -992,7 +1004,7 @@ class StorageService {
         const iso = toLocalIsoDate(d);
         if (iso < hojeIso) continue;
         const abrev = obterDiaSemanaAbrev(iso);
-        if (!diasPermitidos.includes(abrev)) continue;
+        if (!diasPermitidos.includes(abrev) || !hasSlotForWeekday(abrev)) continue;
 
         let rotulo = DIAS_SEMANA_MAP[abrev] || abrev;
         if (iso === hojeIso) rotulo = 'Hoje';
@@ -1014,7 +1026,7 @@ class StorageService {
         const iso = toLocalIsoDate(curr);
         if (iso >= hojeIso) {
           const abrev = obterDiaSemanaAbrev(iso);
-          if (diasPermitidos.includes(abrev)) {
+          if (diasPermitidos.includes(abrev) && hasSlotForWeekday(abrev)) {
             let rotulo = DIAS_SEMANA_MAP[abrev] || abrev;
             if (iso === hojeIso) rotulo = 'Hoje';
             else if (iso === amanhaIso) rotulo = 'Amanhã';
@@ -1039,7 +1051,7 @@ class StorageService {
       if (fimStr && iso > fimStr) break;
 
       const abrev = obterDiaSemanaAbrev(iso);
-      if (!diasPermitidos.includes(abrev)) continue;
+      if (!diasPermitidos.includes(abrev) || !hasSlotForWeekday(abrev)) continue;
 
       let rotulo = DIAS_SEMANA_MAP[abrev] || abrev;
       if (iso === hojeIso) rotulo = 'Hoje';
@@ -1138,7 +1150,68 @@ class StorageService {
     };
   }
 
-  // --- Validação Atômica e Criação de Agendamento (Anti-Overbooking) ---
+  // --- Verificação de Duplicidade (1 agendamento ativo por pessoa/contato por evento) ---
+  public findDuplicateBookingForEvent(
+    idOrSlug: string,
+    whatsapp?: string,
+    email?: string
+  ): {
+    agendamento: AgendamentoEntity;
+    evento: EventoEntity;
+    lead: LeadEntity;
+    matchedBy: 'whatsapp' | 'email' | 'ambos';
+  } | null {
+    const normTarget = (idOrSlug || '').trim().toLowerCase();
+    if (!normTarget) return null;
+
+    const evento = this.db.eventos.find(
+      e => e.slug.toLowerCase() === normTarget || e.id_evento.toLowerCase() === normTarget
+    );
+    if (!evento) return null;
+
+    const zapNorm = normalizarWhatsApp(whatsapp || '');
+    const emailNorm = (email || '').trim().toLowerCase();
+    if (!zapNorm && !emailNorm) return null;
+
+    const matchingLeads = new Map<string, { lead: LeadEntity; matchZap: boolean; matchEmail: boolean }>();
+    for (const l of this.db.leads) {
+      if (l.excluido) continue;
+      const lZap = normalizarWhatsApp(l.whatsapp || '');
+      const lEmail = (l.email || '').trim().toLowerCase();
+      const matchZap = Boolean(zapNorm && lZap && lZap === zapNorm);
+      const matchEmail = Boolean(emailNorm && lEmail && lEmail === emailNorm);
+      if (matchZap || matchEmail) {
+        matchingLeads.set(l.id_lead, { lead: l, matchZap, matchEmail });
+      }
+    }
+
+    if (matchingLeads.size === 0) return null;
+
+    const activeBooking = this.db.agendamentos.find(
+      a =>
+        a.id_evento === evento.id_evento &&
+        matchingLeads.has(a.id_lead) &&
+        a.status !== 'CANCELADO'
+    );
+
+    if (!activeBooking) return null;
+    const matchInfo = matchingLeads.get(activeBooking.id_lead)!;
+    const matchedBy: 'whatsapp' | 'email' | 'ambos' =
+      matchInfo.matchZap && matchInfo.matchEmail
+        ? 'ambos'
+        : matchInfo.matchZap
+        ? 'whatsapp'
+        : 'email';
+
+    return {
+      agendamento: activeBooking,
+      evento,
+      lead: matchInfo.lead,
+      matchedBy
+    };
+  }
+
+  // --- Validação Atômica e Criação de Agendamento (Anti-Overbooking e Anti-Duplicidade) ---
   public createBooking(payload: BookingSubmissionPayload, skipSaveSync: boolean = false): BookingSuccessResult {
     const evento = this.db.eventos.find(
       e => e.slug === payload.slug_evento || e.id_evento === payload.slug_evento
@@ -1152,10 +1225,37 @@ class StorageService {
       throw new Error(evento.mensagem_indisponivel || 'Este evento não está aberto para novos agendamentos no momento.');
     }
 
-    // Identificar capacidade do slot
-    const slot = this.db.horarios.find(
-      h => h.id_evento === evento.id_evento && h.hora_inicio === payload.hora_inicio && h.ativo
-    );
+    const duplicado = this.findDuplicateBookingForEvent(evento.id_evento, payload.whatsapp, payload.email);
+    if (duplicado) {
+      const motivoContato =
+        duplicado.matchedBy === 'ambos'
+          ? 'WhatsApp e e-mail'
+          : duplicado.matchedBy === 'whatsapp'
+          ? 'WhatsApp'
+          : 'e-mail';
+      this.log(
+        'WARN',
+        'DUPLICATE_BOOKING_PREVENTED',
+        `Tentativa de agendamento duplicado bloqueada no evento ${evento.nome} (${motivoContato}) — Protocolo ${duplicado.agendamento.protocolo}`
+      );
+      throw new Error(
+        `Você já possui um agendamento ativo para este evento (${formatarDataBR(duplicado.agendamento.data_agendamento)} às ${duplicado.agendamento.hora_inicio} · Protocolo ${duplicado.agendamento.protocolo}) com este mesmo ${motivoContato}. Não é permitido realizar mais de um agendamento para o mesmo evento.`
+      );
+    }
+
+    // Identificar capacidade do slot respeitando o dia da semana selecionado
+    const diaAbrev = obterDiaSemanaAbrev(payload.data);
+    const slot =
+      this.db.horarios.find(
+        h =>
+          h.id_evento === evento.id_evento &&
+          h.hora_inicio === payload.hora_inicio &&
+          h.ativo &&
+          (!Array.isArray(h.dias_aplicaveis) || h.dias_aplicaveis.includes(diaAbrev))
+      ) ||
+      this.db.horarios.find(
+        h => h.id_evento === evento.id_evento && h.hora_inicio === payload.hora_inicio && h.ativo
+      );
     const capacidadeSlot = slot ? slot.capacidade : (evento.capacidade_padrao || 1);
 
     // Verificar bloqueios
@@ -1347,6 +1447,19 @@ class StorageService {
 
   // --- Execução Atômica na Nuvem (LockService) quando WebApp URL ou GAS_WEBAPP_URL está ativa ---
   public async createBookingWithCloud(payload: BookingSubmissionPayload): Promise<BookingSuccessResult> {
+    const duplicadoLocal = this.findDuplicateBookingForEvent(payload.slug_evento, payload.whatsapp, payload.email);
+    if (duplicadoLocal) {
+      const motivoContato =
+        duplicadoLocal.matchedBy === 'ambos'
+          ? 'WhatsApp e e-mail'
+          : duplicadoLocal.matchedBy === 'whatsapp'
+          ? 'WhatsApp'
+          : 'e-mail';
+      throw new Error(
+        `Você já possui um agendamento ativo para este evento (${formatarDataBR(duplicadoLocal.agendamento.data_agendamento)} às ${duplicadoLocal.agendamento.hora_inicio} · Protocolo ${duplicadoLocal.agendamento.protocolo}) com este mesmo ${motivoContato}. Não é permitido realizar mais de um agendamento para o mesmo evento.`
+      );
+    }
+
     const cfg = getDriveConfig();
     if (!isCloudActive()) {
       return this.createBooking(payload);

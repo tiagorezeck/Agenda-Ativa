@@ -3,8 +3,6 @@ import {
   LayoutDashboard,
   CalendarCheck,
   CalendarPlus,
-  Clock,
-  FileSpreadsheet,
   Users,
   Kanban,
   Target,
@@ -107,18 +105,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: CalendarPlus,
       count: db.eventos.length,
       allowed: podeAcessarModulo(currentUser, 'eventos')
-    },
-    {
-      id: 'disponibilidade',
-      label: 'Disponibilidade',
-      icon: Clock,
-      allowed: podeAcessarModulo(currentUser, 'disponibilidade')
-    },
-    {
-      id: 'formularios',
-      label: 'Formulários',
-      icon: FileSpreadsheet,
-      allowed: podeAcessarModulo(currentUser, 'formularios')
     },
     {
       id: 'qrcode',

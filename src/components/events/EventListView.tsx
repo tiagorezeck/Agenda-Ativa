@@ -3,7 +3,7 @@ import { EventoEntity } from '../../types/database';
 import { storage } from '../../services/storageService';
 import { buildPublicEventPath } from '../../services/driveSyncService';
 import { formatarDataBR, formatarMoedaBRL } from '../../utils/formatters';
-import { EventModal } from './EventModal';
+import { EventModal, EventModalTab } from './EventModal';
 import {
   Calendar,
   Clock,
@@ -31,11 +31,10 @@ interface EventListViewProps {
 
 export const EventListView: React.FC<EventListViewProps> = ({
   onOpenPublicEvent,
-  onOpenQrCode,
-  onOpenFormBuilder,
-  onOpenAvailability
+  onOpenQrCode
 }) => {
   const [modalOpen, setModalOpen] = useState(false);
+  const [modalInitialTab, setModalInitialTab] = useState<EventModalTab>('geral');
   const [editingEvent, setEditingEvent] = useState<EventoEntity | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -43,8 +42,9 @@ export const EventListView: React.FC<EventListViewProps> = ({
   const db = storage.getDatabase();
   const eventos = db.eventos;
 
-  const handleEdit = (ev: EventoEntity) => {
+  const handleEdit = (ev: EventoEntity, tab: EventModalTab = 'geral') => {
     setEditingEvent(ev);
+    setModalInitialTab(tab);
     setModalOpen(true);
   };
 
@@ -116,6 +116,7 @@ export const EventListView: React.FC<EventListViewProps> = ({
         <button
           onClick={() => {
             setEditingEvent(null);
+            setModalInitialTab('geral');
             setModalOpen(true);
           }}
           className="px-4 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-semibold shadow-md shadow-orange-600/30 transition-all flex items-center gap-2 self-start sm:self-auto shrink-0"
@@ -136,6 +137,7 @@ export const EventListView: React.FC<EventListViewProps> = ({
           <button
             onClick={() => {
               setEditingEvent(null);
+              setModalInitialTab('geral');
               setModalOpen(true);
             }}
             className="px-4 py-2 bg-orange-600 text-white rounded-lg text-xs font-semibold"
@@ -281,8 +283,8 @@ export const EventListView: React.FC<EventListViewProps> = ({
 
                   {/* Disponibilidade */}
                   <button
-                    onClick={() => onOpenAvailability(ev.id_evento)}
-                    title="Gerenciar Vagas e Bloqueios"
+                    onClick={() => handleEdit(ev, 'disponibilidade')}
+                    title="Configurar Dias, Horários e Bloqueios"
                     className="p-2 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors"
                   >
                     <Clock className="w-4 h-4" />
@@ -290,8 +292,8 @@ export const EventListView: React.FC<EventListViewProps> = ({
 
                   {/* Formulário Dinâmico */}
                   <button
-                    onClick={() => onOpenFormBuilder(ev.id_evento)}
-                    title={`Editar formulário de captação (${camposCount} campos)`}
+                    onClick={() => handleEdit(ev, 'formulario')}
+                    title={`Editar formulário exclusivo do evento (${camposCount} campos)`}
                     className="p-2 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white transition-colors"
                   >
                     <FileSpreadsheet className="w-4 h-4" />
@@ -352,6 +354,7 @@ export const EventListView: React.FC<EventListViewProps> = ({
       {modalOpen && (
         <EventModal
           eventoParaEditar={editingEvent}
+          initialTab={modalInitialTab}
           onClose={() => setModalOpen(false)}
           onSaved={() => {
             setModalOpen(false);

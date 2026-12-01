@@ -1,41 +1,94 @@
-import React, { useState } from 'react';
-import { EventoEntity, HorarioEntity, CampoFormularioEntity, ModoDatasEvento, MotivoIndisponivelEvento } from '../../types/database';
+import React, { useState, useMemo } from 'react';
+import {
+  EventoEntity,
+  HorarioEntity,
+  CampoFormularioEntity,
+  TipoCampoFormulario,
+  ModoDatasEvento,
+  MotivoIndisponivelEvento
+} from '../../types/database';
 import { storage } from '../../services/storageService';
-import { X, Plus, Trash2, Clock, Calendar, Check, Image as ImageIcon, Tag, Repeat, CalendarDays, MapPin, Globe } from 'lucide-react';
-import { gerarCodigoAleatorio, formatarDataBR, formatarMoedaBRL, obterDiaSemanaAbrev, DIAS_SEMANA_MAP } from '../../utils/formatters';
+import {
+  X,
+  Plus,
+  Trash2,
+  Clock,
+  Calendar,
+  Check,
+  Image as ImageIcon,
+  Tag,
+  Repeat,
+  CalendarDays,
+  MapPin,
+  Globe,
+  FileSpreadsheet,
+  ArrowUp,
+  ArrowDown,
+  ToggleLeft,
+  ToggleRight,
+  Lock,
+  Unlock,
+  AlertCircle,
+  Copy
+} from 'lucide-react';
+import {
+  gerarCodigoAleatorio,
+  formatarDataBR,
+  formatarMoedaBRL,
+  obterDiaSemanaAbrev,
+  DIAS_SEMANA_MAP
+} from '../../utils/formatters';
 import { compressImageFileToDataUrl } from '../../utils/imageCompressor';
+
+export type EventModalTab = 'geral' | 'disponibilidade' | 'formulario' | 'publico';
 
 interface EventModalProps {
   eventoParaEditar?: EventoEntity | null;
+  initialTab?: EventModalTab;
   onClose: () => void;
   onSaved: () => void;
 }
 
 const DIAS_SEMANA_OPCOES = [
-  { id: 'SEG', label: 'Segunda' },
-  { id: 'TER', label: 'Terça' },
-  { id: 'QUA', label: 'Quarta' },
-  { id: 'QUI', label: 'Quinta' },
-  { id: 'SEX', label: 'Sexta' },
-  { id: 'SAB', label: 'Sábado' },
-  { id: 'DOM', label: 'Domingo' }
+  { id: 'SEG', curto: 'Seg', label: 'Segunda' },
+  { id: 'TER', curto: 'Ter', label: 'Terça' },
+  { id: 'QUA', curto: 'Qua', label: 'Quarta' },
+  { id: 'QUI', curto: 'Qui', label: 'Quinta' },
+  { id: 'SEX', curto: 'Sex', label: 'Sexta' },
+  { id: 'SAB', curto: 'Sáb', label: 'Sábado' },
+  { id: 'DOM', curto: 'Dom', label: 'Domingo' }
+];
+
+const TIPOS_CAMPOS: { id: TipoCampoFormulario; label: string; desc: string }[] = [
+  { id: 'TEXTO_CURTO', label: 'Texto Curto', desc: '1 linha (ex: Nome do Aluno)' },
+  { id: 'TEXTO_LONGO', label: 'Texto Longo', desc: 'Observações / Detalhes' },
+  { id: 'TELEFONE', label: 'Telefone / WhatsApp', desc: 'Máscara (XX) XXXXX-XXXX' },
+  { id: 'EMAIL', label: 'E-mail', desc: 'Validação de e-mail' },
+  { id: 'NUMERO', label: 'Número', desc: 'Valores numéricos' },
+  { id: 'DATA', label: 'Data', desc: 'Seletor de data' },
+  { id: 'SELECAO_UNICA', label: 'Seleção Única', desc: 'Lista suspensa de opções' },
+  { id: 'SELECAO_MULTIPLA', label: 'Seleção Múltipla', desc: 'Múltiplas opções' },
+  { id: 'SIM_NAO', label: 'Sim / Não', desc: 'Escolha binária' }
 ];
 
 export const EventModal: React.FC<EventModalProps> = ({
   eventoParaEditar,
+  initialTab = 'geral',
   onClose,
   onSaved
 }) => {
   const db = storage.getDatabase();
   const isEditing = !!eventoParaEditar;
+  const [activeTab, setActiveTab] = useState<EventModalTab>(initialTab);
 
-  // Estado do Evento
+  // =========================================================================
+  // ABA 1: INFORMAÇÕES GERAIS, PRODUTO, LOCAL & CONFIRMAÇÃO
+  // =========================================================================
   const [nome, setNome] = useState(eventoParaEditar?.nome || '');
   const [slug, setSlug] = useState(eventoParaEditar?.slug || '');
   const [descricao, setDescricao] = useState(eventoParaEditar?.descricao || '');
   const [imagemUrl, setImagemUrl] = useState(eventoParaEditar?.imagem_url || '');
 
-  // Produto & Valor Mensal + Parcelas para CRM / Página Pública
   const [produtoNome, setProdutoNome] = useState(eventoParaEditar?.produto_nome || '');
   const [produtoValorMensal, setProdutoValorMensal] = useState<string>(() => {
     if (eventoParaEditar?.produto_valor_mensal !== undefined && eventoParaEditar.produto_valor_mensal > 0) {
@@ -60,7 +113,6 @@ export const EventModal: React.FC<EventModalProps> = ({
   const parcelasNum = Math.max(1, Math.floor(Number(produtoParcelas) || 1));
   const valorTotalCalculado = Number((valorMensalNum * parcelasNum).toFixed(2));
 
-  // Campo obrigatório de Local / Direcionamento (Escola, Bairro, Unidade...) no formulário público
   const [labelLocal, setLabelLocal] = useState<string>(
     eventoParaEditar?.label_local?.trim() || 'Bairro / Escola / Local'
   );
@@ -68,24 +120,116 @@ export const EventModal: React.FC<EventModalProps> = ({
     Array.isArray(eventoParaEditar?.local_opcoes) ? eventoParaEditar!.local_opcoes!.join(', ') : ''
   );
 
-  const initialModoDatas: ModoDatasEvento = eventoParaEditar?.modo_datas
-    || (eventoParaEditar?.recorrencia_ativa ? 'TOTAL' : 'SEMANAL');
-  const [modoDatas, setModoDatas] = useState<ModoDatasEvento>(initialModoDatas);
-  const [datasEspecificas, setDatasEspecificas] = useState<string[]>(
-    Array.isArray(eventoParaEditar?.datas_especificas) ? [...eventoParaEditar!.datas_especificas!].sort() : []
-  );
-  const [novaDataEspecifica, setNovaDataEspecifica] = useState(new Date().toISOString().slice(0, 10));
-
-  const [dataInicio, setDataInicio] = useState(eventoParaEditar?.data_inicio || new Date().toISOString().slice(0, 10));
-  const [dataFim, setDataFim] = useState(eventoParaEditar?.data_fim || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10));
-  const [diasSemana, setDiasSemana] = useState<string[]>(eventoParaEditar?.dias_semana || ['SEG', 'TER', 'QUA', 'QUI', 'SEX']);
+  const [responsavelId, setResponsavelId] = useState(eventoParaEditar?.responsavel_id || 'USR-001');
+  const [status, setStatus] = useState<EventoEntity['status']>(eventoParaEditar?.status || 'PUBLICADO');
   const [duracaoMinutos, setDuracaoMinutos] = useState(eventoParaEditar?.duracao_minutos || 60);
   const [intervaloMinutos, setIntervaloMinutos] = useState(eventoParaEditar?.intervalo_minutos || 15);
   const [capacidadePadrao, setCapacidadePadrao] = useState(eventoParaEditar?.capacidade_padrao || 5);
-  const [responsavelId, setResponsavelId] = useState(eventoParaEditar?.responsavel_id || 'USR-001');
-  const [status, setStatus] = useState(eventoParaEditar?.status || 'PUBLICADO');
+
+  const [mensagemConfirmacao, setMensagemConfirmacao] = useState(
+    eventoParaEditar?.mensagem_confirmacao ||
+      'Seu agendamento foi confirmado com sucesso! Entraremos em contato para orientações.'
+  );
+  const [permiteCancelamento, setPermiteCancelamento] = useState(eventoParaEditar?.permite_cancelamento ?? true);
+  const [horasAntecedencia, setHorasAntecedencia] = useState(
+    eventoParaEditar?.horas_antecedencia_cancelamento || 24
+  );
+
+  // =========================================================================
+  // ABA 2: DISPONIBILIDADE, DIAS DA SEMANA & HORÁRIOS POR DIA
+  // =========================================================================
+  const initialModoDatas: ModoDatasEvento =
+    eventoParaEditar?.modo_datas || (eventoParaEditar?.recorrencia_ativa ? 'TOTAL' : 'SEMANAL');
+  const [modoDatas, setModoDatas] = useState<ModoDatasEvento>(initialModoDatas);
+  const [datasEspecificas, setDatasEspecificas] = useState<string[]>(
+    Array.isArray(eventoParaEditar?.datas_especificas)
+      ? [...eventoParaEditar!.datas_especificas!].sort()
+      : []
+  );
+  const [novaDataEspecifica, setNovaDataEspecifica] = useState(new Date().toISOString().slice(0, 10));
+
+  const [dataInicio, setDataInicio] = useState(
+    eventoParaEditar?.data_inicio || new Date().toISOString().slice(0, 10)
+  );
+  const [dataFim, setDataFim] = useState(
+    eventoParaEditar?.data_fim || new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10)
+  );
+  const [diasSemana, setDiasSemana] = useState<string[]>(
+    eventoParaEditar?.dias_semana && eventoParaEditar.dias_semana.length > 0
+      ? eventoParaEditar.dias_semana
+      : ['SEG', 'TER', 'QUA', 'QUI', 'SEX']
+  );
+
+  const horariosIniciais: HorarioEntity[] = isEditing
+    ? db.horarios
+        .filter((h) => h.id_evento === eventoParaEditar!.id_evento)
+        .map((h) => ({
+          ...h,
+          dias_aplicaveis:
+            Array.isArray(h.dias_aplicaveis) && h.dias_aplicaveis.length > 0
+              ? [...h.dias_aplicaveis]
+              : [...(eventoParaEditar?.dias_semana || ['SEG', 'TER', 'QUA', 'QUI', 'SEX'])]
+        }))
+    : [
+        {
+          id_horario: 'SCH-TEMP-1',
+          id_evento: '',
+          hora_inicio: '09:00',
+          hora_fim: '10:00',
+          capacidade: 5,
+          dias_aplicaveis: ['SEG', 'TER', 'QUA', 'QUI', 'SEX'],
+          ativo: true
+        },
+        {
+          id_horario: 'SCH-TEMP-2',
+          id_evento: '',
+          hora_inicio: '10:00',
+          hora_fim: '11:00',
+          capacidade: 5,
+          dias_aplicaveis: ['SEG', 'TER', 'QUA', 'QUI', 'SEX'],
+          ativo: true
+        }
+      ];
+
+  const [horarios, setHorarios] = useState<HorarioEntity[]>(horariosIniciais);
+  const [diaFiltroHorario, setDiaFiltroHorario] = useState<string>('TODOS');
+  const [novoInicio, setNovoInicio] = useState('14:00');
+  const [novoFim, setNovoFim] = useState('15:00');
+  const [novaCapacidade, setNovaCapacidade] = useState(eventoParaEditar?.capacidade_padrao || 5);
+  const [diasNovoHorario, setDiasNovoHorario] = useState<string[]>(
+    eventoParaEditar?.dias_semana && eventoParaEditar.dias_semana.length > 0
+      ? [...eventoParaEditar.dias_semana]
+      : ['SEG', 'TER', 'QUA', 'QUI', 'SEX']
+  );
+
+  // Bloqueios pontuais na edição
+  const [bloqueioData, setBloqueioData] = useState(new Date().toISOString().slice(0, 10));
+  const [bloqueioMotivo, setBloqueioMotivo] = useState('');
+  const [bloqueioTick, setBloqueioTick] = useState(0);
+
+  // =========================================================================
+  // ABA 3: FORMULÁRIO EXCLUSIVO DESTE EVENTO
+  // =========================================================================
+  const [camposFormulario, setCamposFormulario] = useState<CampoFormularioEntity[]>(() => {
+    if (!isEditing) return [];
+    return db.campos_formulario
+      .filter((c) => c.id_evento === eventoParaEditar!.id_evento)
+      .sort((a, b) => a.ordem - b.ordem)
+      .map((c) => ({ ...c, opcoes: c.opcoes ? [...c.opcoes] : undefined }));
+  });
+  const [novoCampoLabel, setNovoCampoLabel] = useState('');
+  const [novoCampoTipo, setNovoCampoTipo] = useState<TipoCampoFormulario>('TEXTO_CURTO');
+  const [novoCampoObrigatorio, setNovoCampoObrigatorio] = useState(false);
+  const [novoCampoPlaceholder, setNovoCampoPlaceholder] = useState('');
+  const [novoCampoOpcoes, setNovoCampoOpcoes] = useState('');
+
+  // =========================================================================
+  // ABA 4: PÁGINA PÚBLICA & LISTA DE ESPERA
+  // =========================================================================
   const [agendaPublicaAtiva, setAgendaPublicaAtiva] = useState<boolean>(
-    eventoParaEditar?.agenda_publica_ativa !== false && eventoParaEditar?.status !== 'PAUSADO' && eventoParaEditar?.status !== 'ENCERRADO'
+    eventoParaEditar?.agenda_publica_ativa !== false &&
+      eventoParaEditar?.status !== 'PAUSADO' &&
+      eventoParaEditar?.status !== 'ENCERRADO'
   );
   const [motivoIndisponivel, setMotivoIndisponivel] = useState<MotivoIndisponivelEvento>(
     eventoParaEditar?.motivo_indisponivel ||
@@ -97,26 +241,10 @@ export const EventModal: React.FC<EventModalProps> = ({
   const [permitirListaEspera, setPermitirListaEspera] = useState<boolean>(
     eventoParaEditar?.permitir_lista_espera !== false
   );
-  const [mensagemConfirmacao, setMensagemConfirmacao] = useState(
-    eventoParaEditar?.mensagem_confirmacao || 'Seu agendamento foi confirmado com sucesso! Entraremos em contato para orientações.'
-  );
-  const [permiteCancelamento, setPermiteCancelamento] = useState(eventoParaEditar?.permite_cancelamento ?? true);
-  const [horasAntecedencia, setHorasAntecedencia] = useState(eventoParaEditar?.horas_antecedencia_cancelamento || 24);
+
   const [formErro, setFormErro] = useState<string | null>(null);
 
-  // Horários
-  const horariosIniciais = isEditing
-    ? db.horarios.filter(h => h.id_evento === eventoParaEditar!.id_evento)
-    : [
-        { id_horario: 'SCH-TEMP-1', id_evento: '', hora_inicio: '09:00', hora_fim: '10:00', capacidade: 5, dias_aplicaveis: ['SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB', 'DOM'], ativo: true },
-        { id_horario: 'SCH-TEMP-2', id_evento: '', hora_inicio: '10:00', hora_fim: '11:00', capacidade: 5, dias_aplicaveis: ['SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB', 'DOM'], ativo: true }
-      ];
-
-  const [horarios, setHorarios] = useState<HorarioEntity[]>(horariosIniciais);
-  const [novoInicio, setNovoInicio] = useState('14:00');
-  const [novoFim, setNovoFim] = useState('15:00');
-  const [novaCapacidade, setNovaCapacidade] = useState(5);
-
+  // Handlers Aba 1
   const handleNomeChange = (val: string) => {
     setNome(val);
     if (!isEditing || !slug) {
@@ -130,11 +258,60 @@ export const EventModal: React.FC<EventModalProps> = ({
     }
   };
 
+  // Handlers Aba 2 (Dias e Horários por Dia)
+  const applyDiasAtivosPreset = (novosDias: string[]) => {
+    setDiasSemana(novosDias);
+    if (diaFiltroHorario !== 'TODOS' && !novosDias.includes(diaFiltroHorario)) {
+      setDiaFiltroHorario('TODOS');
+    }
+    setDiasNovoHorario(novosDias);
+    setHorarios((prev) =>
+      prev.map((h) => {
+        const intersect = h.dias_aplicaveis.filter((d) => novosDias.includes(d));
+        return {
+          ...h,
+          dias_aplicaveis: intersect
+        };
+      })
+    );
+    setFormErro(null);
+  };
+
   const toggleDiaSemana = (dia: string) => {
-    if (diasSemana.includes(dia)) {
-      setDiasSemana(diasSemana.filter(d => d !== dia));
+    const isRemoving = diasSemana.includes(dia);
+    const nextDias = isRemoving
+      ? diasSemana.filter((d) => d !== dia)
+      : [...diasSemana, dia];
+    setDiasSemana(nextDias);
+
+    if (isRemoving) {
+      if (diaFiltroHorario === dia) setDiaFiltroHorario('TODOS');
+      setDiasNovoHorario((prev) => prev.filter((d) => d !== dia));
+      setHorarios((prev) =>
+        prev.map((h) => ({
+          ...h,
+          dias_aplicaveis: h.dias_aplicaveis.filter((d) => d !== dia)
+        }))
+      );
     } else {
-      setDiasSemana([...diasSemana, dia]);
+      setDiasNovoHorario((prev) => (prev.includes(dia) ? prev : [...prev, dia]));
+    }
+    setFormErro(null);
+  };
+
+  const handleSelectDiaFiltro = (dia: string) => {
+    setDiaFiltroHorario(dia);
+    if (dia === 'TODOS') {
+      setDiasNovoHorario(
+        modoDatas === 'DATAS_ESPECIFICAS'
+          ? DIAS_SEMANA_OPCOES.map((d) => d.id)
+          : [...diasSemana]
+      );
+    } else {
+      setDiasNovoHorario([dia]);
+      if (modoDatas !== 'DATAS_ESPECIFICAS' && !diasSemana.includes(dia)) {
+        setDiasSemana((prev) => [...prev, dia]);
+      }
     }
   };
 
@@ -147,49 +324,301 @@ export const EventModal: React.FC<EventModalProps> = ({
   };
 
   const handleRemoveDataEspecifica = (iso: string) => {
-    setDatasEspecificas(datasEspecificas.filter(d => d !== iso));
+    setDatasEspecificas(datasEspecificas.filter((d) => d !== iso));
+  };
+
+  const toggleDiaNovoHorario = (dia: string) => {
+    setDiasNovoHorario((prev) =>
+      prev.includes(dia) ? prev.filter((d) => d !== dia) : [...prev, dia]
+    );
   };
 
   const handleAddHorario = () => {
-    if (!novoInicio || !novoFim) return;
+    setFormErro(null);
+    if (!novoInicio || !novoFim) {
+      setFormErro('Informe o horário inicial e final.');
+      return;
+    }
+    if (novoFim <= novoInicio) {
+      setFormErro('O horário final precisa ser maior que o horário inicial.');
+      return;
+    }
+    const diasParaAdicionar =
+      diasNovoHorario.length > 0
+        ? [...diasNovoHorario]
+        : diaFiltroHorario !== 'TODOS'
+        ? [diaFiltroHorario]
+        : modoDatas === 'DATAS_ESPECIFICAS'
+        ? DIAS_SEMANA_OPCOES.map((d) => d.id)
+        : [...diasSemana];
+
+    if (diasParaAdicionar.length === 0) {
+      setFormErro('Selecione pelo menos 1 dia da semana para este horário.');
+      return;
+    }
+
+    if (modoDatas !== 'DATAS_ESPECIFICAS') {
+      const missingDays = diasParaAdicionar.filter((d) => !diasSemana.includes(d));
+      if (missingDays.length > 0) {
+        setDiasSemana((prev) => [...prev, ...missingDays]);
+      }
+    }
+
     const novoH: HorarioEntity = {
       id_horario: `SCH-${gerarCodigoAleatorio(4)}`,
       id_evento: eventoParaEditar?.id_evento || '',
       hora_inicio: novoInicio,
       hora_fim: novoFim,
-      capacidade: novaCapacidade,
-      dias_aplicaveis: diasSemana,
+      capacidade: Math.max(1, Number(novaCapacidade) || 1),
+      dias_aplicaveis: diasParaAdicionar,
       ativo: true
     };
-    setHorarios([...horarios, novoH]);
+    setHorarios((prev) => [...prev, novoH].sort((a, b) => a.hora_inicio.localeCompare(b.hora_inicio)));
   };
 
-  const handleRemoveHorario = (id: string) => {
-    setHorarios(horarios.filter(h => h.id_horario !== id));
+  const handleToggleDiaSlot = (idHorario: string, dia: string) => {
+    setHorarios((prev) =>
+      prev.map((h) => {
+        if (h.id_horario !== idHorario) return h;
+        const exists = h.dias_aplicaveis.includes(dia);
+        const next = exists
+          ? h.dias_aplicaveis.filter((d) => d !== dia)
+          : [...h.dias_aplicaveis, dia];
+        return { ...h, dias_aplicaveis: next };
+      })
+    );
+    if (modoDatas !== 'DATAS_ESPECIFICAS' && !diasSemana.includes(dia)) {
+      setDiasSemana((prev) => [...prev, dia]);
+    }
   };
 
+  const handleUpdateSlotField = (
+    idHorario: string,
+    field: 'hora_inicio' | 'hora_fim' | 'capacidade',
+    value: string | number
+  ) => {
+    setHorarios((prev) =>
+      prev.map((h) => {
+        if (h.id_horario !== idHorario) return h;
+        if (field === 'capacidade') {
+          return { ...h, capacidade: Math.max(1, Number(value) || 1) };
+        }
+        return { ...h, [field]: String(value) };
+      })
+    );
+  };
+
+  const handleRemoveHorario = (idHorario: string) => {
+    if (diaFiltroHorario !== 'TODOS') {
+      // Se estiver filtrando um dia específico e o slot estiver em outros dias, remove apenas deste dia
+      const alvo = horarios.find((h) => h.id_horario === idHorario);
+      if (alvo && alvo.dias_aplicaveis.length > 1) {
+        setHorarios((prev) =>
+          prev.map((h) =>
+            h.id_horario === idHorario
+              ? { ...h, dias_aplicaveis: h.dias_aplicaveis.filter((d) => d !== diaFiltroHorario) }
+              : h
+          )
+        );
+        return;
+      }
+    }
+    setHorarios((prev) => prev.filter((h) => h.id_horario !== idHorario));
+  };
+
+  const handleCopiarHorariosParaOutrosDias = (diaOrigem: string) => {
+    const destinos = (modoDatas === 'DATAS_ESPECIFICAS'
+      ? DIAS_SEMANA_OPCOES.map((d) => d.id)
+      : diasSemana
+    ).filter((d) => d !== diaOrigem);
+    if (destinos.length === 0) return;
+
+    setHorarios((prev) =>
+      prev.map((h) => {
+        if (!h.dias_aplicaveis.includes(diaOrigem)) return h;
+        const merged = Array.from(new Set([...h.dias_aplicaveis, ...destinos]));
+        return { ...h, dias_aplicaveis: merged };
+      })
+    );
+  };
+
+  // Bloqueios pontuais (para evento existente)
+  const bloqueiosDoEvento = useMemo(() => {
+    if (!eventoParaEditar) return [];
+    void bloqueioTick;
+    return storage
+      .getDatabase()
+      .bloqueios.filter((b) => b.id_evento === eventoParaEditar.id_evento);
+  }, [eventoParaEditar, bloqueioTick]);
+
+  const handleToggleBloqueioData = (horaInicio: string) => {
+    if (!eventoParaEditar || !bloqueioData) return;
+    storage.toggleSlotBlock(
+      eventoParaEditar.id_evento,
+      bloqueioData,
+      horaInicio,
+      bloqueioMotivo.trim() || 'Bloqueio administrativo'
+    );
+    setBloqueioMotivo('');
+    setBloqueioTick((t) => t + 1);
+  };
+
+  // Handlers Aba 3 (Formulário Exclusivo do Evento)
+  const handleAddCampoFormulario = () => {
+    setFormErro(null);
+    if (!novoCampoLabel.trim()) {
+      setFormErro('Informe a pergunta ou rótulo do campo.');
+      return;
+    }
+
+    const nomeCampo = novoCampoLabel
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+
+    const opcoesArr =
+      novoCampoTipo === 'SELECAO_UNICA' || novoCampoTipo === 'SELECAO_MULTIPLA'
+        ? novoCampoOpcoes
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
+
+    if (
+      (novoCampoTipo === 'SELECAO_UNICA' || novoCampoTipo === 'SELECAO_MULTIPLA') &&
+      (!opcoesArr || opcoesArr.length === 0)
+    ) {
+      setFormErro('Adicione pelo menos uma opção de resposta (uma por linha).');
+      return;
+    }
+
+    const novoCampo: CampoFormularioEntity = {
+      id_campo: `FLD-${gerarCodigoAleatorio(4)}`,
+      id_evento: eventoParaEditar?.id_evento || '',
+      nome_campo: nomeCampo || `campo_${camposFormulario.length + 1}`,
+      label: novoCampoLabel.trim(),
+      tipo: novoCampoTipo,
+      obrigatorio: novoCampoObrigatorio,
+      placeholder: novoCampoPlaceholder.trim() || undefined,
+      opcoes: opcoesArr,
+      ordem: camposFormulario.length + 1,
+      ativo: true
+    };
+
+    setCamposFormulario((prev) => [...prev, novoCampo]);
+    setNovoCampoLabel('');
+    setNovoCampoPlaceholder('');
+    setNovoCampoOpcoes('');
+    setNovoCampoObrigatorio(false);
+  };
+
+  const handleMoveCampo = (index: number, direction: 'up' | 'down') => {
+    const target = direction === 'up' ? index - 1 : index + 1;
+    if (target < 0 || target >= camposFormulario.length) return;
+    setCamposFormulario((prev) => {
+      const next = [...prev];
+      const temp = next[index];
+      next[index] = next[target];
+      next[target] = temp;
+      return next.map((c, idx) => ({ ...c, ordem: idx + 1 }));
+    });
+  };
+
+  const handleToggleCampoAtivo = (idCampo: string) => {
+    setCamposFormulario((prev) =>
+      prev.map((c) => (c.id_campo === idCampo ? { ...c, ativo: !c.ativo } : c))
+    );
+  };
+
+  const handleToggleCampoObrigatorio = (idCampo: string) => {
+    setCamposFormulario((prev) =>
+      prev.map((c) => (c.id_campo === idCampo ? { ...c, obrigatorio: !c.obrigatorio } : c))
+    );
+  };
+
+  const handleDeleteCampo = (idCampo: string) => {
+    setCamposFormulario((prev) =>
+      prev.filter((c) => c.id_campo !== idCampo).map((c, idx) => ({ ...c, ordem: idx + 1 }))
+    );
+  };
+
+  // Submissão Final
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setFormErro(null);
-    if (!nome.trim() || !slug.trim()) return;
 
-    if (modoDatas !== 'DATAS_ESPECIFICAS' && diasSemana.length === 0) {
+    if (!nome.trim() || !slug.trim()) {
+      setActiveTab('geral');
+      setFormErro('Preencha o Nome do Evento e o Link Exclusivo (Slug).');
+      return;
+    }
+
+    const isDatasEspecificas = modoDatas === 'DATAS_ESPECIFICAS';
+
+    if (!isDatasEspecificas && diasSemana.length === 0) {
+      setActiveTab('disponibilidade');
       setFormErro('Selecione pelo menos 1 dia da semana para este evento.');
       return;
     }
-    if (modoDatas === 'DATAS_ESPECIFICAS' && datasEspecificas.length === 0) {
+
+    if (isDatasEspecificas && datasEspecificas.length === 0) {
+      setActiveTab('disponibilidade');
       setFormErro('Adicione pelo menos 1 data específica para este evento.');
       return;
     }
 
+    const horariosValidos = horarios.filter((h) => h.ativo !== false);
+    if (horariosValidos.length === 0) {
+      setActiveTab('disponibilidade');
+      setFormErro('Configure pelo menos 1 horário disponível para este evento.');
+      return;
+    }
+
+    for (const h of horariosValidos) {
+      if (!h.hora_inicio || !h.hora_fim || h.hora_fim <= h.hora_inicio) {
+        setActiveTab('disponibilidade');
+        setFormErro(`Horário inválido (${h.hora_inicio || '--'} às ${h.hora_fim || '--'}). A hora final deve ser maior que a inicial.`);
+        return;
+      }
+      if (!Array.isArray(h.dias_aplicaveis) || h.dias_aplicaveis.length === 0) {
+        setActiveTab('disponibilidade');
+        setFormErro(`O horário ${h.hora_inicio}–${h.hora_fim} precisa ter pelo menos 1 dia da semana selecionado.`);
+        return;
+      }
+    }
+
+    if (!isDatasEspecificas) {
+      const diasSemSlot = diasSemana.filter(
+        (dia) => !horariosValidos.some((h) => h.dias_aplicaveis.includes(dia))
+      );
+      if (diasSemSlot.length > 0) {
+        const nomes = diasSemSlot.map((d) => DIAS_SEMANA_MAP[d]?.split('-')[0] || d).join(', ');
+        setActiveTab('disponibilidade');
+        setFormErro(
+          `Você marcou ${nomes} como dia ativo, mas não há horários atribuídos a esse(s) dia(s). Adicione um horário ou desmarque o dia.`
+        );
+        return;
+      }
+    }
+
     const idEvento = eventoParaEditar?.id_evento || `EVT-${gerarCodigoAleatorio(4)}`;
     const isRecorrente = modoDatas === 'SEMANAL' || modoDatas === 'MENSAL' || modoDatas === 'TOTAL';
-    const isDatasEspecificas = modoDatas === 'DATAS_ESPECIFICAS';
 
     const localOpcoesArray = localOpcoesText
       .split(/[\n,;]+/)
-      .map(s => s.trim())
+      .map((s) => s.trim())
       .filter(Boolean);
+
+    const diasComSlots = Array.from(
+      new Set(horariosValidos.flatMap((h) => h.dias_aplicaveis))
+    );
+    const diasSemanaFinal = isDatasEspecificas
+      ? diasComSlots.length > 0
+        ? diasComSlots
+        : ['SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB', 'DOM']
+      : Array.from(new Set([...diasSemana]));
 
     const eventoFinal: EventoEntity = {
       id_evento: idEvento,
@@ -208,14 +637,18 @@ export const EventModal: React.FC<EventModalProps> = ({
       modo_datas: modoDatas,
       recorrencia_ativa: isRecorrente,
       datas_especificas: isDatasEspecificas ? [...datasEspecificas].sort() : [],
-      data_inicio: isDatasEspecificas ? (datasEspecificas[0] || dataInicio) : dataInicio,
-      data_fim: isRecorrente ? '' : isDatasEspecificas ? (datasEspecificas[datasEspecificas.length - 1] || dataFim) : dataFim,
-      dias_semana: isDatasEspecificas ? ['SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB', 'DOM'] : diasSemana,
+      data_inicio: isDatasEspecificas ? datasEspecificas[0] || dataInicio : dataInicio,
+      data_fim: isRecorrente
+        ? ''
+        : isDatasEspecificas
+        ? datasEspecificas[datasEspecificas.length - 1] || dataFim
+        : dataFim,
+      dias_semana: diasSemanaFinal,
       duracao_minutos: Number(duracaoMinutos) || 60,
       intervalo_minutos: Number(intervaloMinutos) || 0,
       capacidade_padrao: Number(capacidadePadrao) || 5,
       responsavel_id: responsavelId,
-      status: status as any,
+      status: status as EventoEntity['status'],
       agenda_publica_ativa: status === 'PUBLICADO' ? agendaPublicaAtiva : false,
       motivo_indisponivel: motivoIndisponivel,
       mensagem_indisponivel: mensagemIndisponivel.trim() || undefined,
@@ -228,905 +661,1469 @@ export const EventModal: React.FC<EventModalProps> = ({
       atualizado_em: new Date().toISOString()
     };
 
-    const horariosFinais = horarios.map(h => ({
+    const horariosFinais: HorarioEntity[] = horarios.map((h) => ({
       ...h,
       id_evento: idEvento,
-      dias_aplicaveis: isDatasEspecificas ? ['SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB', 'DOM'] : diasSemana
+      dias_aplicaveis: [...h.dias_aplicaveis]
     }));
 
-    const camposAtuais = db.campos_formulario.filter(c => c.id_evento === idEvento);
-    const camposFinais: CampoFormularioEntity[] = camposAtuais.length > 0
-      ? camposAtuais
-      : [
-          {
-            id_campo: `FLD-${gerarCodigoAleatorio(4)}`,
-            id_evento: idEvento,
-            nome_campo: 'cargo',
-            label: 'Qual é o seu cargo ou empresa?',
-            tipo: 'TEXTO_CURTO',
-            obrigatorio: true,
-            placeholder: 'Ex: Gerente Comercial',
-            ordem: 1,
-            ativo: true
-          }
-        ];
+    const camposFinais: CampoFormularioEntity[] = camposFormulario.map((c, idx) => ({
+      ...c,
+      id_evento: idEvento,
+      ordem: idx + 1
+    }));
 
     storage.saveEvento(eventoFinal, horariosFinais, camposFinais);
     onSaved();
   };
 
+  const horariosExibidos = useMemo(() => {
+    if (diaFiltroHorario === 'TODOS') return horarios;
+    return horarios.filter((h) => h.dias_aplicaveis.includes(diaFiltroHorario));
+  }, [horarios, diaFiltroHorario]);
+
+  const diasVisiveisAgenda =
+    modoDatas === 'DATAS_ESPECIFICAS' ? DIAS_SEMANA_OPCOES : DIAS_SEMANA_OPCOES.filter((d) => diasSemana.includes(d.id));
+
+  const tabs: { id: EventModalTab; label: string; icon: React.ElementType; badge?: number }[] = [
+    { id: 'geral', label: '1. Dados Gerais', icon: Calendar },
+    {
+      id: 'disponibilidade',
+      label: '2. Disponibilidade & Horários',
+      icon: Clock,
+      badge: horarios.length
+    },
+    {
+      id: 'formulario',
+      label: '3. Formulário do Evento',
+      icon: FileSpreadsheet,
+      badge: camposFormulario.length
+    },
+    { id: 'publico', label: '4. Página Pública', icon: Globe }
+  ];
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-sm overflow-y-auto">
-      <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-3xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden text-neutral-900 dark:text-neutral-100 transition-colors">
+      <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-4xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden text-neutral-900 dark:text-neutral-100 transition-colors">
         {/* Modal Header */}
-        <div className="px-6 py-4 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Calendar className="w-5 h-5 text-orange-500" />
-            <h3 className="text-base font-semibold">
-              {isEditing ? 'Editar Evento de Atendimento' : 'Criar Novo Evento'}
-            </h3>
+        <div className="px-6 py-4 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Calendar className="w-5 h-5 text-orange-500 shrink-0" />
+            <div className="min-w-0">
+              <h3 className="text-base font-semibold truncate">
+                {isEditing ? `Editar Evento: ${eventoParaEditar?.nome}` : 'Criar Novo Evento'}
+              </h3>
+              <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                Configure informações, agenda por dia da semana e perguntas exclusivas deste evento.
+              </p>
+            </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-1.5 text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors"
+            className="p-1.5 text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Modal Body */}
-        <form onSubmit={handleSubmit} className="flex-1 p-6 space-y-6 overflow-y-auto">
-          {/* Dados Principais */}
-          <div className="space-y-4">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-              Informações do Evento
-            </h4>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                  Nome do Evento *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={nome}
-                  onChange={(e) => handleNomeChange(e.target.value)}
-                  placeholder="Ex: Sessão de Consultoria Estratégica"
-                  className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                  Link Exclusivo (Slug URL) *
-                </label>
-                <div className="flex items-center bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg overflow-hidden focus-within:border-orange-500">
-                  <span className="px-2.5 text-xs text-neutral-500 dark:text-neutral-400 font-mono">/agendar/</span>
-                  <input
-                    type="text"
-                    required
-                    value={slug}
-                    onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
-                    placeholder="consultoria-estrategica"
-                    className="w-full py-2 pr-3 bg-transparent text-sm text-neutral-900 dark:text-white focus:outline-none font-mono"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                Descrição do Atendimento
-              </label>
-              <textarea
-                rows={2}
-                value={descricao}
-                onChange={(e) => setDescricao(e.target.value)}
-                placeholder="Explique o objetivo deste atendimento, tópicos abordados e orientações aos participantes."
-                className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-              />
-            </div>
-
-            {/* Logo do Projeto / Evento (Aparece à frente do nome na página pública) */}
-            <div className="p-3.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-2.5">
-              <label className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200">
-                Logo / Ícone do Projeto (fica à frente do nome na página pública)
-              </label>
-
-              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
-                {imagemUrl ? (
-                  <div className="relative group shrink-0">
-                    <img
-                      src={imagemUrl}
-                      alt="Logo do Evento"
-                      className="w-14 h-14 rounded-xl object-cover border border-neutral-300 dark:border-neutral-700 shadow-xs bg-white dark:bg-neutral-800"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setImagemUrl('')}
-                      className="absolute -top-1.5 -right-1.5 p-1 bg-rose-600 hover:bg-rose-500 text-white rounded-full shadow-xs"
-                      title="Remover logo"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                ) : (
-                  <div className="w-14 h-14 rounded-xl border border-dashed border-neutral-300 dark:border-neutral-700 flex flex-col items-center justify-center text-neutral-400 shrink-0 bg-white dark:bg-neutral-900">
-                    <ImageIcon className="w-5 h-5 opacity-60" />
-                    <span className="text-[9px] mt-0.5">Sem logo</span>
-                  </div>
-                )}
-
-                <div className="flex-1 space-y-2 w-full">
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={imagemUrl}
-                      onChange={(e) => setImagemUrl(e.target.value)}
-                      placeholder="Cole a URL da imagem ou escolha um arquivo..."
-                      className="flex-1 px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                    />
-                    <label className="px-3 py-2 bg-neutral-200 hover:bg-neutral-300 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs font-semibold cursor-pointer shrink-0 transition-colors">
-                      <span>Escolher Arquivo</span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={async (e) => {
-                          const file = e.target.files?.[0];
-                          if (file) {
-                            try {
-                              const compressed = await compressImageFileToDataUrl(file, 256, 0.82);
-                              setImagemUrl(compressed);
-                            } catch (err) {
-                              console.warn('Erro ao comprimir imagem:', err);
-                            }
-                          }
-                        }}
-                      />
-                    </label>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10px] text-neutral-400">Sugestões rápidas:</span>
-                    <button
-                      type="button"
-                      onClick={() => setImagemUrl('https://images.unsplash.com/photo-1557804506-669a67965ba0?w=180&auto=format&fit=crop&q=80')}
-                      className="px-2 py-0.5 bg-neutral-200/70 hover:bg-orange-100 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-[10px] rounded text-neutral-700 dark:text-neutral-300 transition-colors"
-                    >
-                      🚀 Estratégia Comercial
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setImagemUrl('https://images.unsplash.com/photo-1517245386807-bb43f82c33c4?w=180&auto=format&fit=crop&q=80')}
-                      className="px-2 py-0.5 bg-neutral-200/70 hover:bg-orange-100 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-[10px] rounded text-neutral-700 dark:text-neutral-300 transition-colors"
-                    >
-                      💼 Consultoria Corporativa
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setImagemUrl('https://images.unsplash.com/photo-1460925895917-afdab827c52f?w=180&auto=format&fit=crop&q=80')}
-                      className="px-2 py-0.5 bg-neutral-200/70 hover:bg-orange-100 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-[10px] rounded text-neutral-700 dark:text-neutral-300 transition-colors"
-                    >
-                      📊 Aceleração de Vendas
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                  Responsável
-                </label>
-                <select
-                  value={responsavelId}
-                  onChange={(e) => setResponsavelId(e.target.value)}
-                  className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                >
-                  {db.usuarios.map(u => (
-                    <option key={u.id_usuario} value={u.id_usuario}>
-                      {u.nome} ({u.perfil})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                  Status
-                </label>
-                <select
-                  value={status}
-                  onChange={(e) => {
-                    const nextStatus = e.target.value as EventoEntity['status'];
-                    setStatus(nextStatus);
-                    if (nextStatus === 'PUBLICADO') {
-                      setAgendaPublicaAtiva(true);
-                    } else if (nextStatus === 'ENCERRADO') {
-                      setAgendaPublicaAtiva(false);
-                      setMotivoIndisponivel('ENCERRADO');
-                    } else if (nextStatus === 'PAUSADO') {
-                      setAgendaPublicaAtiva(false);
-                      setMotivoIndisponivel('AGENDA_FECHADA');
-                    } else {
-                      setAgendaPublicaAtiva(false);
-                    }
-                  }}
-                  className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                >
-                  <option value="PUBLICADO">Publicado (Aberto)</option>
-                  <option value="PAUSADO">Pausado (Agenda Fechada)</option>
-                  <option value="ENCERRADO">Encerrado (Finalizado)</option>
-                  <option value="RASCUNHO">Rascunho</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                  Capacidade Padrão por Slot *
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={50}
-                  required
-                  value={capacidadePadrao}
-                  onChange={(e) => setCapacidadePadrao(Number(e.target.value))}
-                  className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500 font-mono"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Produto & Valor Mensal + Parcelas Atrelado (CRM / Comercial) */}
-          <div className="space-y-4 pt-4 border-t border-neutral-200 dark:border-neutral-800">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Tag className="w-4 h-4 text-emerald-500" />
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                  Produto, Parcelamento &amp; Valor Final (CRM)
-                </h4>
-              </div>
-              {valorTotalCalculado > 0 && (
-                <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                  {parcelasNum > 1
-                    ? `${parcelasNum}x de ${formatarMoedaBRL(valorMensalNum)} = Total ${formatarMoedaBRL(valorTotalCalculado)}`
-                    : `Valor Final: ${formatarMoedaBRL(valorTotalCalculado)}`}
-                </span>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
-              <div className="sm:col-span-5">
-                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                  Produto / Serviço Atrelado
-                </label>
-                <input
-                  type="text"
-                  value={produtoNome}
-                  onChange={(e) => setProdutoNome(e.target.value)}
-                  placeholder="Ex: Mentoria Comercial 90 Dias"
-                  className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                />
-              </div>
-
-              <div className="sm:col-span-3">
-                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                  Valor Mensal / Parcela (R$)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  value={produtoValorMensal}
-                  onChange={(e) => setProdutoValorMensal(e.target.value)}
-                  placeholder="1000.00"
-                  className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500 font-mono"
-                />
-              </div>
-
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                  Parcelas (x)
-                </label>
-                <input
-                  type="number"
-                  min={1}
-                  max={120}
-                  value={produtoParcelas}
-                  onChange={(e) => setProdutoParcelas(Math.max(1, Number(e.target.value) || 1))}
-                  className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500 font-mono"
-                />
-              </div>
-
-              <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                  Valor Final
-                </label>
-                <div className="w-full px-2.5 py-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 rounded-lg text-sm font-mono font-bold text-emerald-700 dark:text-emerald-300 truncate">
-                  {formatarMoedaBRL(valorTotalCalculado)}
-                </div>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/40 rounded-xl">
-              <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={exibirProdutoPublico}
-                  onChange={(e) => setExibirProdutoPublico(e.target.checked)}
-                  className="rounded bg-white dark:bg-neutral-950 border-neutral-300 dark:border-neutral-700 text-orange-600 focus:ring-0"
-                />
-                <span>Exibir produto, parcelas e valor total na página pública do agendamento</span>
-              </label>
-              <span className="text-[11px] text-emerald-700 dark:text-emerald-300">
-                Valor final (mensal × parcelas) vai direto para o Lead e CRM
-              </span>
-            </div>
-          </div>
-
-          {/* Campo Obrigatório de Local / Direcionamento (Substitui Empresa no formulário público) */}
-          <div className="space-y-3 pt-4 border-t border-neutral-200 dark:border-neutral-800">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-orange-500" />
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                  Campo de Local / Direcionamento (Escola, Bairro, Unidade...)
-                </h4>
-              </div>
-              <span className="text-[11px] font-semibold text-orange-700 dark:text-orange-300 bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-900/50 px-2 py-0.5 rounded-md">
-                Sempre obrigatório no agendamento
-              </span>
-            </div>
-
-            <div className="p-4 bg-orange-50/50 dark:bg-orange-950/20 border border-orange-200 dark:border-orange-900/50 rounded-xl space-y-3">
-              <p className="text-[11px] text-neutral-600 dark:text-neutral-300 leading-relaxed">
-                O título definido abaixo aparece diretamente ao lado de E-mail (junto com Nome e WhatsApp) como campo obrigatório na página pública, e a resposta fica salva no cadastro do Lead.
-              </p>
-
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                  <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                    Nome do campo exibido ao participante *
-                  </label>
-                  <div className="flex flex-wrap items-center gap-1">
-                    <span className="text-[10px] text-neutral-400">Atalhos:</span>
-                    <button
-                      type="button"
-                      onClick={() => setLabelLocal('Bairro')}
-                      className="px-2 py-0.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 hover:border-orange-500 rounded text-[10px] font-medium text-neutral-700 dark:text-neutral-300 cursor-pointer"
-                    >
-                      Bairro
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLabelLocal('Escola')}
-                      className="px-2 py-0.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 hover:border-orange-500 rounded text-[10px] font-medium text-neutral-700 dark:text-neutral-300 cursor-pointer"
-                    >
-                      Escola
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLabelLocal('Unidade')}
-                      className="px-2 py-0.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 hover:border-orange-500 rounded text-[10px] font-medium text-neutral-700 dark:text-neutral-300 cursor-pointer"
-                    >
-                      Unidade
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLabelLocal('Cidade')}
-                      className="px-2 py-0.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 hover:border-orange-500 rounded text-[10px] font-medium text-neutral-700 dark:text-neutral-300 cursor-pointer"
-                    >
-                      Cidade
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setLabelLocal('Empresa')}
-                      className="px-2 py-0.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 hover:border-orange-500 rounded text-[10px] font-medium text-neutral-700 dark:text-neutral-300 cursor-pointer"
-                    >
-                      Empresa
-                    </button>
-                  </div>
-                </div>
-                <input
-                  type="text"
-                  required
-                  value={labelLocal}
-                  onChange={(e) => setLabelLocal(e.target.value)}
-                  placeholder="Ex: Bairro, Escola, Unidade ou Local de Origem"
-                  className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                  Opções pré-definidas (opcional — separe por vírgula)
-                </label>
-                <input
-                  type="text"
-                  value={localOpcoesText}
-                  onChange={(e) => setLocalOpcoesText(e.target.value)}
-                  placeholder="Ex: Centro, Jardins, Vila Nova (ou deixe vazio para o cliente digitar livremente)"
-                  className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                />
-                <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1">
-                  Se preencher opções, o participante escolhe na lista (com opção &quot;Outro&quot;). Se deixar vazio, o participante digita livremente.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Período, Recorrência Semanal e Datas Distintas */}
-          <div className="space-y-4 pt-4 border-t border-neutral-200 dark:border-neutral-800">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-              Recorrência, Período &amp; Datas Distintas
-            </h4>
-
-            {/* Seletor de Modo de Datas */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+        {/* Barra de Abas */}
+        <div className="px-6 pt-3 bg-neutral-50 dark:bg-neutral-950 border-b border-neutral-200 dark:border-neutral-800 flex items-center gap-2 overflow-x-auto shrink-0">
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
               <button
+                key={tab.id}
                 type="button"
-                onClick={() => {
-                  setModoDatas('SEMANAL');
-                  setFormErro(null);
-                }}
-                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                  modoDatas === 'SEMANAL'
-                    ? 'bg-orange-50 dark:bg-orange-950/40 border-orange-500 text-orange-900 dark:text-orange-100 shadow-xs'
-                    : 'bg-neutral-50 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:border-neutral-400'
+                onClick={() => setActiveTab(tab.id)}
+                className={`px-3.5 py-2.5 rounded-t-xl border-b-2 text-xs font-semibold flex items-center gap-2 whitespace-nowrap transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-white dark:bg-neutral-900 border-orange-500 text-orange-600 dark:text-orange-400'
+                    : 'border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
                 }`}
               >
-                <div className="flex items-center gap-1.5 text-xs font-bold">
-                  <Repeat className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-                  <span>Semanal</span>
-                </div>
-                <p className="text-[11px] opacity-75 mt-1 leading-snug">
-                  Aparece só as datas daquela semana.
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setModoDatas('MENSAL');
-                  setFormErro(null);
-                }}
-                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                  modoDatas === 'MENSAL'
-                    ? 'bg-orange-50 dark:bg-orange-950/40 border-orange-500 text-orange-900 dark:text-orange-100 shadow-xs'
-                    : 'bg-neutral-50 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:border-neutral-400'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-bold">
-                  <Calendar className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-                  <span>Mensal</span>
-                </div>
-                <p className="text-[11px] opacity-75 mt-1 leading-snug">
-                  Datas do mês inteiro separadas por semana.
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setModoDatas('TOTAL');
-                  setFormErro(null);
-                }}
-                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                  modoDatas === 'TOTAL'
-                    ? 'bg-orange-50 dark:bg-orange-950/40 border-orange-500 text-orange-900 dark:text-orange-100 shadow-xs'
-                    : 'bg-neutral-50 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:border-neutral-400'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-bold">
-                  <Repeat className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-                  <span>Total (Anual)</span>
-                </div>
-                <p className="text-[11px] opacity-75 mt-1 leading-snug">
-                  Todas as datas do ano separadas por meses.
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setModoDatas('DATAS_ESPECIFICAS');
-                  setFormErro(null);
-                }}
-                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                  modoDatas === 'DATAS_ESPECIFICAS'
-                    ? 'bg-orange-50 dark:bg-orange-950/40 border-orange-500 text-orange-900 dark:text-orange-100 shadow-xs'
-                    : 'bg-neutral-50 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:border-neutral-400'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-xs font-bold">
-                  <CalendarDays className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-                  <span>Datas Específicas</span>
-                </div>
-                <p className="text-[11px] opacity-75 mt-1 leading-snug">
-                  Datas avulsas no calendário.
-                </p>
-              </button>
-            </div>
-
-            {modoDatas === 'DATAS_ESPECIFICAS' ? (
-              <div className="p-4 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-3">
-                <div className="flex flex-wrap items-end gap-2">
-                  <div className="flex-1 min-w-[180px]">
-                    <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                      Adicionar Data Distinta
-                    </label>
-                    <input
-                      type="date"
-                      value={novaDataEspecifica}
-                      onChange={(e) => setNovaDataEspecifica(e.target.value)}
-                      className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500 font-mono"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleAddDataEspecifica}
-                    className="px-4 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{tab.label}</span>
+                {tab.badge !== undefined && (
+                  <span
+                    className={`text-[10px] font-mono px-1.5 py-0.5 rounded-full ${
+                      active
+                        ? 'bg-orange-100 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300'
+                        : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'
+                    }`}
                   >
-                    <Plus className="w-4 h-4" />
-                    <span>Adicionar Data</span>
-                  </button>
-                </div>
-
-                {datasEspecificas.length === 0 ? (
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                    Nenhuma data adicionada ainda. Escolha uma data acima e clique em Adicionar Data.
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    {datasEspecificas.map((iso) => {
-                      const abrev = obterDiaSemanaAbrev(iso);
-                      return (
-                        <span
-                          key={iso}
-                          className="inline-flex items-center gap-2 px-3 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs font-mono text-neutral-800 dark:text-neutral-200"
-                        >
-                          <span>{formatarDataBR(iso)}</span>
-                          <span className="text-[10px] text-orange-600 dark:text-orange-400 font-sans font-semibold">
-                            {DIAS_SEMANA_MAP[abrev]?.split('-')[0] || abrev}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveDataEspecifica(iso)}
-                            className="text-neutral-400 hover:text-rose-500 cursor-pointer"
-                            title="Remover data"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </span>
-                      );
-                    })}
-                  </div>
+                    {tab.badge}
+                  </span>
                 )}
-              </div>
-            ) : (
-              <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                      Data Inicial (a partir de)
-                    </label>
-                    <input
-                      type="date"
-                      required
-                      value={dataInicio}
-                      onChange={(e) => setDataInicio(e.target.value)}
-                      className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500 font-mono"
-                    />
-                  </div>
+              </button>
+            );
+          })}
+        </div>
 
-                  {modoDatas === 'PERIODO' ? (
+        {/* Modal Body */}
+        <form onSubmit={handleSubmit} className="flex-1 flex flex-col min-h-0">
+          <div className="flex-1 p-6 space-y-6 overflow-y-auto">
+            {/* =============================================================== */}
+            {/* ABA 1: DADOS GERAIS                                             */}
+            {/* =============================================================== */}
+            {activeTab === 'geral' && (
+              <div className="space-y-6">
+                <div className="space-y-4">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                    Informações do Evento
+                  </h4>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                        Data Final
+                        Nome do Evento *
                       </label>
                       <input
-                        type="date"
+                        type="text"
                         required
-                        value={dataFim}
-                        onChange={(e) => setDataFim(e.target.value)}
+                        value={nome}
+                        onChange={(e) => handleNomeChange(e.target.value)}
+                        placeholder="Ex: Sessão de Consultoria Estratégica"
+                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                        Link Exclusivo (Slug URL) *
+                      </label>
+                      <div className="flex items-center bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg overflow-hidden focus-within:border-orange-500">
+                        <span className="px-2.5 text-xs text-neutral-500 dark:text-neutral-400 font-mono">/agendar/</span>
+                        <input
+                          type="text"
+                          required
+                          value={slug}
+                          onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
+                          placeholder="consultoria-estrategica"
+                          className="w-full py-2 pr-3 bg-transparent text-sm text-neutral-900 dark:text-white focus:outline-none font-mono"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                      Descrição do Atendimento
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={descricao}
+                      onChange={(e) => setDescricao(e.target.value)}
+                      placeholder="Explique o objetivo deste atendimento, tópicos abordados e orientações aos participantes."
+                      className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                    />
+                  </div>
+
+                  {/* Logo do Projeto */}
+                  <div className="p-3.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-2.5">
+                    <label className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                      Logo / Ícone do Projeto (fica à frente do nome na página pública)
+                    </label>
+
+                    <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
+                      {imagemUrl ? (
+                        <div className="relative group shrink-0">
+                          <img
+                            src={imagemUrl}
+                            alt="Logo do Evento"
+                            className="w-14 h-14 rounded-xl object-cover border border-neutral-300 dark:border-neutral-700 shadow-xs bg-white dark:bg-neutral-800"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setImagemUrl('')}
+                            className="absolute -top-1.5 -right-1.5 p-1 bg-rose-600 hover:bg-rose-500 text-white rounded-full shadow-xs"
+                            title="Remover logo"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="w-14 h-14 rounded-xl border border-dashed border-neutral-300 dark:border-neutral-700 flex flex-col items-center justify-center text-neutral-400 shrink-0 bg-white dark:bg-neutral-900">
+                          <ImageIcon className="w-5 h-5 opacity-60" />
+                          <span className="text-[9px] mt-0.5">Sem logo</span>
+                        </div>
+                      )}
+
+                      <div className="flex-1 space-y-2 w-full">
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={imagemUrl}
+                            onChange={(e) => setImagemUrl(e.target.value)}
+                            placeholder="Cole a URL da imagem ou escolha um arquivo..."
+                            className="flex-1 px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                          />
+                          <label className="px-3 py-2 bg-neutral-200 hover:bg-neutral-300 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs font-semibold cursor-pointer shrink-0 transition-colors">
+                            <span>Escolher Arquivo</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={async (e) => {
+                                const file = e.target.files?.[0];
+                                if (file) {
+                                  try {
+                                    const compressed = await compressImageFileToDataUrl(file, 256, 0.82);
+                                    setImagemUrl(compressed);
+                                  } catch (err) {
+                                    console.warn('Erro ao comprimir imagem:', err);
+                                  }
+                                }
+                              }}
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                        Responsável
+                      </label>
+                      <select
+                        value={responsavelId}
+                        onChange={(e) => setResponsavelId(e.target.value)}
+                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                      >
+                        {db.usuarios.map((u) => (
+                          <option key={u.id_usuario} value={u.id_usuario}>
+                            {u.nome} ({u.perfil})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                        Status
+                      </label>
+                      <select
+                        value={status}
+                        onChange={(e) => {
+                          const nextStatus = e.target.value as EventoEntity['status'];
+                          setStatus(nextStatus);
+                          if (nextStatus === 'PUBLICADO') {
+                            setAgendaPublicaAtiva(true);
+                          } else if (nextStatus === 'ENCERRADO') {
+                            setAgendaPublicaAtiva(false);
+                            setMotivoIndisponivel('ENCERRADO');
+                          } else if (nextStatus === 'PAUSADO') {
+                            setAgendaPublicaAtiva(false);
+                            setMotivoIndisponivel('AGENDA_FECHADA');
+                          } else {
+                            setAgendaPublicaAtiva(false);
+                          }
+                        }}
+                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                      >
+                        <option value="PUBLICADO">Publicado (Aberto)</option>
+                        <option value="PAUSADO">Pausado (Agenda Fechada)</option>
+                        <option value="ENCERRADO">Encerrado (Finalizado)</option>
+                        <option value="RASCUNHO">Rascunho</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                        Capacidade Padrão por Slot *
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={50}
+                        required
+                        value={capacidadePadrao}
+                        onChange={(e) => setCapacidadePadrao(Number(e.target.value))}
                         className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500 font-mono"
                       />
                     </div>
+                  </div>
+                </div>
+
+                {/* Produto & Parcelamento */}
+                <div className="space-y-4 pt-4 border-t border-neutral-200 dark:border-neutral-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Tag className="w-4 h-4 text-emerald-500" />
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                        Produto, Parcelamento &amp; Valor Final (CRM)
+                      </h4>
+                    </div>
+                    {valorTotalCalculado > 0 && (
+                      <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                        {parcelasNum > 1
+                          ? `${parcelasNum}x de ${formatarMoedaBRL(valorMensalNum)} = Total ${formatarMoedaBRL(valorTotalCalculado)}`
+                          : `Valor Final: ${formatarMoedaBRL(valorTotalCalculado)}`}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-4">
+                    <div className="sm:col-span-5">
+                      <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                        Produto / Serviço Atrelado
+                      </label>
+                      <input
+                        type="text"
+                        value={produtoNome}
+                        onChange={(e) => setProdutoNome(e.target.value)}
+                        placeholder="Ex: Mentoria Comercial 90 Dias"
+                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-3">
+                      <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                        Valor Mensal / Parcela (R$)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={produtoValorMensal}
+                        onChange={(e) => setProdutoValorMensal(e.target.value)}
+                        placeholder="1000.00"
+                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500 font-mono"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                        Parcelas (x)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={120}
+                        value={produtoParcelas}
+                        onChange={(e) => setProdutoParcelas(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500 font-mono"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                        Valor Final
+                      </label>
+                      <div className="w-full px-2.5 py-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 rounded-lg text-sm font-mono font-bold text-emerald-700 dark:text-emerald-300 truncate">
+                        {formatarMoedaBRL(valorTotalCalculado)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/40 rounded-xl">
+                    <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={exibirProdutoPublico}
+                        onChange={(e) => setExibirProdutoPublico(e.target.checked)}
+                        className="rounded bg-white dark:bg-neutral-950 border-neutral-300 dark:border-neutral-700 text-orange-600 focus:ring-0"
+                      />
+                      <span>Exibir produto, parcelas e valor total na página pública do agendamento</span>
+                    </label>
+                  </div>
+                </div>
+
+                {/* Campo Obrigatório de Local */}
+                <div className="space-y-3 pt-4 border-t border-neutral-200 dark:border-neutral-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <MapPin className="w-4 h-4 text-orange-500" />
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                        Campo de Local / Direcionamento (Escola, Bairro, Unidade...)
+                      </h4>
+                    </div>
+                    <span className="text-[11px] font-semibold text-orange-700 dark:text-orange-300 bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-900/50 px-2 py-0.5 rounded-md">
+                      Sempre obrigatório no agendamento
+                    </span>
+                  </div>
+
+                  <div className="p-4 bg-orange-50/50 dark:bg-orange-950/20 border border-orange-200 dark:border-orange-900/50 rounded-xl space-y-3">
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                        <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                          Nome do campo exibido ao participante *
+                        </label>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-[10px] text-neutral-400">Atalhos:</span>
+                          {['Bairro', 'Escola', 'Unidade', 'Cidade', 'Empresa'].map((atalho) => (
+                            <button
+                              key={atalho}
+                              type="button"
+                              onClick={() => setLabelLocal(atalho)}
+                              className="px-2 py-0.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 hover:border-orange-500 rounded text-[10px] font-medium text-neutral-700 dark:text-neutral-300 cursor-pointer"
+                            >
+                              {atalho}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <input
+                        type="text"
+                        required
+                        value={labelLocal}
+                        onChange={(e) => setLabelLocal(e.target.value)}
+                        placeholder="Ex: Bairro, Escola, Unidade ou Local de Origem"
+                        className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                        Opções pré-definidas (opcional — separe por vírgula)
+                      </label>
+                      <input
+                        type="text"
+                        value={localOpcoesText}
+                        onChange={(e) => setLocalOpcoesText(e.target.value)}
+                        placeholder="Ex: Escola A, Escola B (ou deixe vazio para o cliente digitar livremente)"
+                        className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Confirmação & Cancelamento */}
+                <div className="space-y-4 pt-4 border-t border-neutral-200 dark:border-neutral-800">
+                  <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                    Confirmação e Cancelamento
+                  </h4>
+
+                  <div>
+                    <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                      Mensagem de Confirmação Exibida ao Cliente
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={mensagemConfirmacao}
+                      onChange={(e) => setMensagemConfirmacao(e.target.value)}
+                      className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={permiteCancelamento}
+                        onChange={(e) => setPermiteCancelamento(e.target.checked)}
+                        className="rounded bg-neutral-100 dark:bg-neutral-950 border-neutral-300 dark:border-neutral-700 text-orange-600 focus:ring-0"
+                      />
+                      <span>Permitir cancelamento/remarcação pelo cliente</span>
+                    </label>
+
+                    {permiteCancelamento && (
+                      <div className="flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
+                        <span>com até</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={72}
+                          value={horasAntecedencia}
+                          onChange={(e) => setHorasAntecedencia(Number(e.target.value))}
+                          className="w-16 px-2 py-1 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded text-xs text-neutral-900 dark:text-white font-mono"
+                        />
+                        <span>horas de antecedência</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* =============================================================== */}
+            {/* ABA 2: DISPONIBILIDADE, DIAS SELECIONÁVEIS & HORÁRIOS POR DIA   */}
+            {/* =============================================================== */}
+            {activeTab === 'disponibilidade' && (
+              <div className="space-y-6">
+                {/* Período e Modalidade de Datas */}
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                      Recorrência, Período &amp; Dias Ativos
+                    </h4>
+                    <div className="flex items-center gap-3 text-xs">
+                      <label className="flex items-center gap-1.5 text-neutral-600 dark:text-neutral-300">
+                        <span>Duração (min):</span>
+                        <input
+                          type="number"
+                          min={5}
+                          max={480}
+                          value={duracaoMinutos}
+                          onChange={(e) => setDuracaoMinutos(Number(e.target.value))}
+                          className="w-16 px-2 py-1 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded text-xs font-mono text-neutral-900 dark:text-white"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1.5 text-neutral-600 dark:text-neutral-300">
+                        <span>Intervalo (min):</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={120}
+                          value={intervaloMinutos}
+                          onChange={(e) => setIntervaloMinutos(Number(e.target.value))}
+                          className="w-16 px-2 py-1 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded text-xs font-mono text-neutral-900 dark:text-white"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModoDatas('SEMANAL');
+                        setFormErro(null);
+                      }}
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        modoDatas === 'SEMANAL'
+                          ? 'bg-orange-50 dark:bg-orange-950/40 border-orange-500 text-orange-900 dark:text-orange-100 shadow-xs'
+                          : 'bg-neutral-50 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:border-neutral-400'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-bold">
+                        <Repeat className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                        <span>Semanal</span>
+                      </div>
+                      <p className="text-[11px] opacity-75 mt-1 leading-snug">
+                        Datas daquela semana conforme dias marcados.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModoDatas('MENSAL');
+                        setFormErro(null);
+                      }}
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        modoDatas === 'MENSAL'
+                          ? 'bg-orange-50 dark:bg-orange-950/40 border-orange-500 text-orange-900 dark:text-orange-100 shadow-xs'
+                          : 'bg-neutral-50 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:border-neutral-400'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-bold">
+                        <Calendar className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                        <span>Mensal</span>
+                      </div>
+                      <p className="text-[11px] opacity-75 mt-1 leading-snug">
+                        Datas do mês inteiro separadas por semana.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModoDatas('TOTAL');
+                        setFormErro(null);
+                      }}
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        modoDatas === 'TOTAL'
+                          ? 'bg-orange-50 dark:bg-orange-950/40 border-orange-500 text-orange-900 dark:text-orange-100 shadow-xs'
+                          : 'bg-neutral-50 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:border-neutral-400'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-bold">
+                        <Repeat className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                        <span>Total (Anual)</span>
+                      </div>
+                      <p className="text-[11px] opacity-75 mt-1 leading-snug">
+                        Agenda recorrente durante todo o ano.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModoDatas('DATAS_ESPECIFICAS');
+                        setFormErro(null);
+                      }}
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        modoDatas === 'DATAS_ESPECIFICAS'
+                          ? 'bg-orange-50 dark:bg-orange-950/40 border-orange-500 text-orange-900 dark:text-orange-100 shadow-xs'
+                          : 'bg-neutral-50 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300 hover:border-neutral-400'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-bold">
+                        <CalendarDays className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                        <span>Datas Específicas</span>
+                      </div>
+                      <p className="text-[11px] opacity-75 mt-1 leading-snug">
+                        Datas avulsas escolhidas no calendário.
+                      </p>
+                    </button>
+                  </div>
+
+                  {modoDatas === 'DATAS_ESPECIFICAS' ? (
+                    <div className="p-4 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-3">
+                      <div className="flex flex-wrap items-end gap-2">
+                        <div className="flex-1 min-w-[180px]">
+                          <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                            Adicionar Data Distinta
+                          </label>
+                          <input
+                            type="date"
+                            value={novaDataEspecifica}
+                            onChange={(e) => setNovaDataEspecifica(e.target.value)}
+                            className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500 font-mono"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleAddDataEspecifica}
+                          className="px-4 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>Adicionar Data</span>
+                        </button>
+                      </div>
+
+                      {datasEspecificas.length === 0 ? (
+                        <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                          Nenhuma data adicionada ainda.
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          {datasEspecificas.map((iso) => {
+                            const abrev = obterDiaSemanaAbrev(iso);
+                            return (
+                              <span
+                                key={iso}
+                                className="inline-flex items-center gap-2 px-3 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs font-mono text-neutral-800 dark:text-neutral-200"
+                              >
+                                <span>{formatarDataBR(iso)}</span>
+                                <span className="text-[10px] text-orange-600 dark:text-orange-400 font-sans font-semibold">
+                                  {DIAS_SEMANA_MAP[abrev]?.split('-')[0] || abrev}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveDataEspecifica(iso)}
+                                  className="text-neutral-400 hover:text-rose-500 cursor-pointer"
+                                  title="Remover data"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                   ) : (
-                    <div className="flex flex-col justify-end">
-                      <div className="px-3 py-2 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 rounded-lg text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
-                        <Repeat className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                        <span>Sem data final — ativo todas as semanas até você desativar</span>
+                    <>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                            Data Inicial (a partir de)
+                          </label>
+                          <input
+                            type="date"
+                            required
+                            value={dataInicio}
+                            onChange={(e) => setDataInicio(e.target.value)}
+                            className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500 font-mono"
+                          />
+                        </div>
+
+                        {modoDatas === 'PERIODO' ? (
+                          <div>
+                            <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                              Data Final
+                            </label>
+                            <input
+                              type="date"
+                              required
+                              value={dataFim}
+                              onChange={(e) => setDataFim(e.target.value)}
+                              className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500 font-mono"
+                            />
+                          </div>
+                        ) : (
+                          <div className="flex flex-col justify-end">
+                            <div className="px-3 py-2 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 rounded-lg text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+                              <Repeat className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                              <span>Sem data final — ativo continuamente até você pausar</span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                            1º Passo — Quais dias da semana este evento atende?
+                          </label>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => applyDiasAtivosPreset(['SEG', 'TER'])}
+                              className="px-2 py-0.5 bg-neutral-100 hover:bg-orange-100 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-[10px] rounded text-neutral-700 dark:text-neutral-300 cursor-pointer"
+                            >
+                              Seg e Ter
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applyDiasAtivosPreset(['TER', 'QUI'])}
+                              className="px-2 py-0.5 bg-neutral-100 hover:bg-orange-100 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-[10px] rounded text-neutral-700 dark:text-neutral-300 cursor-pointer"
+                            >
+                              Ter e Qui
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applyDiasAtivosPreset(['SEG', 'QUA', 'SEX'])}
+                              className="px-2 py-0.5 bg-neutral-100 hover:bg-orange-100 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-[10px] rounded text-neutral-700 dark:text-neutral-300 cursor-pointer"
+                            >
+                              Seg, Qua e Sex
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applyDiasAtivosPreset(['SEG', 'TER', 'QUA', 'QUI', 'SEX'])}
+                              className="px-2 py-0.5 bg-neutral-100 hover:bg-orange-100 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-[10px] rounded text-neutral-700 dark:text-neutral-300 cursor-pointer"
+                            >
+                              Seg a Sex
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applyDiasAtivosPreset([])}
+                              className="px-2 py-0.5 bg-neutral-100 hover:bg-rose-100 dark:bg-neutral-800 dark:hover:bg-rose-950 text-[10px] rounded text-neutral-600 dark:text-neutral-400 cursor-pointer"
+                            >
+                              Limpar
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          {DIAS_SEMANA_OPCOES.map((d) => {
+                            const sel = diasSemana.includes(d.id);
+                            return (
+                              <button
+                                type="button"
+                                key={d.id}
+                                onClick={() => toggleDiaSemana(d.id)}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                                  sel
+                                    ? 'bg-orange-600 text-white font-semibold shadow-xs'
+                                    : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
+                                }`}
+                              >
+                                {d.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Horários Selecionáveis por Dia da Semana */}
+                <div className="space-y-4 pt-4 border-t border-neutral-200 dark:border-neutral-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                        2º Passo — Horários por Dia da Semana (Personalizável por Dia)
+                      </h4>
+                      <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-0.5">
+                        Escolha um dia abaixo para definir horários exclusivos (ex: Segunda de 10h às 12h, Terça de 14h às 16h).
+                      </p>
+                    </div>
+                    <span className="text-xs font-mono text-neutral-500 dark:text-neutral-400">
+                      {horarios.length} horário{horarios.length !== 1 ? 's' : ''} no total
+                    </span>
+                  </div>
+
+                  {/* Filtro de Dia da Semana para Montagem da Grade */}
+                  <div className="flex flex-wrap items-center gap-1.5 p-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectDiaFiltro('TODOS')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        diaFiltroHorario === 'TODOS'
+                          ? 'bg-neutral-900 dark:bg-white text-white dark:text-neutral-900'
+                          : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-800'
+                      }`}
+                    >
+                      Todos ({horarios.length})
+                    </button>
+
+                    {(diasVisiveisAgenda.length > 0 ? diasVisiveisAgenda : DIAS_SEMANA_OPCOES).map((d) => {
+                      const countDia = horarios.filter((h) => h.dias_aplicaveis.includes(d.id)).length;
+                      const isSel = diaFiltroHorario === d.id;
+                      return (
+                        <button
+                          key={d.id}
+                          type="button"
+                          onClick={() => handleSelectDiaFiltro(d.id)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                            isSel
+                              ? 'bg-orange-600 text-white font-semibold shadow-xs'
+                              : countDia === 0
+                              ? 'bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800'
+                              : 'bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-800 hover:border-orange-500'
+                          }`}
+                        >
+                          <span>{d.label}</span>
+                          <span
+                            className={`text-[10px] font-mono px-1.5 py-0.2 rounded-full ${
+                              isSel
+                                ? 'bg-orange-700 text-white'
+                                : countDia === 0
+                                ? 'bg-rose-200/70 dark:bg-rose-900 text-rose-800 dark:text-rose-200'
+                                : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'
+                            }`}
+                          >
+                            {countDia}
+                          </span>
+                        </button>
+                      );
+                    })}
+
+                    {diaFiltroHorario !== 'TODOS' && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopiarHorariosParaOutrosDias(diaFiltroHorario)}
+                        title="Aplicar todos os horários deste dia para os outros dias ativos"
+                        className="ml-auto px-2.5 py-1.5 bg-neutral-200/70 hover:bg-neutral-300 dark:bg-neutral-800 dark:hover:bg-neutral-700 rounded-lg text-[11px] font-medium text-neutral-700 dark:text-neutral-200 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span>Copiar para outros dias</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Lista dos Horários Filtrados com Seleção de Dias Inline */}
+                  {horariosExibidos.length === 0 ? (
+                    <div className="p-5 text-center bg-neutral-50 dark:bg-neutral-950 border border-dashed border-neutral-300 dark:border-neutral-700 rounded-xl text-xs text-neutral-500 dark:text-neutral-400">
+                      {diaFiltroHorario === 'TODOS'
+                        ? 'Nenhum horário configurado ainda. Adicione abaixo.'
+                        : `Nenhum horário cadastrado especificamente para ${
+                            DIAS_SEMANA_MAP[diaFiltroHorario] || diaFiltroHorario
+                          }. Adicione um horário abaixo!`}
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {horariosExibidos.map((h) => (
+                        <div
+                          key={h.id_horario}
+                          className="p-3 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <Clock className="w-4 h-4 text-orange-500 shrink-0" />
+                            <input
+                              type="time"
+                              value={h.hora_inicio}
+                              onChange={(e) => handleUpdateSlotField(h.id_horario, 'hora_inicio', e.target.value)}
+                              className="px-2 py-1 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded text-xs font-mono font-semibold text-neutral-900 dark:text-white"
+                            />
+                            <span className="text-xs text-neutral-400">às</span>
+                            <input
+                              type="time"
+                              value={h.hora_fim}
+                              onChange={(e) => handleUpdateSlotField(h.id_horario, 'hora_fim', e.target.value)}
+                              className="px-2 py-1 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded text-xs font-mono font-semibold text-neutral-900 dark:text-white"
+                            />
+                            <div className="flex items-center gap-1 ml-1">
+                              <span className="text-[11px] text-neutral-500">Vagas:</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={99}
+                                value={h.capacidade}
+                                onChange={(e) => handleUpdateSlotField(h.id_horario, 'capacidade', e.target.value)}
+                                className="w-14 px-2 py-1 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded text-xs font-mono text-neutral-900 dark:text-white"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Dias em que este horário roda */}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1">
+                              {(modoDatas === 'DATAS_ESPECIFICAS' ? DIAS_SEMANA_OPCOES : DIAS_SEMANA_OPCOES).map(
+                                (d) => {
+                                  const dayActiveInEvent =
+                                    modoDatas === 'DATAS_ESPECIFICAS' || diasSemana.includes(d.id);
+                                  const checked = h.dias_aplicaveis.includes(d.id);
+                                  if (!dayActiveInEvent && !checked) return null;
+                                  return (
+                                    <button
+                                      key={d.id}
+                                      type="button"
+                                      onClick={() => handleToggleDiaSlot(h.id_horario, d.id)}
+                                      className={`px-2 py-1 rounded text-[10px] font-semibold transition-colors cursor-pointer ${
+                                        checked
+                                          ? 'bg-orange-600 text-white'
+                                          : 'bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-500 dark:text-neutral-400 hover:border-orange-500'
+                                      }`}
+                                      title={`Ativar/desativar este horário na ${d.label}`}
+                                    >
+                                      {d.curto}
+                                    </button>
+                                  );
+                                }
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveHorario(h.id_horario)}
+                              title={
+                                diaFiltroHorario !== 'TODOS' && h.dias_aplicaveis.length > 1
+                                  ? `Remover apenas de ${DIAS_SEMANA_MAP[diaFiltroHorario]}`
+                                  : 'Excluir horário'
+                              }
+                              className="p-1.5 text-neutral-400 hover:text-rose-500 rounded transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Adicionar Novo Horário Selecionando os Dias */}
+                  <div className="p-4 bg-neutral-50 dark:bg-neutral-950/70 border border-dashed border-neutral-300 dark:border-neutral-700 rounded-xl space-y-3">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs text-neutral-500 dark:text-neutral-400">De:</span>
+                        <input
+                          type="time"
+                          value={novoInicio}
+                          onChange={(e) => setNovoInicio(e.target.value)}
+                          className="px-2.5 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white font-mono"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs text-neutral-500 dark:text-neutral-400">Até:</span>
+                        <input
+                          type="time"
+                          value={novoFim}
+                          onChange={(e) => setNovoFim(e.target.value)}
+                          className="px-2.5 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white font-mono"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs text-neutral-500 dark:text-neutral-400">Vagas:</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={99}
+                          value={novaCapacidade}
+                          onChange={(e) => setNovaCapacidade(Number(e.target.value))}
+                          className="w-16 px-2.5 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white font-mono"
+                        />
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleAddHorario}
+                        className="ml-auto px-4 py-1.5 bg-orange-600 hover:bg-orange-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Adicionar Horário</span>
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-neutral-200/70 dark:border-neutral-800/70">
+                      <span className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400">
+                        Aplicar este novo horário em:
+                      </span>
+                      {DIAS_SEMANA_OPCOES.map((d) => {
+                        const checked = diasNovoHorario.includes(d.id);
+                        return (
+                          <button
+                            key={d.id}
+                            type="button"
+                            onClick={() => toggleDiaNovoHorario(d.id)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                              checked
+                                ? 'bg-orange-600 text-white'
+                                : 'bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-500 dark:text-neutral-400 hover:border-orange-500'
+                            }`}
+                          >
+                            {d.curto}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Resumo Visual da Grade Semanal */}
+                  {diasVisiveisAgenda.length > 0 && (
+                    <div className="p-3.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-2">
+                      <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                        Resumo da Agenda por Dia
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {diasVisiveisAgenda.map((d) => {
+                          const slotsDia = horarios
+                            .filter((h) => h.dias_aplicaveis.includes(d.id))
+                            .sort((a, b) => a.hora_inicio.localeCompare(b.hora_inicio));
+                          return (
+                            <div
+                              key={d.id}
+                              onClick={() => handleSelectDiaFiltro(d.id)}
+                              className={`p-2.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                                slotsDia.length === 0
+                                  ? 'bg-rose-50/70 dark:bg-rose-950/20 border-rose-200 dark:border-rose-900/50'
+                                  : 'bg-neutral-50 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 hover:border-orange-400'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between font-semibold text-neutral-900 dark:text-white mb-1">
+                                <span>{d.label}</span>
+                                <span className="text-[10px] font-mono text-neutral-500">
+                                  {slotsDia.length} faixa{slotsDia.length !== 1 ? 's' : ''}
+                                </span>
+                              </div>
+                              {slotsDia.length === 0 ? (
+                                <p className="text-[11px] text-rose-600 dark:text-rose-400">
+                                  Sem horário definido (clique para adicionar)
+                                </p>
+                              ) : (
+                                <div className="flex flex-wrap gap-1">
+                                  {slotsDia.map((s) => (
+                                    <span
+                                      key={s.id_horario}
+                                      className="px-1.5 py-0.5 rounded bg-orange-500/10 text-orange-700 dark:text-orange-300 font-mono text-[10px]"
+                                    >
+                                      {s.hora_inicio}–{s.hora_fim} ({s.capacidade}v)
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
                 </div>
 
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
-                      Dias da Semana Disponíveis (clique para marcar/desmarcar)
-                    </label>
-                    <div className="flex flex-wrap items-center gap-1.5">
+                {/* Bloqueios Pontuais (Somente ao editar evento existente) */}
+                {isEditing && (
+                  <div className="space-y-3 pt-4 border-t border-neutral-200 dark:border-neutral-800">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                        Bloqueios Pontuais em Datas Específicas
+                      </h4>
+                      <span className="text-[11px] font-mono text-neutral-400">
+                        {bloqueiosDoEvento.length} bloqueio(s) ativo(s)
+                      </span>
+                    </div>
+
+                    <div className="p-3.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl flex flex-wrap items-end gap-2">
+                      <div>
+                        <label className="block text-[11px] font-medium text-neutral-600 dark:text-neutral-400 mb-1">
+                          Data do Bloqueio
+                        </label>
+                        <input
+                          type="date"
+                          value={bloqueioData}
+                          onChange={(e) => setBloqueioData(e.target.value)}
+                          className="px-2.5 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs font-mono text-neutral-900 dark:text-white"
+                        />
+                      </div>
+                      <div className="flex-1 min-w-[180px]">
+                        <label className="block text-[11px] font-medium text-neutral-600 dark:text-neutral-400 mb-1">
+                          Motivo (opcional)
+                        </label>
+                        <input
+                          type="text"
+                          value={bloqueioMotivo}
+                          onChange={(e) => setBloqueioMotivo(e.target.value)}
+                          placeholder="Ex: Feriado, Reunião interna..."
+                          className="w-full px-2.5 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white"
+                        />
+                      </div>
                       <button
                         type="button"
-                        onClick={() => setDiasSemana(['TER', 'QUI'])}
-                        className="px-2 py-0.5 bg-neutral-100 hover:bg-orange-100 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-[10px] rounded text-neutral-700 dark:text-neutral-300 cursor-pointer"
+                        onClick={() => handleToggleBloqueioData('ALL_DAY')}
+                        className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                       >
-                        Ter e Qui
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDiasSemana(['SEG', 'QUA', 'SEX'])}
-                        className="px-2 py-0.5 bg-neutral-100 hover:bg-orange-100 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-[10px] rounded text-neutral-700 dark:text-neutral-300 cursor-pointer"
-                      >
-                        Seg, Qua e Sex
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDiasSemana(['SEG', 'TER', 'QUA', 'QUI', 'SEX'])}
-                        className="px-2 py-0.5 bg-neutral-100 hover:bg-orange-100 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-[10px] rounded text-neutral-700 dark:text-neutral-300 cursor-pointer"
-                      >
-                        Seg a Sex
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setDiasSemana([])}
-                        className="px-2 py-0.5 bg-neutral-100 hover:bg-rose-100 dark:bg-neutral-800 dark:hover:bg-rose-950 text-[10px] rounded text-neutral-600 dark:text-neutral-400 cursor-pointer"
-                      >
-                        Limpar
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>Bloquear / Desbloquear Dia Todo</span>
                       </button>
                     </div>
-                  </div>
 
-                  <div className="flex flex-wrap gap-2">
-                    {DIAS_SEMANA_OPCOES.map((d) => {
-                      const sel = diasSemana.includes(d.id);
-                      return (
-                        <button
-                          type="button"
-                          key={d.id}
-                          onClick={() => toggleDiaSemana(d.id)}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                            sel
-                              ? 'bg-orange-600 text-white font-semibold'
-                              : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
-                          }`}
-                        >
-                          {d.label}
-                        </button>
-                      );
-                    })}
+                    {bloqueiosDoEvento.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {bloqueiosDoEvento.map((b) => (
+                          <span
+                            key={b.id_bloqueio}
+                            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300"
+                          >
+                            <span className="font-mono font-semibold">{formatarDataBR(b.data)}</span>
+                            <span>{b.hora_inicio === 'ALL_DAY' ? '(Dia todo)' : b.hora_inicio}</span>
+                            {b.motivo && <span className="opacity-75">· {b.motivo}</span>}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                storage.toggleSlotBlock(b.id_evento, b.data, b.hora_inicio, b.motivo);
+                                setBloqueioTick((t) => t + 1);
+                              }}
+                              title="Desbloquear"
+                              className="text-amber-700 dark:text-amber-300 hover:text-rose-500 cursor-pointer"
+                            >
+                              <Unlock className="w-3.5 h-3.5" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* =============================================================== */}
+            {/* ABA 3: FORMULÁRIO EXCLUSIVO DESTE EVENTO                        */}
+            {/* =============================================================== */}
+            {activeTab === 'formulario' && (
+              <div className="space-y-5">
+                <div className="p-3.5 bg-orange-50/70 dark:bg-orange-950/30 border border-orange-200 dark:border-orange-900/50 rounded-xl flex items-start gap-2.5 text-xs text-orange-900 dark:text-orange-200">
+                  <FileSpreadsheet className="w-4 h-4 text-orange-600 dark:text-orange-400 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-semibold">
+                      Perguntas exclusivas de &quot;{nome.trim() || 'Novo Evento'}&quot;
+                    </p>
+                    <p className="text-[11px] opacity-85 mt-0.5">
+                      As perguntas adicionadas aqui aparecem somente na página pública deste evento, sem afetar outros eventos.
+                    </p>
                   </div>
                 </div>
-              </>
+
+                {/* Campos Padrão Fixos */}
+                <div className="p-3.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                    Campos Padrão (Sempre Coletados)
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+                    <div className="p-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-lg flex items-center justify-between">
+                      <span className="font-semibold">Nome Completo</span>
+                      <span className="text-[10px] text-rose-500">* Obrig.</span>
+                    </div>
+                    <div className="p-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-lg flex items-center justify-between">
+                      <span className="font-semibold">WhatsApp</span>
+                      <span className="text-[10px] text-rose-500">* Obrig.</span>
+                    </div>
+                    <div className="p-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-lg flex items-center justify-between">
+                      <span className="font-semibold">E-mail</span>
+                      <span className="text-[10px] text-neutral-400">Opcional</span>
+                    </div>
+                    <div className="p-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-lg flex items-center justify-between">
+                      <span className="font-semibold truncate">{labelLocal || 'Local'}</span>
+                      <span className="text-[10px] text-rose-500 shrink-0">* Obrig.</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Construtor Inline de Perguntas */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                  <div className="lg:col-span-5 p-4 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-3 h-fit">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                      <Plus className="w-4 h-4 text-orange-500" />
+                      <span>Adicionar Pergunta a Este Evento</span>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                        Pergunta / Rótulo *
+                      </label>
+                      <input
+                        type="text"
+                        value={novoCampoLabel}
+                        onChange={(e) => setNovoCampoLabel(e.target.value)}
+                        placeholder="Ex: Nome completo do aluno ganhador"
+                        className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                        Tipo de Resposta
+                      </label>
+                      <select
+                        value={novoCampoTipo}
+                        onChange={(e) => setNovoCampoTipo(e.target.value as TipoCampoFormulario)}
+                        className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                      >
+                        {TIPOS_CAMPOS.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.label} ({t.desc})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                        Texto de Ajuda (Placeholder)
+                      </label>
+                      <input
+                        type="text"
+                        value={novoCampoPlaceholder}
+                        onChange={(e) => setNovoCampoPlaceholder(e.target.value)}
+                        placeholder="Ex: Digite aqui..."
+                        className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                      />
+                    </div>
+
+                    {(novoCampoTipo === 'SELECAO_UNICA' || novoCampoTipo === 'SELECAO_MULTIPLA') && (
+                      <div>
+                        <label className="block text-[11px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                          Opções (uma por linha) *
+                        </label>
+                        <textarea
+                          rows={3}
+                          value={novoCampoOpcoes}
+                          onChange={(e) => setNovoCampoOpcoes(e.target.value)}
+                          placeholder={'Opção A\nOpção B\nOpção C'}
+                          className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs font-mono text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                        />
+                      </div>
+                    )}
+
+                    <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={novoCampoObrigatorio}
+                        onChange={(e) => setNovoCampoObrigatorio(e.target.checked)}
+                        className="rounded bg-white dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 text-orange-600 focus:ring-0"
+                      />
+                      <span>Preenchimento obrigatório</span>
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={handleAddCampoFormulario}
+                      className="w-full py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Adicionar Pergunta</span>
+                    </button>
+                  </div>
+
+                  {/* Lista das Perguntas do Evento */}
+                  <div className="lg:col-span-7 space-y-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-neutral-800 dark:text-neutral-200">
+                        Perguntas Adicionais deste Evento
+                      </span>
+                      <span className="font-mono text-neutral-500">
+                        {camposFormulario.length} campo{camposFormulario.length !== 1 ? 's' : ''}
+                      </span>
+                    </div>
+
+                    {camposFormulario.length === 0 ? (
+                      <div className="p-8 text-center bg-neutral-50 dark:bg-neutral-950 border border-dashed border-neutral-300 dark:border-neutral-700 rounded-xl text-xs text-neutral-500 dark:text-neutral-400">
+                        Nenhuma pergunta extra adicionada para este evento. O participante preencherá apenas os campos padrão acima.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {camposFormulario.map((campo, idx) => (
+                          <div
+                            key={campo.id_campo}
+                            className={`p-3 rounded-xl border transition-all flex items-center justify-between gap-3 ${
+                              campo.ativo
+                                ? 'bg-white dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800'
+                                : 'bg-neutral-50 dark:bg-neutral-950/40 border-neutral-200 dark:border-neutral-800/50 opacity-60'
+                            }`}
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span className="text-xs font-mono text-neutral-400">{idx + 1}.</span>
+                                <span className="text-xs font-semibold text-neutral-900 dark:text-white truncate">
+                                  {campo.label}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleCampoObrigatorio(campo.id_campo)}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold cursor-pointer ${
+                                    campo.obrigatorio
+                                      ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400'
+                                      : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-500'
+                                  }`}
+                                  title="Clique para alternar obrigatório/opcional"
+                                >
+                                  {campo.obrigatorio ? '* Obrigatório' : 'Opcional'}
+                                </button>
+                              </div>
+                              <div className="flex items-center gap-2 text-[11px] text-neutral-500">
+                                <span className="font-mono text-orange-600 dark:text-orange-400">
+                                  {campo.tipo}
+                                </span>
+                                {campo.opcoes && campo.opcoes.length > 0 && (
+                                  <span>· {campo.opcoes.join(', ')}</span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                disabled={idx === 0}
+                                onClick={() => handleMoveCampo(idx, 'up')}
+                                className="p-1 text-neutral-400 hover:text-neutral-900 dark:hover:text-white disabled:opacity-30 rounded cursor-pointer"
+                                title="Mover para cima"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === camposFormulario.length - 1}
+                                onClick={() => handleMoveCampo(idx, 'down')}
+                                className="p-1 text-neutral-400 hover:text-neutral-900 dark:hover:text-white disabled:opacity-30 rounded cursor-pointer"
+                                title="Mover para baixo"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleCampoAtivo(campo.id_campo)}
+                                className="p-1 text-neutral-400 hover:text-neutral-900 dark:hover:text-white rounded cursor-pointer"
+                                title={campo.ativo ? 'Desativar' : 'Ativar'}
+                              >
+                                {campo.ativo ? (
+                                  <ToggleRight className="w-5 h-5 text-emerald-500" />
+                                ) : (
+                                  <ToggleLeft className="w-5 h-5 text-neutral-400" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteCampo(campo.id_campo)}
+                                className="p-1 text-neutral-400 hover:text-rose-500 rounded cursor-pointer"
+                                title="Excluir pergunta"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* =============================================================== */}
+            {/* ABA 4: PÁGINA PÚBLICA & LISTA DE ESPERA                         */}
+            {/* =============================================================== */}
+            {activeTab === 'publico' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Globe className="w-4 h-4 text-orange-500" />
+                    <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                      Página Pública &amp; Lista de Espera
+                    </h4>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs font-semibold text-neutral-800 dark:text-neutral-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={agendaPublicaAtiva && status === 'PUBLICADO'}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setAgendaPublicaAtiva(checked);
+                        if (checked && status !== 'PUBLICADO') {
+                          setStatus('PUBLICADO');
+                        }
+                      }}
+                      className="rounded bg-neutral-100 dark:bg-neutral-950 border-neutral-300 dark:border-neutral-700 text-orange-600 focus:ring-0"
+                    />
+                    <span>Agendamentos abertos na Landing Page</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                      Motivo / Aviso quando indisponível ou sem vagas
+                    </label>
+                    <select
+                      value={motivoIndisponivel}
+                      onChange={(e) => setMotivoIndisponivel(e.target.value as MotivoIndisponivelEvento)}
+                      className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                    >
+                      <option value="AGENDA_FECHADA">Agenda Fechada (Aguardando reabertura)</option>
+                      <option value="ENCERRADO">Evento Finalizado / Encerrado</option>
+                      <option value="SEM_VAGAS">Acabaram as Vagas (Turma Lotada)</option>
+                      <option value="PERSONALIZADO">Mensagem Personalizada</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-end pb-1.5">
+                    <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={permitirListaEspera}
+                        onChange={(e) => setPermitirListaEspera(e.target.checked)}
+                        className="rounded bg-neutral-100 dark:bg-neutral-950 border-neutral-300 dark:border-neutral-700 text-orange-600 focus:ring-0"
+                      />
+                      <span>Permitir cadastro na lista de espera (avise-me quando abrir)</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                    Mensagem exibida ao visitante quando o evento estiver indisponível
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={mensagemIndisponivel}
+                    onChange={(e) => setMensagemIndisponivel(e.target.value)}
+                    placeholder={storage.getDefaultMensagemIndisponivel(motivoIndisponivel)}
+                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                  />
+                </div>
+              </div>
+            )}
+
+            {formErro && (
+              <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{formErro}</span>
+              </div>
             )}
           </div>
 
-          {/* Horários e Capacidade */}
-          <div className="space-y-4 pt-4 border-t border-neutral-200 dark:border-neutral-800">
-            <div className="flex items-center justify-between">
-              <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                Horários Disponíveis e Vagas por Horário
-              </h4>
-              <span className="text-xs text-neutral-500 dark:text-neutral-400">
-                {horarios.length} horário{horarios.length !== 1 ? 's' : ''} configurado{horarios.length !== 1 ? 's' : ''}
+          {/* Modal Footer */}
+          <div className="px-6 py-4 border-t border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <div className="flex items-center gap-2 text-[11px] text-neutral-500">
+              <span>
+                {horarios.length} horário{horarios.length !== 1 ? 's' : ''} · {camposFormulario.length} pergunta
+                {camposFormulario.length !== 1 ? 's' : ''} exclusiva{camposFormulario.length !== 1 ? 's' : ''}
               </span>
             </div>
 
-            <div className="space-y-2">
-              {horarios.map((h) => (
-                <div
-                  key={h.id_horario}
-                  className="flex items-center justify-between p-3 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-lg"
-                >
-                  <div className="flex items-center gap-3">
-                    <Clock className="w-4 h-4 text-orange-500" />
-                    <span className="text-sm font-mono font-medium text-neutral-900 dark:text-white">
-                      {h.hora_inicio} às {h.hora_fim}
-                    </span>
-                    <span className="text-xs text-neutral-500 dark:text-neutral-400 font-mono">
-                      · {h.capacidade} vagas por horário
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveHorario(h.id_horario)}
-                    className="p-1 text-neutral-400 hover:text-rose-500 rounded transition-colors"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              ))}
-            </div>
-
-            {/* Adicionar Horário */}
-            <div className="p-3 bg-neutral-50 dark:bg-neutral-950/60 border border-dashed border-neutral-300 dark:border-neutral-700 rounded-lg flex flex-wrap items-center gap-3">
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-neutral-500 dark:text-neutral-400">De:</span>
-                <input
-                  type="time"
-                  value={novoInicio}
-                  onChange={(e) => setNovoInicio(e.target.value)}
-                  className="px-2 py-1 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded text-xs text-neutral-900 dark:text-white font-mono"
-                />
-              </div>
-
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-neutral-500 dark:text-neutral-400">Até:</span>
-                <input
-                  type="time"
-                  value={novoFim}
-                  onChange={(e) => setNovoFim(e.target.value)}
-                  className="px-2 py-1 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded text-xs text-neutral-900 dark:text-white font-mono"
-                />
-              </div>
-
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-neutral-500 dark:text-neutral-400">Vagas:</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={novaCapacidade}
-                  onChange={(e) => setNovaCapacidade(Number(e.target.value))}
-                  className="w-16 px-2 py-1 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded text-xs text-neutral-900 dark:text-white font-mono"
-                />
-              </div>
-
+            <div className="flex items-center gap-2.5">
               <button
                 type="button"
-                onClick={handleAddHorario}
-                className="px-3 py-1 bg-neutral-200 hover:bg-neutral-300 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-800 dark:text-white rounded text-xs font-medium flex items-center gap-1.5 transition-colors"
+                onClick={onClose}
+                className="px-4 py-2 bg-neutral-200 hover:bg-neutral-300 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg text-xs font-medium transition-colors cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Adicionar Horário</span>
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="px-5 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer"
+              >
+                <Check className="w-4 h-4" />
+                <span>{isEditing ? 'Salvar Alterações' : 'Criar Evento'}</span>
               </button>
             </div>
-          </div>
-
-          {/* Confirmação e Cancelamento */}
-          <div className="space-y-4 pt-4 border-t border-neutral-200 dark:border-neutral-800">
-            <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-              Confirmação e Cancelamento
-            </h4>
-
-            <div>
-              <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                Mensagem de Confirmação Exibida ao Cliente
-              </label>
-              <textarea
-                rows={2}
-                value={mensagemConfirmacao}
-                onChange={(e) => setMensagemConfirmacao(e.target.value)}
-                className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-              />
-            </div>
-
-            <div className="flex items-center gap-4">
-              <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={permiteCancelamento}
-                  onChange={(e) => setPermiteCancelamento(e.target.checked)}
-                  className="rounded bg-neutral-100 dark:bg-neutral-950 border-neutral-300 dark:border-neutral-700 text-orange-600 focus:ring-0"
-                />
-                <span>Permitir cancelamento/remarcação pelo cliente</span>
-              </label>
-
-              {permiteCancelamento && (
-                <div className="flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
-                  <span>com até</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={72}
-                    value={horasAntecedencia}
-                    onChange={(e) => setHorasAntecedencia(Number(e.target.value))}
-                    className="w-16 px-2 py-1 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded text-xs text-neutral-900 dark:text-white font-mono"
-                  />
-                  <span>horas de antecedência</span>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Página Pública, Mensagem de Indisponibilidade & Lista de Espera */}
-          <div className="space-y-4 pt-4 border-t border-neutral-200 dark:border-neutral-800">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Globe className="w-4 h-4 text-orange-500" />
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
-                  Página Pública &amp; Lista de Espera
-                </h4>
-              </div>
-              <label className="flex items-center gap-2 text-xs font-semibold text-neutral-800 dark:text-neutral-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={agendaPublicaAtiva && status === 'PUBLICADO'}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setAgendaPublicaAtiva(checked);
-                    if (checked && status !== 'PUBLICADO') {
-                      setStatus('PUBLICADO');
-                    }
-                  }}
-                  className="rounded bg-neutral-100 dark:bg-neutral-950 border-neutral-300 dark:border-neutral-700 text-orange-600 focus:ring-0"
-                />
-                <span>Agendamentos abertos na Landing Page</span>
-              </label>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                  Motivo / Aviso quando indisponível ou sem vagas
-                </label>
-                <select
-                  value={motivoIndisponivel}
-                  onChange={(e) => setMotivoIndisponivel(e.target.value as MotivoIndisponivelEvento)}
-                  className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                >
-                  <option value="AGENDA_FECHADA">Agenda Fechada (Aguardando reabertura)</option>
-                  <option value="ENCERRADO">Evento Finalizado / Encerrado</option>
-                  <option value="SEM_VAGAS">Acabaram as Vagas (Turma Lotada)</option>
-                  <option value="PERSONALIZADO">Mensagem Personalizada</option>
-                </select>
-              </div>
-
-              <div className="flex items-end pb-1.5">
-                <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={permitirListaEspera}
-                    onChange={(e) => setPermitirListaEspera(e.target.checked)}
-                    className="rounded bg-neutral-100 dark:bg-neutral-950 border-neutral-300 dark:border-neutral-700 text-orange-600 focus:ring-0"
-                  />
-                  <span>Permitir cadastro na lista de espera (avise-me quando abrir)</span>
-                </label>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                Mensagem exibida ao visitante quando o evento estiver indisponível
-              </label>
-              <textarea
-                rows={2}
-                value={mensagemIndisponivel}
-                onChange={(e) => setMensagemIndisponivel(e.target.value)}
-                placeholder={storage.getDefaultMensagemIndisponivel(motivoIndisponivel)}
-                className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-              />
-            </div>
-          </div>
-
-          {formErro && (
-            <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-900 rounded-xl text-xs text-rose-700 dark:text-rose-300">
-              {formErro}
-            </div>
-          )}
-
-          {/* Modal Actions */}
-          <div className="pt-4 border-t border-neutral-200 dark:border-neutral-800 flex items-center justify-end gap-3">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg text-xs font-medium transition-colors"
-            >
-              Cancelar
-            </button>
-            <button
-              type="submit"
-              className="px-5 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors flex items-center gap-1.5"
-            >
-              <Check className="w-4 h-4" />
-              <span>{isEditing ? 'Salvar Alterações' : 'Criar Evento'}</span>
-            </button>
           </div>
         </form>
       </div>

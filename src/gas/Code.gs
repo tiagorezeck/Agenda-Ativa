@@ -636,8 +636,43 @@ function handleVerify2FACode(input) {
   }
 }
 
+function normalizePhoneBrForCompare_(val) {
+  var limpo = String(val || "").replace(/\D/g, "");
+  if (!limpo) return "";
+  if (limpo.indexOf("55") === 0 && limpo.length >= 12) return limpo;
+  if (limpo.length >= 10 && limpo.length <= 11) return "55" + limpo;
+  return limpo;
+}
+
+function getDiaSemanaAbrev_(isoDate) {
+  try {
+    var parts = String(isoDate || "").split("-");
+    if (parts.length !== 3) return "";
+    var d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    var mapa = ["DOM", "SEG", "TER", "QUA", "QUI", "SEX", "SAB"];
+    return mapa[d.getDay()] || "";
+  } catch (e) {
+    return "";
+  }
+}
+
+function slotAppliesToWeekday_(slot, diaAbrev) {
+  if (!slot || slot.ativo === false) return false;
+  var dias = slot.dias_aplicaveis;
+  if (typeof dias === "string") {
+    try {
+      dias = JSON.parse(dias);
+    } catch (e) {
+      dias = dias.split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+    }
+  }
+  if (!Array.isArray(dias)) return true;
+  if (!diaAbrev) return dias.length > 0;
+  return dias.indexOf(diaAbrev) !== -1;
+}
+
 // =========================================================================
-// AGENDAMENTO ATÔMICO NO DOCUMENTO MESTRE (ANTI-OVERBOOKING)
+// AGENDAMENTO ATÔMICO NO DOCUMENTO MESTRE (ANTI-OVERBOOKING & ANTI-DUPLICIDADE)
 // =========================================================================
 function executeAtomicBookingOnDb(db, bookingData) {
   db.eventos = Array.isArray(db.eventos) ? db.eventos : [];
@@ -663,12 +698,65 @@ function executeAtomicBookingOnDb(db, bookingData) {
     return { success: false, error: evento.mensagem_indisponivel || "Este evento não está aberto para agendamentos." };
   }
 
+  var whatsappNorm = normalizePhoneBrForCompare_(bookingData.whatsapp);
+  var emailNorm = String(bookingData.email || "").trim().toLowerCase();
+
+  var matchingLeadIds = {};
+  var matchedContactInfo = {};
+  for (var ld = 0; ld < db.leads.length; ld++) {
+    var lItem = db.leads[ld];
+    if (lItem.excluido === true) continue;
+    var itemZap = normalizePhoneBrForCompare_(lItem.whatsapp);
+    var itemEmail = String(lItem.email || "").trim().toLowerCase();
+    var mZap = Boolean(whatsappNorm && itemZap && itemZap === whatsappNorm);
+    var mEmail = Boolean(emailNorm && itemEmail && itemEmail === emailNorm);
+    if (mZap || mEmail) {
+      matchingLeadIds[lItem.id_lead] = true;
+      matchedContactInfo[lItem.id_lead] = mZap && mEmail ? "WhatsApp e e-mail" : (mZap ? "WhatsApp" : "e-mail");
+    }
+  }
+
+  for (var dup = 0; dup < db.agendamentos.length; dup++) {
+    var exAgd = db.agendamentos[dup];
+    if (exAgd.id_evento === evento.id_evento && matchingLeadIds[exAgd.id_lead] && exAgd.status !== "CANCELADO") {
+      var motivoDup = matchedContactInfo[exAgd.id_lead] || "WhatsApp ou e-mail";
+      var dataParts = String(exAgd.data_agendamento || "").split("-");
+      var dataBrDup = dataParts.length === 3 ? dataParts[2] + "/" + dataParts[1] + "/" + dataParts[0] : exAgd.data_agendamento;
+      db.logs.unshift({
+        id_log: "LOG-" + Utilities.getUuid().slice(0, 8),
+        nivel: "WARN",
+        origem: "PUBLIC_BOOKING",
+        acao: "DUPLICATE_BOOKING_PREVENTED",
+        detalhes: "Tentativa duplicada bloqueada em " + evento.nome + " (" + motivoDup + ") — Protocolo " + exAgd.protocolo,
+        ip_ou_user_agent: "",
+        timestamp: new Date().toISOString()
+      });
+      return {
+        success: false,
+        code: "DUPLICATE_BOOKING",
+        error: "Você já possui um agendamento ativo para este evento (" + dataBrDup + " às " + exAgd.hora_inicio + " · Protocolo " + exAgd.protocolo + ") com este mesmo " + motivoDup + ". Não é permitido realizar mais de um agendamento para o mesmo evento."
+      };
+    }
+  }
+
+  var diaAbrev = getDiaSemanaAbrev_(bookingData.data);
   var capacidadeSlot = Number(evento.capacidade_padrao) || 1;
+  var foundSlotMatch = false;
   for (var h = 0; h < db.horarios.length; h++) {
     var slot = db.horarios[h];
-    if (slot.id_evento === evento.id_evento && slot.hora_inicio === bookingData.hora_inicio && slot.ativo !== false) {
+    if (slot.id_evento === evento.id_evento && slot.hora_inicio === bookingData.hora_inicio && slotAppliesToWeekday_(slot, diaAbrev)) {
       capacidadeSlot = Number(slot.capacidade) || capacidadeSlot;
+      foundSlotMatch = true;
       break;
+    }
+  }
+  if (!foundSlotMatch) {
+    for (var h2 = 0; h2 < db.horarios.length; h2++) {
+      var slot2 = db.horarios[h2];
+      if (slot2.id_evento === evento.id_evento && slot2.hora_inicio === bookingData.hora_inicio && slot2.ativo !== false) {
+        capacidadeSlot = Number(slot2.capacidade) || capacidadeSlot;
+        break;
+      }
     }
   }
 
@@ -706,15 +794,13 @@ function executeAtomicBookingOnDb(db, bookingData) {
   }
 
   var nowIso = new Date().toISOString();
-  var whatsappNorm = String(bookingData.whatsapp || "").replace(/\D/g, "");
-  var emailNorm = String(bookingData.email || "").trim().toLowerCase();
   var localNorm = String(bookingData.local || "").trim();
 
   var leadEncontrado = null;
   for (var l = 0; l < db.leads.length; l++) {
     var lObj = db.leads[l];
     if (lObj.excluido === true) continue;
-    var lZap = String(lObj.whatsapp || "").replace(/\D/g, "");
+    var lZap = normalizePhoneBrForCompare_(lObj.whatsapp);
     var lEmail = String(lObj.email || "").trim().toLowerCase();
     if ((whatsappNorm && lZap === whatsappNorm) || (emailNorm && lEmail === emailNorm)) {
       leadEncontrado = lObj;
@@ -1032,12 +1118,24 @@ function executeAtomicRescheduleOnDb(db, input) {
     }
   }
 
+  var diaAbrevRemarcar = getDiaSemanaAbrev_(novaData);
   var capacidadeSlot = Number(evento.capacidade_padrao) || 1;
+  var foundRemSlot = false;
   for (var h = 0; h < db.horarios.length; h++) {
     var slot = db.horarios[h];
-    if (slot.id_evento === evento.id_evento && slot.hora_inicio === novaHoraInicio && slot.ativo !== false) {
+    if (slot.id_evento === evento.id_evento && slot.hora_inicio === novaHoraInicio && slotAppliesToWeekday_(slot, diaAbrevRemarcar)) {
       capacidadeSlot = Number(slot.capacidade) || capacidadeSlot;
+      foundRemSlot = true;
       break;
+    }
+  }
+  if (!foundRemSlot) {
+    for (var h2 = 0; h2 < db.horarios.length; h2++) {
+      var slot2 = db.horarios[h2];
+      if (slot2.id_evento === evento.id_evento && slot2.hora_inicio === novaHoraInicio && slot2.ativo !== false) {
+        capacidadeSlot = Number(slot2.capacidade) || capacidadeSlot;
+        break;
+      }
     }
   }
 
