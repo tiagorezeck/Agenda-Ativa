@@ -1295,13 +1295,19 @@ class StorageService {
           .toLowerCase()
           .normalize('NFD')
           .replace(/[\u0300-\u036f]/g, '');
-        if (!localNorm && (refTxt.includes('local') || refTxt.includes('escola') || refTxt.includes('bairro'))) {
+        const isCampoAluno =
+          refTxt.includes('ganhador') ||
+          refTxt.includes('aluno') ||
+          refTxt.includes('estudante') ||
+          refTxt.includes('bolsista') ||
+          refTxt.includes('contemplado');
+        const isCampoLocal =
+          !isCampoAluno &&
+          (refTxt.includes('local') || refTxt.includes('escola') || refTxt.includes('bairro') || refTxt.includes('colegio'));
+        if (!localNorm && isCampoLocal) {
           localNorm = String(val).trim();
         }
-        if (
-          !alunoGanhadorNorm &&
-          (refTxt.includes('ganhador') || refTxt.includes('aluno') || refTxt.includes('estudante') || refTxt.includes('bolsista') || refTxt.includes('contemplado'))
-        ) {
+        if (!alunoGanhadorNorm && isCampoAluno) {
           alunoGanhadorNorm = String(val).trim();
         }
       }
@@ -1469,6 +1475,14 @@ class StorageService {
       status: string;
       data: BookingSuccessResult;
       database?: SheetDatabase;
+      touched?: {
+        lead?: LeadEntity;
+        agendamento?: AgendamentoEntity;
+        respostas?: RespostaEntity[];
+        crm?: CrmOportunidadeEntity;
+        historico?: HistoricoCrmEntity;
+        log?: LogEntity;
+      };
     }>({
       targetUrl: cfg.webappUrl || undefined,
       action: 'CREATE_BOOKING',
@@ -1478,6 +1492,43 @@ class StorageService {
 
     if (res.database && Array.isArray(res.database.eventos)) {
       this.replaceDatabase(res.database);
+    } else if (res.touched?.agendamento) {
+      const t = res.touched;
+      if (t.lead) {
+        const idx = this.db.leads.findIndex(l => l.id_lead === t.lead!.id_lead);
+        if (idx >= 0) this.db.leads[idx] = t.lead;
+        else this.db.leads.unshift(t.lead);
+      }
+      if (t.agendamento) {
+        this.db.agendamentos = [
+          t.agendamento,
+          ...this.db.agendamentos.filter(a => a.id_agendamento !== t.agendamento!.id_agendamento)
+        ];
+      }
+      if (Array.isArray(t.respostas) && t.respostas.length > 0) {
+        const existingIds = new Set(this.db.respostas.map(r => r.id_resposta));
+        for (const rsp of t.respostas) {
+          if (!existingIds.has(rsp.id_resposta)) {
+            this.db.respostas.push(rsp);
+          }
+        }
+      }
+      if (t.crm) {
+        this.db.crm = [
+          t.crm,
+          ...this.db.crm.filter(c => c.id_oportunidade !== t.crm!.id_oportunidade)
+        ];
+      }
+      if (t.historico) {
+        this.db.historico_crm = [
+          t.historico,
+          ...this.db.historico_crm.filter(h => h.id_historico !== t.historico!.id_historico)
+        ];
+      }
+      if (t.log) {
+        this.db.logs = [t.log, ...this.db.logs.slice(0, 199)];
+      }
+      this.salvar(this.db, true);
     } else {
       try {
         this.createBooking(payload, true);
@@ -1544,20 +1595,75 @@ class StorageService {
     return { agendamento: agd, lead, evento };
   }
 
-  private assertCancellationWindow(evento: EventoEntity, data: string, horaInicio: string) {
-    if (!evento.permite_cancelamento) {
-      throw new Error('Este evento não permite cancelamento ou remarcação online.');
+  public getCancellationEligibility(
+    evento: EventoEntity | undefined,
+    data: string,
+    horaInicio: string,
+    status?: AgendamentoEntity['status']
+  ): { allowed: boolean; reason?: string; minHours: number } {
+    const minHours = Math.max(0, Number(evento?.horas_antecedencia_cancelamento) || 0);
+
+    if (status === 'CANCELADO') {
+      return {
+        allowed: false,
+        reason: 'Este agendamento já foi cancelado.',
+        minHours
+      };
     }
-    const targetMs = new Date(`${data}T${horaInicio}:00`).getTime();
-    if (!Number.isNaN(targetMs)) {
-      const diffHours = (targetMs - Date.now()) / (1000 * 60 * 60);
-      const minHours = evento.horas_antecedencia_cancelamento || 0;
-      if (diffHours < minHours && diffHours > -24) {
-        // Permite se falta >= minHours, bloqueia se já está muito próximo
-        if (minHours > 0) {
-          throw new Error(`Alterações online são permitidas somente com ${minHours}h de antecedência.`);
+
+    if (status === 'REALIZADO' || status === 'NO_SHOW') {
+      return {
+        allowed: false,
+        reason: 'Este atendimento já foi encerrado e não pode mais ser cancelado online.',
+        minHours
+      };
+    }
+
+    if (!evento) {
+      return { allowed: true, minHours: 0 };
+    }
+
+    if (evento.permite_cancelamento === false) {
+      return {
+        allowed: false,
+        reason: 'Este evento não permite cancelamento ou alteração online.',
+        minHours
+      };
+    }
+
+    if (data && horaInicio) {
+      const targetMs = new Date(`${data}T${horaInicio}:00`).getTime();
+      if (!Number.isNaN(targetMs)) {
+        const diffHours = (targetMs - Date.now()) / (1000 * 60 * 60);
+        if (diffHours < 0) {
+          return {
+            allowed: false,
+            reason: 'Não pode mais cancelar: o horário deste atendimento já passou.',
+            minHours
+          };
+        }
+        if (minHours > 0 && diffHours < minHours) {
+          return {
+            allowed: false,
+            reason: `Não pode mais cancelar: o prazo limite de ${minHours}h de antecedência já foi ultrapassado.`,
+            minHours
+          };
         }
       }
+    }
+
+    return { allowed: true, minHours };
+  }
+
+  private assertCancellationWindow(
+    evento: EventoEntity,
+    data: string,
+    horaInicio: string,
+    status?: AgendamentoEntity['status']
+  ) {
+    const check = this.getCancellationEligibility(evento, data, horaInicio, status);
+    if (!check.allowed) {
+      throw new Error(check.reason || 'Cancelamento não permitido para este agendamento.');
     }
   }
 
@@ -1570,7 +1676,7 @@ class StorageService {
     if (agendamento.status === 'CANCELADO') {
       throw new Error('Este agendamento já foi cancelado.');
     }
-    this.assertCancellationWindow(evento, agendamento.data_agendamento, agendamento.hora_inicio);
+    this.assertCancellationWindow(evento, agendamento.data_agendamento, agendamento.hora_inicio, agendamento.status);
 
     if (isCloudActive()) {
       const cfg = getDriveConfig();
@@ -1624,7 +1730,7 @@ class StorageService {
     if (agendamento.status === 'CANCELADO') {
       throw new Error('Não é possível remarcar um agendamento cancelado.');
     }
-    this.assertCancellationWindow(evento, agendamento.data_agendamento, agendamento.hora_inicio);
+    this.assertCancellationWindow(evento, agendamento.data_agendamento, agendamento.hora_inicio, agendamento.status);
 
     if (isCloudActive()) {
       const cfg = getDriveConfig();

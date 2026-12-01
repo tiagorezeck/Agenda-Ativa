@@ -207,13 +207,49 @@ export const CrmKanbanView: React.FC = () => {
       : [];
     const respostasCard = respostasAgendamento.length > 0 ? respostasAgendamento : respostasLead;
 
+    const respostaPorCampo = new Map<string, string>();
+    for (const r of respostasCard) {
+      if (r.id_campo && !respostaPorCampo.has(r.id_campo) && (r.valor || '').trim()) {
+        respostaPorCampo.set(r.id_campo, String(r.valor).trim());
+      }
+    }
+
+    const camposEventoOrdenados = evento
+      ? db.campos_formulario
+          .filter((c) => c.id_evento === evento!.id_evento && c.ativo)
+          .sort((a, b) => a.ordem - b.ordem)
+      : [];
+
+    const primeirasDuasPerguntas: { id_campo: string; label: string; valor: string }[] =
+      camposEventoOrdenados.length > 0
+        ? camposEventoOrdenados.slice(0, 2).map((campo) => ({
+            id_campo: campo.id_campo,
+            label: campo.label,
+            valor: respostaPorCampo.get(campo.id_campo) || ''
+          }))
+        : respostasCard.slice(0, 2).map((resp) => {
+            const c = camposById.get(resp.id_campo);
+            return {
+              id_campo: resp.id_campo,
+              label: c?.label || resp.id_campo,
+              valor: String(resp.valor || '').trim()
+            };
+          });
+
     const alunoFromAgd = getBestRespostaByScore(respostasAgendamento, scoreCampoAlunoGanhador);
     const alunoFromLeadRespostas = getBestRespostaByScore(respostasLead, scoreCampoAlunoGanhador);
     const alunoGanhador =
       alunoFromAgd || (lead?.aluno_ganhador || '').trim() || alunoFromLeadRespostas;
 
-    const escolaFromAgd = getBestRespostaByScore(respostasAgendamento, scoreCampoEscolaLocal);
-    const escolaFromLeadRespostas = getBestRespostaByScore(respostasLead, scoreCampoEscolaLocal);
+    // Local vem exclusivamente do campo Local/Escola do lead (nunca da 1ª pergunta de aluno)
+    const escolaFromAgd = getBestRespostaByScore(
+      respostasAgendamento.filter((r) => scoreCampoAlunoGanhador(camposById.get(r.id_campo)) === 0),
+      scoreCampoEscolaLocal
+    );
+    const escolaFromLeadRespostas = getBestRespostaByScore(
+      respostasLead.filter((r) => scoreCampoAlunoGanhador(camposById.get(r.id_campo)) === 0),
+      scoreCampoEscolaLocal
+    );
     const escolaLocal =
       (lead?.local || lead?.empresa || '').trim() || escolaFromAgd || escolaFromLeadRespostas;
 
@@ -227,7 +263,10 @@ export const CrmKanbanView: React.FC = () => {
       lead,
       agendamento,
       evento,
+      camposEventoOrdenados,
       respostasCard,
+      respostaPorCampo,
+      primeirasDuasPerguntas,
       alunoGanhador,
       escolaLocal,
       leadNomeDisplay
@@ -291,7 +330,15 @@ export const CrmKanbanView: React.FC = () => {
     const termo = busca.trim().toLowerCase();
     return crmCards.filter((card) => {
       if (responsavelFiltro !== 'todos' && card.responsavel_id !== responsavelFiltro) return false;
-      const { lead, agendamento, evento, alunoGanhador, escolaLocal, leadNomeDisplay } = getCardContext(card);
+      const {
+        lead,
+        agendamento,
+        evento,
+        primeirasDuasPerguntas,
+        alunoGanhador,
+        escolaLocal,
+        leadNomeDisplay
+      } = getCardContext(card);
       if (!canAccessAllCrm) {
         const isOwner =
           card.responsavel_id === currentUser.id_usuario ||
@@ -306,6 +353,7 @@ export const CrmKanbanView: React.FC = () => {
         card.titulo.toLowerCase().includes(termo) ||
         alunoGanhador.toLowerCase().includes(termo) ||
         escolaLocal.toLowerCase().includes(termo) ||
+        primeirasDuasPerguntas.some((p) => p.valor.toLowerCase().includes(termo)) ||
         (lead && (
           lead.nome.toLowerCase().includes(termo) ||
           (lead.local || '').toLowerCase().includes(termo) ||
@@ -315,7 +363,7 @@ export const CrmKanbanView: React.FC = () => {
         (evento && evento.nome.toLowerCase().includes(termo))
       );
     });
-  }, [crmCards, busca, responsavelFiltro, eventoFiltro, agendamentosById, eventosById, leadsById, camposById, db.eventos, db.respostas, canAccessAllCrm, currentUser.id_usuario]);
+  }, [crmCards, busca, responsavelFiltro, eventoFiltro, agendamentosById, eventosById, leadsById, camposById, db.eventos, db.campos_formulario, db.respostas, canAccessAllCrm, currentUser.id_usuario]);
 
   // Datas disponíveis nos cards do filtro atual
   const datasDisponiveis = useMemo(() => {
@@ -785,10 +833,9 @@ export const CrmKanbanView: React.FC = () => {
                   ) : (
                     cardsDaColuna.map((card) => {
                       const {
-                        lead,
                         agendamento,
                         evento,
-                        alunoGanhador,
+                        primeirasDuasPerguntas,
                         escolaLocal,
                         leadNomeDisplay
                       } = getCardContext(card);
@@ -817,7 +864,7 @@ export const CrmKanbanView: React.FC = () => {
                           onClick={() => setCardEmEdicao(card)}
                           className={`p-2.5 border rounded-lg cursor-grab active:cursor-grabbing shadow-xs hover:shadow-md transition-all space-y-1.5 select-none ${cardStyle}`}
                         >
-                          {/* 1. Nome completo do lead (sem CRM-001 e sem "Atendimento") */}
+                          {/* 1. Nome completo do lead */}
                           <div>
                             <h4 className="text-xs font-bold leading-snug break-words">
                               {leadNomeDisplay}
@@ -832,26 +879,38 @@ export const CrmKanbanView: React.FC = () => {
                             </span>
                           </div>
 
-                          {/* 3. Nome completo do aluno ganhador e escola (local) + Seta de expandir */}
+                          {/* 3. As duas primeiras perguntas do formulário criado + Seta de expandir */}
                           <div className="flex items-start justify-between gap-1.5 pt-1 border-t border-current/10">
-                            <div className="min-w-0 flex-1 space-y-0.5">
-                              {alunoGanhador && (
-                                <p className="text-[11px] font-semibold text-orange-600 dark:text-orange-400 leading-snug break-words flex items-start gap-1">
-                                  <GraduationCap className="w-3 h-3 shrink-0 mt-0.5" />
-                                  <span>{alunoGanhador}</span>
-                                </p>
-                              )}
-                              {escolaLocal ? (
+                            <div className="min-w-0 flex-1 space-y-1">
+                              {primeirasDuasPerguntas.length > 0 ? (
+                                primeirasDuasPerguntas.map((pq, idx) => (
+                                  <div key={pq.id_campo} className="leading-snug break-words">
+                                    <span
+                                      className="text-[9.5px] opacity-65 block truncate"
+                                      title={pq.label}
+                                    >
+                                      {pq.label}:
+                                    </span>
+                                    <span
+                                      className={`text-[11px] block break-words ${
+                                        idx === 0
+                                          ? 'font-semibold text-orange-600 dark:text-orange-400'
+                                          : 'font-medium opacity-90'
+                                      }`}
+                                    >
+                                      {pq.valor || 'Não informado'}
+                                    </span>
+                                  </div>
+                                ))
+                              ) : escolaLocal ? (
                                 <p className="text-[10px] font-medium opacity-75 leading-snug break-words flex items-start gap-1">
                                   <MapPin className="w-2.5 h-2.5 shrink-0 mt-0.5" />
                                   <span>{escolaLocal}</span>
                                 </p>
                               ) : (
-                                !alunoGanhador && (
-                                  <p className="text-[10px] opacity-60 italic">
-                                    Detalhes do agendamento
-                                  </p>
-                                )
+                                <p className="text-[10px] opacity-60 italic">
+                                  Detalhes do agendamento
+                                </p>
                               )}
                             </div>
                             <button
@@ -907,6 +966,16 @@ export const CrmKanbanView: React.FC = () => {
                                     <span className="truncate">Prev: {formatarDataBR(card.data_proximo_followup)}</span>
                                   </div>
                                 )
+                              )}
+
+                              {escolaLocal && (
+                                <p className="text-[10px] opacity-80 leading-snug break-words flex items-start gap-1">
+                                  <MapPin className="w-3 h-3 text-orange-500 shrink-0 mt-0.5" />
+                                  <span>
+                                    {evento?.label_local ? `${evento.label_local}: ` : 'Local: '}
+                                    <strong>{escolaLocal}</strong>
+                                  </span>
+                                </p>
                               )}
 
                               {card.produto_nome && (
@@ -1225,25 +1294,27 @@ export const CrmKanbanView: React.FC = () => {
 
             {/* Content */}
             <div className="p-6 space-y-5 flex-1 overflow-y-auto">
-              {/* Aluno Ganhador, Escola (Local) e Contato do Lead */}
-              {(modalCtx.alunoGanhador || modalCtx.escolaLocal || modalLead?.whatsapp) && (
+              {/* Primeiras perguntas do formulário, Local e Contato do Lead */}
+              {(modalCtx.primeirasDuasPerguntas.length > 0 || modalCtx.escolaLocal || modalLead?.whatsapp) && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl text-xs">
+                  {modalCtx.primeirasDuasPerguntas.map((pq, idx) => (
+                    <div key={pq.id_campo}>
+                      <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 flex items-center gap-1">
+                        {idx === 0 && <GraduationCap className="w-3.5 h-3.5 text-orange-500 shrink-0" />}
+                        <span className="truncate">{pq.label}</span>
+                      </span>
+                      <p className="font-semibold text-neutral-900 dark:text-white mt-0.5 break-words">
+                        {pq.valor || 'Não informado'}
+                      </p>
+                    </div>
+                  ))}
                   <div>
                     <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 flex items-center gap-1">
-                      <GraduationCap className="w-3.5 h-3.5 text-orange-500" />
-                      Aluno Ganhador
+                      <MapPin className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                      <span>{modalEvt?.label_local || 'Escola (Local)'}</span>
                     </span>
-                    <p className="font-semibold text-neutral-900 dark:text-white mt-0.5">
-                      {modalCtx.alunoGanhador || 'Não informado'}
-                    </p>
-                  </div>
-                  <div>
-                    <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 flex items-center gap-1">
-                      <MapPin className="w-3.5 h-3.5 text-orange-500" />
-                      Escola (Local)
-                    </span>
-                    <p className="font-semibold text-neutral-900 dark:text-white mt-0.5">
-                      {modalCtx.escolaLocal || 'Não informada'}
+                    <p className="font-semibold text-neutral-900 dark:text-white mt-0.5 break-words">
+                      {modalCtx.escolaLocal || 'Não informado'}
                     </p>
                   </div>
                   {modalLead?.whatsapp && (

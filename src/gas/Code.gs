@@ -103,7 +103,7 @@ var SHEETS_SCHEMA = {
     "motivo_cancelamento", "cancelado_em", "criado_em"
   ],
   LEADS: [
-    "id_lead", "nome", "whatsapp", "email", "empresa", "cargo", "local", "status_cliente",
+    "id_lead", "nome", "whatsapp", "email", "empresa", "cargo", "local", "aluno_ganhador", "status_cliente",
     "origem_primeiro_evento", "total_agendamentos", "data_ultimo_agendamento",
     "responsavel_id", "observacoes", "excluido", "excluido_em", "criado_em", "atualizado_em"
   ],
@@ -415,6 +415,7 @@ function doPost(e) {
       return jsonResponse({
         status: "success",
         data: bookingOutcome.data,
+        touched: bookingOutcome.touched,
         spreadsheetUrl: spreadsheet.getUrl()
       });
     }
@@ -795,6 +796,25 @@ function executeAtomicBookingOnDb(db, bookingData) {
 
   var nowIso = new Date().toISOString();
   var localNorm = String(bookingData.local || "").trim();
+  var alunoGanhadorNorm = String(bookingData.aluno_ganhador || "").trim();
+  if (bookingData.respostas_customizadas && Array.isArray(db.campos_formulario)) {
+    for (var cidKey in bookingData.respostas_customizadas) {
+      var valCustom = bookingData.respostas_customizadas[cidKey];
+      if (!valCustom || !String(valCustom).trim()) continue;
+      var campoObj = null;
+      for (var cfIdx = 0; cfIdx < db.campos_formulario.length; cfIdx++) {
+        if (db.campos_formulario[cfIdx].id_campo === cidKey && db.campos_formulario[cfIdx].id_evento === evento.id_evento) {
+          campoObj = db.campos_formulario[cfIdx];
+          break;
+        }
+      }
+      var refLabel = ((campoObj ? (campoObj.nome_campo + " " + campoObj.label) : "") || "").toLowerCase();
+      var isAlunoField = refLabel.indexOf("ganhador") >= 0 || refLabel.indexOf("aluno") >= 0 || refLabel.indexOf("estudante") >= 0 || refLabel.indexOf("bolsista") >= 0 || refLabel.indexOf("contemplado") >= 0;
+      if (!alunoGanhadorNorm && isAlunoField) {
+        alunoGanhadorNorm = String(valCustom).trim();
+      }
+    }
+  }
 
   var leadEncontrado = null;
   for (var l = 0; l < db.leads.length; l++) {
@@ -816,6 +836,7 @@ function executeAtomicBookingOnDb(db, bookingData) {
     leadEncontrado.nome = bookingData.nome || leadEncontrado.nome;
     if (bookingData.empresa) leadEncontrado.empresa = bookingData.empresa;
     if (localNorm) leadEncontrado.local = localNorm;
+    if (alunoGanhadorNorm) leadEncontrado.aluno_ganhador = alunoGanhadorNorm;
     leadEncontrado.total_agendamentos = (Number(leadEncontrado.total_agendamentos) || 0) + 1;
     leadEncontrado.data_ultimo_agendamento = nowIso;
     leadEncontrado.atualizado_em = nowIso;
@@ -831,6 +852,7 @@ function executeAtomicBookingOnDb(db, bookingData) {
       empresa: bookingData.empresa || "",
       cargo: "",
       local: localNorm,
+      aluno_ganhador: alunoGanhadorNorm,
       status_cliente: "LEAD",
       origem_primeiro_evento: evento.id_evento,
       total_agendamentos: 1,
@@ -1010,8 +1032,27 @@ function executeAtomicCancelOnDb(db, input) {
     }
   }
 
+  if (agd.status === "REALIZADO" || agd.status === "NO_SHOW") {
+    return { success: false, error: "Este atendimento já foi encerrado e não pode mais ser cancelado online." };
+  }
+
   if (evento && evento.permite_cancelamento === false) {
     return { success: false, error: "Este evento não permite cancelamento online." };
+  }
+
+  if (evento && agd.data_agendamento && agd.hora_inicio) {
+    try {
+      var tz = Session.getScriptTimeZone() || "America/Sao_Paulo";
+      var targetDate = Utilities.parseDate(agd.data_agendamento + " " + agd.hora_inicio + ":00", tz, "yyyy-MM-dd HH:mm:ss");
+      var diffHours = (targetDate.getTime() - Date.now()) / (1000 * 60 * 60);
+      var minHours = Math.max(0, Number(evento.horas_antecedencia_cancelamento) || 0);
+      if (diffHours < 0) {
+        return { success: false, error: "Não pode mais cancelar: o horário deste atendimento já passou." };
+      }
+      if (minHours > 0 && diffHours < minHours) {
+        return { success: false, error: "Não pode mais cancelar: o prazo limite de " + minHours + "h de antecedência já foi ultrapassado." };
+      }
+    } catch (eDate) {}
   }
 
   var nowIso = new Date().toISOString();
@@ -1105,8 +1146,22 @@ function executeAtomicRescheduleOnDb(db, input) {
     }
   }
   if (!evento) return { success: false, error: "Evento não encontrado." };
+  if (agd.status === "REALIZADO" || agd.status === "NO_SHOW") {
+    return { success: false, error: "Este atendimento já foi encerrado e não pode mais ser remarcado online." };
+  }
   if (evento.permite_cancelamento === false) {
     return { success: false, error: "Este evento não permite remarcação online." };
+  }
+  if (agd.data_agendamento && agd.hora_inicio) {
+    try {
+      var tzRem = Session.getScriptTimeZone() || "America/Sao_Paulo";
+      var targetRemDate = Utilities.parseDate(agd.data_agendamento + " " + agd.hora_inicio + ":00", tzRem, "yyyy-MM-dd HH:mm:ss");
+      var diffRemHours = (targetRemDate.getTime() - Date.now()) / (1000 * 60 * 60);
+      var minRemHours = Math.max(0, Number(evento.horas_antecedencia_cancelamento) || 0);
+      if (diffRemHours < 0 || (minRemHours > 0 && diffRemHours < minRemHours)) {
+        return { success: false, error: "O prazo limite de antecedência (" + minRemHours + "h) para alterações já foi ultrapassado." };
+      }
+    } catch (eRemDate) {}
   }
 
   for (var b = 0; b < db.bloqueios.length; b++) {
@@ -1389,7 +1444,7 @@ function syncDataToGoogleSheets(ss, data) {
   mirrorArrayToSheet(ss, "LEADS", SHEETS_SCHEMA.LEADS, data.leads, function(l) {
     return [
       l.id_lead || Utilities.getUuid(), l.nome || "", l.whatsapp || "", l.email || "",
-      l.empresa || "", l.cargo || "", l.local || "", l.status_cliente || "LEAD", l.origem_primeiro_evento || "",
+      l.empresa || "", l.cargo || "", l.local || "", l.aluno_ganhador || "", l.status_cliente || "LEAD", l.origem_primeiro_evento || "",
       Number(l.total_agendamentos) || 0, l.data_ultimo_agendamento || "",
       l.responsavel_id || "", l.observacoes || "", Boolean(l.excluido), l.excluido_em || "",
       l.criado_em || "", l.atualizado_em || ""
@@ -1503,7 +1558,7 @@ function syncBookingDeltaToSheets(ss, touched) {
       var l = touched.lead;
       var leadRow = [
         l.id_lead || Utilities.getUuid(), l.nome || "", l.whatsapp || "", l.email || "",
-        l.empresa || "", l.cargo || "", l.local || "", l.status_cliente || "LEAD", l.origem_primeiro_evento || "",
+        l.empresa || "", l.cargo || "", l.local || "", l.aluno_ganhador || "", l.status_cliente || "LEAD", l.origem_primeiro_evento || "",
         Number(l.total_agendamentos) || 0, l.data_ultimo_agendamento || "",
         l.responsavel_id || "", l.observacoes || "", Boolean(l.excluido), l.excluido_em || "",
         l.criado_em || "", l.atualizado_em || ""
@@ -1765,6 +1820,7 @@ function readDatabaseFromSheets(folder) {
           empresa: l.empresa ? String(l.empresa) : "",
           cargo: l.cargo ? String(l.cargo) : "",
           local: l.local ? String(l.local) : undefined,
+          aluno_ganhador: l.aluno_ganhador ? String(l.aluno_ganhador) : undefined,
           status_cliente: String(l.status_cliente || "LEAD"),
           origem_primeiro_evento: String(l.origem_primeiro_evento || ""),
           total_agendamentos: Number(l.total_agendamentos) || 0,

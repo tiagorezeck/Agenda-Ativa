@@ -29,7 +29,6 @@ import {
   MapPin,
   MessageSquare,
   ShieldCheck,
-  Search,
   XCircle,
   CalendarClock,
   X,
@@ -37,7 +36,8 @@ import {
   Loader2,
   BellRing,
   LayoutGrid,
-  PauseCircle
+  PauseCircle,
+  Trash2
 } from 'lucide-react';
 
 interface PublicBookingViewProps {
@@ -196,7 +196,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
   const [wlErro, setWlErro] = useState<string | null>(null);
   const [wlSucesso, setWlSucesso] = useState<WaitlistSuccessResult | null>(null);
 
-  // Autoatendimento por Protocolo (Consultar / Cancelar / Remarcar)
+  // Remarcação / Gerenciamento vinculado estritamente aos cartões deste navegador
   const [selfServiceOpen, setSelfServiceOpen] = useState(false);
   const [ssProtocolo, setSsProtocolo] = useState('');
   const [ssContato, setSsContato] = useState('');
@@ -206,6 +206,14 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
   const [ssBusy, setSsBusy] = useState(false);
   const [ssRemarcarData, setSsRemarcarData] = useState('');
   const [ssRemarcarSlot, setSsRemarcarSlot] = useState<{ horaInicio: string; horaFim: string } | null>(null);
+
+  // Ações inline nos cartões de "Meus Agendamentos" (Cancelar e Lixeira/Apagar)
+  const [cardActionConfirm, setCardActionConfirm] = useState<{
+    protocolo: string;
+    action: 'cancel' | 'delete';
+  } | null>(null);
+  const [cardBusyProtocol, setCardBusyProtocol] = useState<string | null>(null);
+  const [cardFeedback, setCardFeedback] = useState<Record<string, { type: 'error' | 'info'; message: string }>>({});
 
   const eventoAtual = useMemo(() => {
     if (!selectedSlug) return null;
@@ -357,23 +365,15 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     );
   }, [eventoAtual, whatsapp, email, db.agendamentos, db.leads]);
 
+  const isBookingSavedInBrowser = (protocolo: string) =>
+    savedBookings.some((b) => b.protocolo.toUpperCase() === protocolo.toUpperCase());
+
   const handleOpenExistingBookingSelfService = (dup: NonNullable<typeof duplicateBookingFound>) => {
-    setSsProtocolo(dup.agendamento.protocolo);
-    setSsContato(whatsapp.trim() || email.trim() || dup.lead.whatsapp || dup.lead.email || '');
-    setSsErro(null);
-    setSsSucesso(null);
-    setSsRemarcarData('');
-    setSsRemarcarSlot(null);
-    setSelfServiceOpen(true);
-    try {
-      const found = storage.findBookingByProtocol(
-        dup.agendamento.protocolo,
-        whatsapp.trim() || email.trim() || dup.lead.whatsapp || dup.lead.email || ''
-      );
-      setSsResultado(found);
-    } catch {
-      setSsResultado(null);
-    }
+    const savedItem = savedBookings.find(
+      (b) => b.protocolo.toUpperCase() === dup.agendamento.protocolo.toUpperCase()
+    );
+    if (!savedItem) return;
+    openTrackingForSavedBooking(savedItem);
   };
 
   const handleSelectData = (iso: string) => {
@@ -574,6 +574,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
   };
 
   const openTrackingForSavedBooking = (item: SavedPublicBooking) => {
+    if (!isBookingSavedInBrowser(item.protocolo)) return;
     setSsProtocolo(item.protocolo);
     setSsContato(item.contato || item.whatsapp || item.email);
     setSsErro(null);
@@ -590,38 +591,128 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     }
   };
 
-  const handleBuscarProtocolo = (e: React.FormEvent) => {
-    e.preventDefault();
-    setSsErro(null);
-    setSsSucesso(null);
-    setSsRemarcarData('');
-    setSsRemarcarSlot(null);
+  const handleGoToMeusAgendamentos = () => {
+    if (viewMode !== 'landing') {
+      handleEnterLandingPage();
+    }
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        const el = document.getElementById('meus-agendamentos');
+        el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    }
+  };
+
+  const handleCardCancelBooking = async (item: SavedPublicBooking) => {
+    if (!isBookingSavedInBrowser(item.protocolo)) return;
+    const liveAgd = db.agendamentos.find((a) => a.protocolo.toUpperCase() === item.protocolo.toUpperCase());
+    const eventoCard = db.eventos.find(
+      (ev) => ev.id_evento === liveAgd?.id_evento || ev.slug === item.slug_evento
+    );
+    const dataRef = liveAgd?.data_agendamento || item.data;
+    const horaRef = liveAgd?.hora_inicio || item.hora_inicio;
+    const check = storage.getCancellationEligibility(eventoCard, dataRef, horaRef, liveAgd?.status);
+
+    if (!check.allowed) {
+      setCardFeedback((prev) => ({
+        ...prev,
+        [item.protocolo]: {
+          type: 'error',
+          message: check.reason || 'Não pode mais cancelar este agendamento.'
+        }
+      }));
+      setCardActionConfirm(null);
+      return;
+    }
+
+    setCardBusyProtocol(item.protocolo);
+    setCardFeedback((prev) => {
+      const next = { ...prev };
+      delete next[item.protocolo];
+      return next;
+    });
     try {
-      const found = storage.findBookingByProtocol(ssProtocolo, ssContato);
-      setSsResultado(found);
-      const savedEntry: SavedPublicBooking = {
-        protocolo: found.agendamento.protocolo,
-        contato: ssContato,
-        nome: found.lead.nome,
-        email: found.lead.email || '',
-        whatsapp: found.lead.whatsapp || '',
-        local: found.lead.local,
-        evento_nome: found.evento.nome,
-        slug_evento: found.evento.slug,
-        data: found.agendamento.data_agendamento,
-        hora_inicio: found.agendamento.hora_inicio,
-        hora_fim: found.agendamento.hora_fim,
-        criado_em: found.agendamento.criado_em
-      };
-      const updated = [
-        savedEntry,
-        ...savedBookings.filter((b) => b.protocolo !== savedEntry.protocolo)
-      ];
-      setSavedBookings(updated);
-      writeSavedPublicBookings(updated);
+      await storage.cancelBookingByProtocol(
+        item.protocolo,
+        item.contato || item.whatsapp || item.email,
+        'Cancelado pelo cliente no portal do navegador'
+      );
+      setCardActionConfirm(null);
     } catch (err: any) {
-      setSsResultado(null);
-      setSsErro(err.message || 'Agendamento não encontrado.');
+      setCardFeedback((prev) => ({
+        ...prev,
+        [item.protocolo]: {
+          type: 'error',
+          message: err?.message || 'Não foi possível cancelar este agendamento.'
+        }
+      }));
+      setCardActionConfirm(null);
+    } finally {
+      setCardBusyProtocol(null);
+    }
+  };
+
+  const handleCardDeleteBooking = async (item: SavedPublicBooking) => {
+    if (!isBookingSavedInBrowser(item.protocolo)) return;
+    const liveAgd = db.agendamentos.find((a) => a.protocolo.toUpperCase() === item.protocolo.toUpperCase());
+    const liveStatus = liveAgd?.status || 'CONFIRMADO';
+    const eventoCard = db.eventos.find(
+      (ev) => ev.id_evento === liveAgd?.id_evento || ev.slug === item.slug_evento
+    );
+
+    setCardBusyProtocol(item.protocolo);
+    setCardFeedback((prev) => {
+      const next = { ...prev };
+      delete next[item.protocolo];
+      return next;
+    });
+
+    try {
+      // Se ainda está confirmado no sistema, cancela primeiro liberando a vaga (respeitando o prazo limite)
+      if (liveAgd && liveStatus === 'CONFIRMADO') {
+        const check = storage.getCancellationEligibility(
+          eventoCard,
+          liveAgd.data_agendamento,
+          liveAgd.hora_inicio,
+          liveStatus
+        );
+        if (!check.allowed) {
+          setCardFeedback((prev) => ({
+            ...prev,
+            [item.protocolo]: {
+              type: 'error',
+              message:
+                check.reason ||
+                'O prazo limite para cancelar já encerrou; não é possível excluir este agendamento ativo online.'
+            }
+          }));
+          setCardActionConfirm(null);
+          return;
+        }
+        await storage.cancelBookingByProtocol(
+          item.protocolo,
+          item.contato || item.whatsapp || item.email,
+          'Excluído e cancelado pelo cliente na lixeira pública'
+        );
+      }
+
+      const nextSaved = savedBookings.filter(
+        (b) => b.protocolo.toUpperCase() !== item.protocolo.toUpperCase()
+      );
+      setSavedBookings(nextSaved);
+      writeSavedPublicBookings(nextSaved);
+      setCardActionConfirm(null);
+    } catch (err: any) {
+      setCardFeedback((prev) => ({
+        ...prev,
+        [item.protocolo]: {
+          type: 'error',
+          message: err?.message || 'Não foi possível excluir este agendamento.'
+        }
+      }));
+      setCardActionConfirm(null);
+    } finally {
+      setCardBusyProtocol(null);
     }
   };
 
@@ -888,18 +979,13 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
           >
             Eventos Abertos
           </button>
-          <a
-            href="#meus-agendamentos"
-            onClick={(e) => {
-              if (viewMode !== 'landing') {
-                e.preventDefault();
-                setSelfServiceOpen(true);
-              }
-            }}
-            className="whitespace-nowrap hover:text-neutral-900 dark:hover:text-white transition-colors"
+          <button
+            type="button"
+            onClick={handleGoToMeusAgendamentos}
+            className="whitespace-nowrap hover:text-neutral-900 dark:hover:text-white transition-colors cursor-pointer"
           >
-            Acompanhar Protocolo
-          </a>
+            Meus Agendamentos
+          </button>
         </nav>
 
         {/* Ações */}
@@ -917,15 +1003,16 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
 
           <button
             type="button"
-            onClick={() => {
-              setSelfServiceOpen(true);
-              setSsErro(null);
-              setSsSucesso(null);
-            }}
+            onClick={handleGoToMeusAgendamentos}
             className="px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl text-xs font-medium text-neutral-700 dark:text-neutral-200 hover:border-orange-500 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <CalendarClock className="w-3.5 h-3.5 text-orange-500 shrink-0" />
             <span>Meus Agendamentos</span>
+            {savedBookings.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-orange-100 dark:bg-orange-950 text-orange-700 dark:text-orange-300 font-mono text-[10px] font-bold">
+                {savedBookings.length}
+              </span>
+            )}
           </button>
 
           {onToggleTheme && (
@@ -954,7 +1041,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
   );
 
   // =========================================================================
-  // MODO 1: LANDING PAGE PÚBLICA (ACOMPANHAMENTO + EVENTOS DISPONÍVEIS / ESPERA)
+  // MODO 1: LANDING PAGE PÚBLICA (VINCULADA AO NAVEGADOR + EVENTOS DISPONÍVEIS)
   // =========================================================================
   if (viewMode === 'landing') {
     return (
@@ -972,23 +1059,21 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                 Acompanhe seu agendamento e escolha novos eventos
               </h1>
               <p className="text-xs sm:text-sm text-neutral-600 dark:text-neutral-400 leading-relaxed">
-                Consulte o status do seu protocolo em tempo real, remarque ou cancele quando precisar e inscreva-se nos demais eventos abertos ou na lista de espera.
+                Gerencie os agendamentos feitos neste navegador em tempo real e inscreva-se nos demais eventos abertos ou na lista de espera.
               </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setSelfServiceOpen(true);
-                  setSsErro(null);
-                  setSsSucesso(null);
-                }}
-                className="px-4 py-2.5 bg-neutral-900 hover:bg-neutral-800 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-white rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <Search className="w-3.5 h-3.5 text-orange-400" />
-                <span>Consultar Protocolo</span>
-              </button>
+              {savedBookings.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleGoToMeusAgendamentos}
+                  className="px-4 py-2.5 bg-neutral-900 hover:bg-neutral-800 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-white rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <CalendarClock className="w-3.5 h-3.5 text-orange-400" />
+                  <span>Meus Agendamentos ({savedBookings.length})</span>
+                </button>
+              )}
 
               {empresaWhatsapp && (
                 <a
@@ -1004,7 +1089,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
             </div>
           </section>
 
-          {/* Seção: Meus Agendamentos (Acompanhamento Automático + Busca por Protocolo) */}
+          {/* Seção: Meus Agendamentos (Exclusivo deste Navegador) */}
           <section id="meus-agendamentos" className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -1012,7 +1097,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                   Meus Agendamentos
                 </h2>
                 <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                  Acompanhe suas reservas realizadas neste dispositivo ou consulte outro código de protocolo.
+                  Suas reservas ficam vinculadas com segurança exclusivamente a este navegador.
                 </p>
               </div>
             </div>
@@ -1023,9 +1108,22 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                   const liveAgd = db.agendamentos.find(
                     (a) => a.protocolo.toUpperCase() === item.protocolo.toUpperCase()
                   );
+                  const eventoCard = db.eventos.find(
+                    (ev) => ev.id_evento === liveAgd?.id_evento || ev.slug === item.slug_evento
+                  );
                   const liveStatus = liveAgd?.status || 'CONFIRMADO';
+                  const isCancelled = liveStatus === 'CANCELADO';
                   const dataExibida = liveAgd?.data_agendamento || item.data;
                   const horaExibida = liveAgd?.hora_inicio || item.hora_inicio;
+                  const cancelEligibility = storage.getCancellationEligibility(
+                    eventoCard,
+                    dataExibida,
+                    horaExibida,
+                    liveStatus
+                  );
+                  const isConfirmingThis = cardActionConfirm?.protocolo === item.protocolo;
+                  const isBusyThis = cardBusyProtocol === item.protocolo;
+                  const feedback = cardFeedback[item.protocolo];
 
                   const statusLabel =
                     liveStatus === 'CANCELADO'
@@ -1036,76 +1134,198 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                       ? 'Não compareceu'
                       : 'Confirmado';
 
-                  const statusColor =
-                    liveStatus === 'CANCELADO'
-                      ? 'text-rose-600 dark:text-rose-400'
-                      : liveStatus === 'REALIZADO'
-                      ? 'text-blue-600 dark:text-blue-400'
-                      : 'text-emerald-600 dark:text-emerald-400';
-
                   return (
                     <div
                       key={item.protocolo}
-                      className="p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                      className={`p-5 border rounded-2xl shadow-sm flex flex-col justify-between gap-4 transition-colors ${
+                        isCancelled
+                          ? 'bg-neutral-200/80 dark:bg-neutral-800/75 border-neutral-300 dark:border-neutral-700 text-neutral-500 dark:text-neutral-400'
+                          : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-900 dark:text-neutral-100'
+                      }`}
                     >
-                      <div className="space-y-1.5 min-w-0">
-                        <div className="flex items-center gap-2 text-xs">
-                          <span className="font-mono font-bold text-orange-600 dark:text-orange-400">
+                      <div className="space-y-2 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className={`font-mono text-xs font-bold ${
+                              isCancelled
+                                ? 'text-neutral-500 dark:text-neutral-400 line-through'
+                                : 'text-orange-600 dark:text-orange-400'
+                            }`}
+                          >
                             {item.protocolo}
                           </span>
-                          <span aria-hidden="true" className="text-neutral-400">·</span>
-                          <span className={`font-semibold ${statusColor}`}>
+
+                          <span
+                            className={`px-2.5 py-0.5 rounded-md text-[11px] font-bold tracking-wide uppercase ${
+                              isCancelled
+                                ? 'bg-neutral-300 dark:bg-neutral-700 text-neutral-800 dark:text-neutral-200'
+                                : liveStatus === 'REALIZADO'
+                                ? 'bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
+                                : liveStatus === 'NO_SHOW'
+                                ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800'
+                                : 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                            }`}
+                          >
                             {statusLabel}
                           </span>
                         </div>
 
-                        <h3 className="text-sm sm:text-base font-bold text-neutral-900 dark:text-white truncate">
+                        <h3
+                          className={`text-sm sm:text-base font-bold truncate ${
+                            isCancelled
+                              ? 'text-neutral-600 dark:text-neutral-300'
+                              : 'text-neutral-900 dark:text-white'
+                          }`}
+                        >
                           {item.evento_nome}
                         </h3>
 
-                        <p className="text-xs text-neutral-600 dark:text-neutral-400 font-mono tabular-nums">
+                        <p
+                          className={`text-xs font-mono tabular-nums ${
+                            isCancelled
+                              ? 'text-neutral-500 dark:text-neutral-400 line-through'
+                              : 'text-neutral-600 dark:text-neutral-400'
+                          }`}
+                        >
                           {formatarDataBR(dataExibida)} às {horaExibida}
                         </p>
+
+                        {isCancelled && (
+                          <div className="p-2.5 rounded-xl bg-neutral-300/60 dark:bg-neutral-900/60 border border-neutral-300 dark:border-neutral-700 text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
+                            Agendamento Cancelado · Vaga liberada na agenda.
+                          </div>
+                        )}
+
+                        {liveStatus === 'CONFIRMADO' && !cancelEligibility.allowed && (
+                          <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                            <span>
+                              <strong>Não pode mais cancelar:</strong> {cancelEligibility.reason}
+                            </span>
+                          </div>
+                        )}
+
+                        {feedback && (
+                          <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-300 flex items-start gap-2">
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            <span>{feedback.message}</span>
+                          </div>
+                        )}
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => openTrackingForSavedBooking(item)}
-                        className="px-3.5 py-2 bg-neutral-100 hover:bg-orange-600 text-neutral-800 hover:text-white dark:bg-neutral-800 dark:hover:bg-orange-600 dark:text-neutral-200 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        Acompanhar / Alterar
-                      </button>
+                      {/* Ações do Cartão */}
+                      <div className="pt-3 border-t border-current/10 flex flex-wrap items-center justify-between gap-2">
+                        {isConfirmingThis ? (
+                          <div className="w-full flex flex-wrap items-center justify-between gap-2 bg-neutral-100 dark:bg-neutral-950/70 p-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700">
+                            <span className="text-[11px] font-semibold text-neutral-800 dark:text-neutral-200">
+                              {cardActionConfirm.action === 'cancel'
+                                ? 'Confirmar cancelamento?'
+                                : isCancelled
+                                ? 'Remover este cartão?'
+                                : 'Excluir e cancelar vaga?'}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isBusyThis}
+                                onClick={() => setCardActionConfirm(null)}
+                                className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 cursor-pointer"
+                              >
+                                Voltar
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusyThis}
+                                onClick={() =>
+                                  cardActionConfirm.action === 'cancel'
+                                    ? handleCardCancelBooking(item)
+                                    : handleCardDeleteBooking(item)
+                                }
+                                className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-[11px] font-semibold cursor-pointer"
+                              >
+                                {isBusyThis ? 'Processando...' : 'Confirmar'}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {liveStatus === 'CONFIRMADO' && cancelEligibility.allowed && (
+                                <button
+                                  type="button"
+                                  disabled={isBusyThis}
+                                  onClick={() => openTrackingForSavedBooking(item)}
+                                  className="px-3 py-1.5 bg-neutral-100 hover:bg-orange-600 text-neutral-800 hover:text-white dark:bg-neutral-800 dark:hover:bg-orange-600 dark:text-neutral-200 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                                >
+                                  Remarcar
+                                </button>
+                              )}
+
+                              {!isCancelled && liveStatus === 'CONFIRMADO' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusyThis || !cancelEligibility.allowed}
+                                  onClick={() =>
+                                    setCardActionConfirm({ protocolo: item.protocolo, action: 'cancel' })
+                                  }
+                                  title={
+                                    cancelEligibility.allowed
+                                      ? 'Cancelar este agendamento'
+                                      : cancelEligibility.reason || 'Prazo de cancelamento encerrado'
+                                  }
+                                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                                    cancelEligibility.allowed
+                                      ? 'bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white dark:bg-rose-950/50 dark:hover:bg-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800/70 cursor-pointer'
+                                      : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-400 dark:text-neutral-500 border border-neutral-200 dark:border-neutral-700 cursor-not-allowed opacity-70'
+                                  }`}
+                                >
+                                  <XCircle className="w-3.5 h-3.5" />
+                                  <span>Cancelar</span>
+                                </button>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={isBusyThis}
+                              onClick={() =>
+                                setCardActionConfirm({ protocolo: item.protocolo, action: 'delete' })
+                              }
+                              title={
+                                isCancelled
+                                  ? 'Apagar agendamento da tela'
+                                  : 'Apagar e cancelar agendamento'
+                              }
+                              aria-label="Apagar agendamento"
+                              className={`ml-auto p-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                                isCancelled
+                                  ? 'bg-neutral-300/70 hover:bg-rose-600 text-neutral-700 hover:text-white dark:bg-neutral-700 dark:hover:bg-rose-600 dark:text-neutral-200 border-neutral-300 dark:border-neutral-600'
+                                  : 'bg-neutral-50 hover:bg-rose-600 text-neutral-600 hover:text-white dark:bg-neutral-800 dark:hover:bg-rose-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700'
+                              }`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span className="text-[11px]">Apagar</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
               </div>
             ) : (
-              <div className="p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-orange-50 dark:bg-orange-950/50 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
-                    <CalendarClock className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <p className="text-xs sm:text-sm font-semibold text-neutral-900 dark:text-white">
-                      Você ainda não possui agendamentos recentes salvos neste navegador
-                    </p>
-                    <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                      Se já fez um agendamento em outro dispositivo, consulte usando seu código de protocolo.
-                    </p>
-                  </div>
+              <div className="p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-orange-50 dark:bg-orange-950/50 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
+                  <CalendarClock className="w-5 h-5" />
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelfServiceOpen(true);
-                    setSsErro(null);
-                    setSsSucesso(null);
-                  }}
-                  className="px-4 py-2 bg-neutral-900 hover:bg-neutral-800 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-white rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Buscar por Protocolo
-                </button>
+                <div>
+                  <p className="text-xs sm:text-sm font-semibold text-neutral-900 dark:text-white">
+                    Você ainda não possui agendamentos registrados neste navegador
+                  </p>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                    Ao concluir um agendamento abaixo por este navegador, ele aparecerá automaticamente aqui para acompanhar, remarcar ou cancelar.
+                  </p>
+                </div>
               </div>
             )}
           </section>
@@ -1218,7 +1438,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                           </div>
                         </div>
 
-                        <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed line-clamp-3">
+                        <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed line-clamp-6">
                           {ev.descricao || 'Atendimento programado com agendamento online de data e horário.'}
                         </p>
 
@@ -1491,9 +1711,17 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     );
   }
 
-  // Helper de renderização do modal de Autoatendimento por Protocolo
+  // Helper de renderização do modal de Remarcação (restrito aos agendamentos deste navegador)
   function renderSelfServiceModal() {
-    if (!selfServiceOpen) return null;
+    if (!selfServiceOpen || !ssResultado || !isBookingSavedInBrowser(ssResultado.agendamento.protocolo)) {
+      return null;
+    }
+    const cancelCheckModal = storage.getCancellationEligibility(
+      ssResultado.evento,
+      ssResultado.agendamento.data_agendamento,
+      ssResultado.agendamento.hora_inicio,
+      ssResultado.agendamento.status
+    );
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-sm">
         <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-4 shadow-2xl">
@@ -1501,7 +1729,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
             <div className="flex items-center gap-2">
               <CalendarClock className="w-5 h-5 text-orange-500" />
               <h3 className="text-sm sm:text-base font-bold text-neutral-900 dark:text-white">
-                Consultar, Cancelar ou Remarcar
+                Gerenciar Meu Agendamento
               </h3>
             </div>
             <button
@@ -1512,51 +1740,6 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
               <X className="w-4 h-4" />
             </button>
           </div>
-
-          <form onSubmit={handleBuscarProtocolo} className="space-y-3 text-xs">
-            <div>
-              <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                Número do Protocolo *
-              </label>
-              <input
-                type="text"
-                required
-                value={ssProtocolo}
-                onChange={(e) => setSsProtocolo(e.target.value.toUpperCase())}
-                placeholder="Ex: PROT-20261113-ABCD"
-                className="w-full px-3 py-2.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl font-mono text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-              />
-            </div>
-
-            <div>
-              <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                WhatsApp ou E-mail cadastrado *
-              </label>
-              <input
-                type="text"
-                required
-                value={ssContato}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  if (val && !/[a-zA-Z@]/.test(val)) {
-                    setSsContato(aplicarMascaraTelefoneBR(val));
-                  } else {
-                    setSsContato(sanitizarEmailInput(val));
-                  }
-                }}
-                placeholder="Ex: (11) 99999-8888 ou seu@email.com"
-                className="w-full px-3 py-2.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="w-full py-2.5 bg-neutral-900 hover:bg-neutral-800 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-white rounded-xl font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Search className="w-3.5 h-3.5" />
-              <span>Localizar Agendamento</span>
-            </button>
-          </form>
 
           {ssErro && (
             <div className="p-3 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
@@ -1572,89 +1755,93 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
             </div>
           )}
 
-          {ssResultado && (
-            <div className="p-4 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-2xl space-y-3 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <strong className="text-neutral-900 dark:text-white">{ssResultado.evento.nome}</strong>
-                <span className="font-mono text-[11px] font-semibold text-orange-600 dark:text-orange-400">
-                  {ssResultado.agendamento.status}
-                </span>
-              </div>
-              <p className="text-neutral-600 dark:text-neutral-400">
-                Participante: <strong>{ssResultado.lead.nome}</strong> · Data atual:{' '}
-                <strong className="font-mono tabular-nums">
-                  {formatarDataBR(ssResultado.agendamento.data_agendamento)} às {ssResultado.agendamento.hora_inicio}
-                </strong>
-              </p>
+          <div className="p-4 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-2xl space-y-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <strong className="text-neutral-900 dark:text-white">{ssResultado.evento.nome}</strong>
+              <span className="font-mono text-[11px] font-semibold text-orange-600 dark:text-orange-400">
+                {ssResultado.agendamento.status === 'CANCELADO' ? 'Cancelado' : ssResultado.agendamento.status}
+              </span>
+            </div>
+            <p className="text-neutral-600 dark:text-neutral-400">
+              Participante: <strong>{ssResultado.lead.nome}</strong> · Data atual:{' '}
+              <strong className="font-mono tabular-nums">
+                {formatarDataBR(ssResultado.agendamento.data_agendamento)} às {ssResultado.agendamento.hora_inicio}
+              </strong>
+            </p>
 
-              {ssResultado.agendamento.status !== 'CANCELADO' && ssResultado.evento.permite_cancelamento && (
-                <div className="space-y-3 pt-2 border-t border-neutral-200 dark:border-neutral-800">
-                  <div className="space-y-2">
-                    <p className="font-semibold text-neutral-800 dark:text-neutral-200">
-                      Remarcar para nova data e horário:
-                    </p>
-                    <div className="grid grid-cols-2 gap-2">
-                      <select
-                        value={ssRemarcarData}
-                        onChange={(e) => {
-                          setSsRemarcarData(e.target.value);
-                          setSsRemarcarSlot(null);
-                        }}
-                        className="px-2.5 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs"
-                      >
-                        <option value="">Nova data...</option>
-                        {ssDatasRemarcacao.map((d) => (
-                          <option key={d.dataIso} value={d.dataIso}>
-                            {formatarDataBR(d.dataIso)} ({d.rotulo})
+            {ssResultado.agendamento.status !== 'CANCELADO' && !cancelCheckModal.allowed && (
+              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200">
+                {cancelCheckModal.reason}
+              </div>
+            )}
+
+            {ssResultado.agendamento.status !== 'CANCELADO' && cancelCheckModal.allowed && (
+              <div className="space-y-3 pt-2 border-t border-neutral-200 dark:border-neutral-800">
+                <div className="space-y-2">
+                  <p className="font-semibold text-neutral-800 dark:text-neutral-200">
+                    Remarcar para nova data e horário:
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={ssRemarcarData}
+                      onChange={(e) => {
+                        setSsRemarcarData(e.target.value);
+                        setSsRemarcarSlot(null);
+                      }}
+                      className="px-2.5 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs"
+                    >
+                      <option value="">Nova data...</option>
+                      {ssDatasRemarcacao.map((d) => (
+                        <option key={d.dataIso} value={d.dataIso}>
+                          {formatarDataBR(d.dataIso)} ({d.rotulo})
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      disabled={!ssRemarcarData}
+                      value={ssRemarcarSlot ? `${ssRemarcarSlot.horaInicio}|${ssRemarcarSlot.horaFim}` : ''}
+                      onChange={(e) => {
+                        const [hi, hf] = e.target.value.split('|');
+                        setSsRemarcarSlot(hi ? { horaInicio: hi, horaFim: hf || hi } : null);
+                      }}
+                      className="px-2.5 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs"
+                    >
+                      <option value="">Novo horário...</option>
+                      {ssSlotsRemarcacao
+                        .filter((s) => s.disponivel)
+                        .map((s) => (
+                          <option key={s.hora_inicio} value={`${s.hora_inicio}|${s.hora_fim}`}>
+                            {s.hora_inicio} ({s.vagas_restantes} vagas)
                           </option>
                         ))}
-                      </select>
-
-                      <select
-                        disabled={!ssRemarcarData}
-                        value={ssRemarcarSlot ? `${ssRemarcarSlot.horaInicio}|${ssRemarcarSlot.horaFim}` : ''}
-                        onChange={(e) => {
-                          const [hi, hf] = e.target.value.split('|');
-                          setSsRemarcarSlot(hi ? { horaInicio: hi, horaFim: hf || hi } : null);
-                        }}
-                        className="px-2.5 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs"
-                      >
-                        <option value="">Novo horário...</option>
-                        {ssSlotsRemarcacao
-                          .filter((s) => s.disponivel)
-                          .map((s) => (
-                            <option key={s.hora_inicio} value={`${s.hora_inicio}|${s.hora_fim}`}>
-                              {s.hora_inicio} ({s.vagas_restantes} vagas)
-                            </option>
-                          ))}
-                      </select>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={ssBusy || !ssRemarcarData || !ssRemarcarSlot}
-                      onClick={handleRemarcarProtocolo}
-                      className="flex-1 py-2 px-3 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white rounded-xl font-semibold cursor-pointer"
-                    >
-                      {ssBusy ? 'Processando...' : 'Confirmar Remarcação'}
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={ssBusy}
-                      onClick={handleCancelarProtocolo}
-                      className="py-2 px-3 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white rounded-xl font-semibold flex items-center gap-1 cursor-pointer"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      <span>Cancelar Vaga</span>
-                    </button>
+                    </select>
                   </div>
                 </div>
-              )}
-            </div>
-          )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={ssBusy || !ssRemarcarData || !ssRemarcarSlot}
+                    onClick={handleRemarcarProtocolo}
+                    className="flex-1 py-2 px-3 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white rounded-xl font-semibold cursor-pointer"
+                  >
+                    {ssBusy ? 'Processando...' : 'Confirmar Remarcação'}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={ssBusy}
+                    onClick={handleCancelarProtocolo}
+                    className="py-2 px-3 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white rounded-xl font-semibold flex items-center gap-1 cursor-pointer"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    <span>Cancelar Vaga</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     );
@@ -2067,19 +2254,27 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                               <div>
                                 <p className="font-bold">Você já está agendado neste evento</p>
                                 <p className="text-[11px] opacity-90">
-                                  Agendamento encontrado para {formatarDataBR(duplicateBookingFound.agendamento.data_agendamento)} às{' '}
-                                  {duplicateBookingFound.agendamento.hora_inicio} (Protocolo{' '}
-                                  <strong className="font-mono">{duplicateBookingFound.agendamento.protocolo}</strong>).
+                                  {isBookingSavedInBrowser(duplicateBookingFound.agendamento.protocolo) ? (
+                                    <>
+                                      Agendamento encontrado para {formatarDataBR(duplicateBookingFound.agendamento.data_agendamento)} às{' '}
+                                      {duplicateBookingFound.agendamento.hora_inicio} (Protocolo{' '}
+                                      <strong className="font-mono">{duplicateBookingFound.agendamento.protocolo}</strong>).
+                                    </>
+                                  ) : (
+                                    'Já existe um agendamento ativo registrado com este contato. Por segurança, os dados ficam restritos ao navegador de origem.'
+                                  )}
                                 </p>
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenExistingBookingSelfService(duplicateBookingFound)}
-                              className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                            >
-                              Acompanhar / Remarcar
-                            </button>
+                            {isBookingSavedInBrowser(duplicateBookingFound.agendamento.protocolo) && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenExistingBookingSelfService(duplicateBookingFound)}
+                                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                Remarcar Meu Agendamento
+                              </button>
+                            )}
                           </div>
                         )}
 
@@ -2259,14 +2454,17 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                           </button>
                         </div>
 
-                        <form onSubmit={handleSubmit} className="space-y-3.5">
+                        <form onSubmit={handleSubmit} autoComplete="off" className="space-y-3.5">
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
-                              <label className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200 mb-1">
+                              <label htmlFor="booking-nome" className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200 mb-1">
                                 Nome Completo <span className="text-rose-500">*</span>
                               </label>
                               <input
+                                id="booking-nome"
+                                name="booking_nome"
                                 type="text"
+                                autoComplete="off"
                                 required
                                 value={nome}
                                 onChange={(e) => setNome(e.target.value)}
@@ -2276,12 +2474,15 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                             </div>
 
                             <div>
-                              <label className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200 mb-1">
+                              <label htmlFor="booking-whatsapp" className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200 mb-1">
                                 WhatsApp com DDD <span className="text-rose-500">*</span>
                               </label>
                               <input
+                                id="booking-whatsapp"
+                                name="booking_whatsapp"
                                 type="tel"
                                 inputMode="tel"
+                                autoComplete="off"
                                 required
                                 maxLength={15}
                                 pattern="\(\d{2}\)\s?\d{4,5}-\d{4}"
@@ -2294,12 +2495,15 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                             </div>
 
                             <div>
-                              <label className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200 mb-1">
+                              <label htmlFor="booking-email" className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200 mb-1">
                                 E-mail
                               </label>
                               <input
+                                id="booking-email"
+                                name="booking_email"
                                 type="email"
                                 inputMode="email"
+                                autoComplete="off"
                                 pattern="[^@\s]+@[^@\s]+\.[^@\s]+"
                                 title="Informe um e-mail válido contendo @ (ex: seuemail@exemplo.com)"
                                 value={email}
@@ -2315,12 +2519,14 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                 const temOpcoesLocal = Array.isArray(eventoAtual.local_opcoes) && eventoAtual.local_opcoes.length > 0;
                                 return (
                                   <>
-                                    <label className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200 mb-1">
+                                    <label htmlFor="booking-local-input" className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200 mb-1">
                                       {labelLocalCampo} <span className="text-rose-500">*</span>
                                     </label>
                                     {temOpcoesLocal ? (
                                       <div className="space-y-2">
                                         <select
+                                          id="booking-local-input"
+                                          name="booking_local_atendimento"
                                           required
                                           value={localResposta}
                                           onChange={(e) => setLocalResposta(e.target.value)}
@@ -2336,7 +2542,10 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                         </select>
                                         {localResposta === '__OUTRO__' && (
                                           <input
+                                            id="booking-local-outro"
+                                            name="booking_local_outro"
                                             type="text"
+                                            autoComplete="off"
                                             required
                                             value={localOutro}
                                             onChange={(e) => setLocalOutro(e.target.value)}
@@ -2347,7 +2556,10 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                       </div>
                                     ) : (
                                       <input
+                                        id="booking-local-input"
+                                        name="booking_local_atendimento"
                                         type="text"
+                                        autoComplete="off"
                                         required
                                         value={localResposta}
                                         onChange={(e) => setLocalResposta(e.target.value)}
@@ -2374,13 +2586,19 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                     key={campo.id_campo}
                                     className={`space-y-1 ${campo.tipo === 'TEXTO_LONGO' ? 'sm:col-span-2' : ''}`}
                                   >
-                                    <label className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                                    <label
+                                      htmlFor={`booking-campo-${campo.id_campo}`}
+                                      className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200"
+                                    >
                                       {campo.label} {campo.obrigatorio && <span className="text-rose-500">*</span>}
                                     </label>
 
                                     {campo.tipo === 'TEXTO_CURTO' && (
                                       <input
+                                        id={`booking-campo-${campo.id_campo}`}
+                                        name={`booking_campo_${campo.id_campo}`}
                                         type="text"
+                                        autoComplete="off"
                                         required={campo.obrigatorio}
                                         placeholder={campo.placeholder}
                                         value={respostasCustom[campo.id_campo] || ''}
@@ -2391,7 +2609,10 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
 
                                     {campo.tipo === 'TEXTO_LONGO' && (
                                       <textarea
-                                        rows={2}
+                                        id={`booking-campo-${campo.id_campo}`}
+                                        name={`booking_campo_${campo.id_campo}`}
+                                        rows={3}
+                                        autoComplete="off"
                                         required={campo.obrigatorio}
                                         placeholder={campo.placeholder}
                                         value={respostasCustom[campo.id_campo] || ''}
@@ -2402,8 +2623,11 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
 
                                     {campo.tipo === 'TELEFONE' && (
                                       <input
+                                        id={`booking-campo-${campo.id_campo}`}
+                                        name={`booking_campo_${campo.id_campo}`}
                                         type="tel"
                                         inputMode="tel"
+                                        autoComplete="off"
                                         required={campo.obrigatorio}
                                         maxLength={15}
                                         pattern="\(\d{2}\)\s?\d{4,5}-\d{4}"
@@ -2419,8 +2643,11 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
 
                                     {campo.tipo === 'EMAIL' && (
                                       <input
+                                        id={`booking-campo-${campo.id_campo}`}
+                                        name={`booking_campo_${campo.id_campo}`}
                                         type="email"
                                         inputMode="email"
+                                        autoComplete="off"
                                         required={campo.obrigatorio}
                                         pattern="[^@\s]+@[^@\s]+\.[^@\s]+"
                                         title="Informe um e-mail válido contendo @"
@@ -2435,7 +2662,10 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
 
                                     {campo.tipo === 'NUMERO' && (
                                       <input
+                                        id={`booking-campo-${campo.id_campo}`}
+                                        name={`booking_campo_${campo.id_campo}`}
                                         type="number"
+                                        autoComplete="off"
                                         required={campo.obrigatorio}
                                         placeholder={campo.placeholder}
                                         value={respostasCustom[campo.id_campo] || ''}
@@ -2446,7 +2676,10 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
 
                                     {campo.tipo === 'DATA' && (
                                       <input
+                                        id={`booking-campo-${campo.id_campo}`}
+                                        name={`booking_campo_${campo.id_campo}`}
                                         type="date"
+                                        autoComplete="off"
                                         required={campo.obrigatorio}
                                         value={respostasCustom[campo.id_campo] || ''}
                                         onChange={(e) => handleCustomChange(campo.id_campo, e.target.value)}
@@ -2456,6 +2689,8 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
 
                                     {campo.tipo === 'SELECAO_UNICA' && (
                                       <select
+                                        id={`booking-campo-${campo.id_campo}`}
+                                        name={`booking_campo_${campo.id_campo}`}
                                         required={campo.obrigatorio}
                                         value={respostasCustom[campo.id_campo] || ''}
                                         onChange={(e) => handleCustomChange(campo.id_campo, e.target.value)}
@@ -2556,20 +2791,28 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                 <div>
                                   <p className="font-bold">Agendamento já existente para este evento</p>
                                   <p className="text-[11px] opacity-95 mt-0.5">
-                                    Já existe uma reserva ativa para este {duplicateBookingFound.matchedBy === 'ambos' ? 'WhatsApp e e-mail' : duplicateBookingFound.matchedBy === 'whatsapp' ? 'WhatsApp' : 'e-mail'} em{' '}
-                                    <strong>{formatarDataBR(duplicateBookingFound.agendamento.data_agendamento)}</strong> às{' '}
-                                    <strong>{duplicateBookingFound.agendamento.hora_inicio}</strong> (Protocolo{' '}
-                                    <strong className="font-mono">{duplicateBookingFound.agendamento.protocolo}</strong>). Não é permitido agendar duas vezes no mesmo evento.
+                                    {isBookingSavedInBrowser(duplicateBookingFound.agendamento.protocolo) ? (
+                                      <>
+                                        Já existe uma reserva ativa para este {duplicateBookingFound.matchedBy === 'ambos' ? 'WhatsApp e e-mail' : duplicateBookingFound.matchedBy === 'whatsapp' ? 'WhatsApp' : 'e-mail'} em{' '}
+                                        <strong>{formatarDataBR(duplicateBookingFound.agendamento.data_agendamento)}</strong> às{' '}
+                                        <strong>{duplicateBookingFound.agendamento.hora_inicio}</strong> (Protocolo{' '}
+                                        <strong className="font-mono">{duplicateBookingFound.agendamento.protocolo}</strong>). Não é permitido agendar duas vezes no mesmo evento.
+                                      </>
+                                    ) : (
+                                      `Já existe uma reserva ativa com este ${duplicateBookingFound.matchedBy === 'ambos' ? 'WhatsApp e e-mail' : duplicateBookingFound.matchedBy === 'whatsapp' ? 'WhatsApp' : 'e-mail'} para este evento. Não é permitido realizar dois agendamentos.`
+                                    )}
                                   </p>
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => handleOpenExistingBookingSelfService(duplicateBookingFound)}
-                                className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-semibold cursor-pointer"
-                              >
-                                Acompanhar ou Remarcar Agendamento Existente
-                              </button>
+                              {isBookingSavedInBrowser(duplicateBookingFound.agendamento.protocolo) && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenExistingBookingSelfService(duplicateBookingFound)}
+                                  className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Gerenciar ou Remarcar Meu Agendamento
+                                </button>
+                              )}
                             </div>
                           )}
 

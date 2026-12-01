@@ -812,11 +812,11 @@ export const EventModal: React.FC<EventModalProps> = ({
                       Descrição do Atendimento
                     </label>
                     <textarea
-                      rows={2}
+                      rows={7}
                       value={descricao}
                       onChange={(e) => setDescricao(e.target.value)}
                       placeholder="Explique o objetivo deste atendimento, tópicos abordados e orientações aos participantes."
-                      className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                      className="w-full min-h-[168px] px-3 py-2.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500 resize-y leading-relaxed"
                     />
                   </div>
 
@@ -1102,10 +1102,10 @@ export const EventModal: React.FC<EventModalProps> = ({
                       Mensagem de Confirmação Exibida ao Cliente
                     </label>
                     <textarea
-                      rows={2}
+                      rows={4}
                       value={mensagemConfirmacao}
                       onChange={(e) => setMensagemConfirmacao(e.target.value)}
-                      className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                      className="w-full min-h-[100px] px-3 py-2.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500 resize-y leading-relaxed"
                     />
                   </div>
 
@@ -2081,11 +2081,11 @@ export const EventModal: React.FC<EventModalProps> = ({
                     Mensagem exibida ao visitante quando o evento estiver indisponível
                   </label>
                   <textarea
-                    rows={3}
+                    rows={4}
                     value={mensagemIndisponivel}
                     onChange={(e) => setMensagemIndisponivel(e.target.value)}
                     placeholder={storage.getDefaultMensagemIndisponivel(motivoIndisponivel)}
-                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                    className="w-full min-h-[104px] px-3 py-2.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500 resize-y leading-relaxed"
                   />
                 </div>
               </div>
