@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { EventoEntity } from '../../types/database';
 import { storage } from '../../services/storageService';
 import { buildPublicEventPath } from '../../services/driveSyncService';
-import { formatarDataBR, formatarMoedaBRL } from '../../utils/formatters';
+import { formatarDataBR, formatarMoedaBRL, formatarTelefoneBR } from '../../utils/formatters';
 import { EventModal, EventModalTab } from './EventModal';
 import {
   Calendar,
@@ -19,7 +19,8 @@ import {
   FileSpreadsheet,
   Tag,
   Repeat,
-  MapPin
+  MapPin,
+  X
 } from 'lucide-react';
 
 interface EventListViewProps {
@@ -36,11 +37,43 @@ export const EventListView: React.FC<EventListViewProps> = ({
   const [modalOpen, setModalOpen] = useState(false);
   const [modalInitialTab, setModalInitialTab] = useState<EventModalTab>('geral');
   const [editingEvent, setEditingEvent] = useState<EventoEntity | null>(null);
+  const [agendadosModalEvento, setAgendadosModalEvento] = useState<EventoEntity | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
 
+  useEffect(() => {
+    const unsub = storage.subscribe(() => setRefreshKey(k => k + 1));
+    return () => unsub();
+  }, []);
+
   const db = storage.getDatabase();
   const eventos = db.eventos;
+
+  const pessoasAgendadasDoModal = useMemo(() => {
+    if (!agendadosModalEvento) return [];
+    const leadsMap = new Map(db.leads.map(l => [l.id_lead, l]));
+    return db.agendamentos
+      .filter(a => {
+        if (a.id_evento !== agendadosModalEvento.id_evento) return false;
+        if (a.status === 'CANCELADO') return false;
+        const lead = leadsMap.get(a.id_lead);
+        if (lead?.excluido) return false;
+        return true;
+      })
+      .sort((a, b) =>
+        `${a.data_agendamento} ${a.hora_inicio}`.localeCompare(`${b.data_agendamento} ${b.hora_inicio}`)
+      )
+      .map(agd => {
+        const lead = leadsMap.get(agd.id_lead);
+        return {
+          id_agendamento: agd.id_agendamento,
+          nome: lead?.nome?.trim() || 'Não informado',
+          telefone: lead?.whatsapp ? formatarTelefoneBR(lead.whatsapp) : '-',
+          dia: formatarDataBR(agd.data_agendamento),
+          hora: agd.hora_inicio || '-'
+        };
+      });
+  }, [agendadosModalEvento, db.agendamentos, db.leads, refreshKey]);
 
   const handleEdit = (ev: EventoEntity, tab: EventModalTab = 'geral') => {
     setEditingEvent(ev);
@@ -281,6 +314,20 @@ export const EventListView: React.FC<EventListViewProps> = ({
                     <span className="hidden sm:inline">Página Pública</span>
                   </a>
 
+                  {/* Lista de Agendados (Nome, Telefone, Dia e Hora) */}
+                  <button
+                    type="button"
+                    onClick={() => setAgendadosModalEvento(ev)}
+                    title="Ver lista de pessoas agendadas neste evento"
+                    className="px-3 py-2 bg-neutral-50 hover:bg-orange-50 dark:bg-neutral-950 dark:hover:bg-orange-950/40 border border-neutral-200 dark:border-neutral-800 hover:border-orange-300 dark:hover:border-orange-800 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-orange-600 dark:hover:text-orange-400 flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5 text-orange-500" />
+                    <span className="hidden sm:inline">Agendados</span>
+                    <span className="px-1.5 py-0.5 rounded bg-neutral-200/80 dark:bg-neutral-800 text-[10px] font-mono font-bold tabular-nums">
+                      {totalAgendamentos}
+                    </span>
+                  </button>
+
                   {/* Disponibilidade */}
                   <button
                     onClick={() => handleEdit(ev, 'disponibilidade')}
@@ -347,6 +394,86 @@ export const EventListView: React.FC<EventListViewProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Modal de Lista de Pessoas Agendadas (Apenas Nome, Telefone, Dia e Hora) */}
+      {agendadosModalEvento && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-sm">
+          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden text-neutral-900 dark:text-neutral-100">
+            <div className="px-6 py-4 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Users className="w-5 h-5 text-orange-500 shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-bold truncate">
+                    Agendados — {agendadosModalEvento.nome}
+                  </h3>
+                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                    {pessoasAgendadasDoModal.length} pessoa{pessoasAgendadasDoModal.length !== 1 ? 's' : ''} agendada{pessoasAgendadasDoModal.length !== 1 ? 's' : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAgendadosModalEvento(null)}
+                className="p-1.5 text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-6">
+              {pessoasAgendadasDoModal.length === 0 ? (
+                <div className="p-8 text-center border border-dashed border-neutral-200 dark:border-neutral-800 rounded-xl text-xs text-neutral-500 dark:text-neutral-400">
+                  Nenhuma pessoa agendada neste evento até o momento.
+                </div>
+              ) : (
+                <div className="border border-neutral-200 dark:border-neutral-800 rounded-xl overflow-hidden">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-neutral-50 dark:bg-neutral-950 border-b border-neutral-200 dark:border-neutral-800 text-neutral-500 dark:text-neutral-400 font-semibold uppercase tracking-wider">
+                        <th className="py-3 px-4">Nome</th>
+                        <th className="py-3 px-4">Telefone</th>
+                        <th className="py-3 px-4">Dia</th>
+                        <th className="py-3 px-4">Hora</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                      {pessoasAgendadasDoModal.map((pessoa) => (
+                        <tr
+                          key={pessoa.id_agendamento}
+                          className="hover:bg-neutral-50 dark:hover:bg-neutral-800/40 transition-colors"
+                        >
+                          <td className="py-3 px-4 font-semibold text-neutral-900 dark:text-white">
+                            {pessoa.nome}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-neutral-700 dark:text-neutral-300 whitespace-nowrap">
+                            {pessoa.telefone}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-neutral-700 dark:text-neutral-300 whitespace-nowrap">
+                            {pessoa.dia}
+                          </td>
+                          <td className="py-3 px-4 font-mono font-semibold text-orange-600 dark:text-orange-400 whitespace-nowrap">
+                            {pessoa.hora}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-3.5 border-t border-neutral-200 dark:border-neutral-800 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setAgendadosModalEvento(null)}
+                className="px-4 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 rounded-xl text-xs font-semibold transition-colors cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

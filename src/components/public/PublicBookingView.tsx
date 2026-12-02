@@ -1250,6 +1250,18 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                         ) : (
                           <>
                             <div className="flex flex-wrap items-center gap-2">
+                              {isCancelled && eventoCard && (
+                                <button
+                                  type="button"
+                                  disabled={isBusyThis}
+                                  onClick={() => handleOpenEventBooking(eventoCard.slug)}
+                                  className="px-3 py-1.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
+                                >
+                                  <CalendarClock className="w-3.5 h-3.5" />
+                                  <span>Fazer Novo Agendamento</span>
+                                </button>
+                              )}
+
                               {liveStatus === 'CONFIRMADO' && cancelEligibility.allowed && (
                                 <button
                                   type="button"

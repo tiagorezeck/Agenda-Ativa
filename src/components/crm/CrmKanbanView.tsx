@@ -30,7 +30,10 @@ import {
   ChevronUp,
   MapPin,
   GraduationCap,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Trash2,
+  XCircle,
+  CheckCircle2
 } from 'lucide-react';
 
 export type ColunaCrmId = 'ENTRADA' | 'REUNIAO' | 'FOLLOW_UP_STAND_BY' | 'GANHO' | 'PERDIDO' | 'CANCELADO';
@@ -102,6 +105,25 @@ export const CrmKanbanView: React.FC = () => {
   const [novoResponsavel, setNovoResponsavel] = useState('USR-001');
 
   const [refreshKey, setRefreshKey] = useState(0);
+  const [confirmDeleteCardId, setConfirmDeleteCardId] = useState<string | null>(null);
+  const [confirmCancelAgdId, setConfirmCancelAgdId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsub = storage.subscribe(() => {
+      setRefreshKey(k => k + 1);
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (!cardEmEdicao) return;
+    const latest = storage.getDatabase().crm.find(c => c.id_oportunidade === cardEmEdicao.id_oportunidade);
+    if (!latest) {
+      setCardEmEdicao(null);
+    } else if (latest !== cardEmEdicao) {
+      setCardEmEdicao(latest);
+    }
+  }, [refreshKey, db.crm]);
 
   // Mapas de acesso rápido para relacionar Agendamento, Evento, Lead e Responsável
   const agendamentosById = useMemo(() => {
@@ -339,6 +361,7 @@ export const CrmKanbanView: React.FC = () => {
         escolaLocal,
         leadNomeDisplay
       } = getCardContext(card);
+      if (lead?.excluido) return false;
       if (!canAccessAllCrm) {
         const isOwner =
           card.responsavel_id === currentUser.id_usuario ||
@@ -577,11 +600,25 @@ export const CrmKanbanView: React.FC = () => {
   }, [cardEmEdicao, db.historico_crm, refreshKey]);
 
   const handleAlterarStatusAgendamento = (idAgendamento: string, novoStatus: StatusAgendamento) => {
-    storage.updateAgendamentoStatus(
-      idAgendamento,
-      novoStatus,
-      novoStatus === 'CANCELADO' ? 'Cancelado pelo operador no CRM Kanban' : undefined
-    );
+    if (novoStatus === 'CANCELADO') {
+      storage.adminCancelAgendamento(
+        idAgendamento,
+        'Cancelado pelo operador no CRM Kanban para liberar novo agendamento',
+        currentUser.id_usuario
+      );
+      setConfirmCancelAgdId(null);
+    } else {
+      storage.updateAgendamentoStatus(idAgendamento, novoStatus);
+    }
+    setRefreshKey(k => k + 1);
+  };
+
+  const handleExcluirCardKanban = (idOportunidade: string) => {
+    storage.deleteCrmOpportunity(idOportunidade);
+    setConfirmDeleteCardId(null);
+    if (cardEmEdicao?.id_oportunidade === idOportunidade) {
+      setCardEmEdicao(null);
+    }
     setRefreshKey(k => k + 1);
   };
 
@@ -864,12 +901,59 @@ export const CrmKanbanView: React.FC = () => {
                           onClick={() => setCardEmEdicao(card)}
                           className={`p-2.5 border rounded-lg cursor-grab active:cursor-grabbing shadow-xs hover:shadow-md transition-all space-y-1.5 select-none ${cardStyle}`}
                         >
-                          {/* 1. Nome completo do lead */}
-                          <div>
-                            <h4 className="text-xs font-bold leading-snug break-words">
+                          {/* 1. Nome completo do lead + botão Excluir da linha de atendimento */}
+                          <div className="flex items-start justify-between gap-1.5">
+                            <h4 className="text-xs font-bold leading-snug break-words flex-1 min-w-0">
                               {leadNomeDisplay}
                             </h4>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setConfirmDeleteCardId(prev =>
+                                  prev === card.id_oportunidade ? null : card.id_oportunidade
+                                );
+                              }}
+                              title="Excluir card da linha de atendimento"
+                              aria-label="Excluir card do Kanban"
+                              className="p-1 -mt-0.5 -mr-0.5 rounded text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition-colors shrink-0 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           </div>
+
+                          {confirmDeleteCardId === card.id_oportunidade && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="p-1.5 rounded-md bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 flex items-center justify-between gap-1.5 text-[10px]"
+                            >
+                              <span className="font-semibold text-rose-700 dark:text-rose-300 truncate">
+                                Excluir da linha?
+                              </span>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleExcluirCardKanban(card.id_oportunidade);
+                                  }}
+                                  className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
+                                >
+                                  Sim
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setConfirmDeleteCardId(null);
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 font-semibold cursor-pointer"
+                                >
+                                  Não
+                                </button>
+                              </div>
+                            </div>
+                          )}
 
                           {/* 2. Evento agendado logo abaixo */}
                           <div className="flex items-center gap-1.5 text-[10px] font-medium opacity-80">
@@ -1277,19 +1361,54 @@ export const CrmKanbanView: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-sm">
           <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-2xl max-h-[90vh] flex flex-col shadow-2xl overflow-hidden text-neutral-900 dark:text-neutral-100 transition-colors">
             {/* Header */}
-            <div className="px-6 py-4 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
-              <div className="space-y-0.5">
-                <h3 className="text-base font-bold">{modalCtx.leadNomeDisplay}</h3>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+            <div className="px-6 py-4 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-3">
+              <div className="space-y-0.5 min-w-0">
+                <h3 className="text-base font-bold truncate">{modalCtx.leadNomeDisplay}</h3>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
                   {modalEvt ? `Evento: ${modalEvt.nome}` : 'Oportunidade CRM'} · Estágio: {cardEmEdicao.estagio}
                 </p>
               </div>
-              <button
-                onClick={() => setCardEmEdicao(null)}
-                className="p-1.5 text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {confirmDeleteCardId === cardEmEdicao.id_oportunidade ? (
+                  <div className="flex items-center gap-1.5 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-lg px-2.5 py-1 text-[11px]">
+                    <span className="font-semibold text-rose-700 dark:text-rose-300">Excluir card?</span>
+                    <button
+                      type="button"
+                      onClick={() => handleExcluirCardKanban(cardEmEdicao.id_oportunidade)}
+                      className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white rounded font-semibold cursor-pointer"
+                    >
+                      Sim
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteCardId(null)}
+                      className="px-2 py-0.5 bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded cursor-pointer"
+                    >
+                      Não
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteCardId(cardEmEdicao.id_oportunidade)}
+                    title="Excluir card da linha de atendimento"
+                    className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Excluir Card</span>
+                  </button>
+                )}
+                <button
+                  onClick={() => {
+                    setCardEmEdicao(null);
+                    setConfirmDeleteCardId(null);
+                    setConfirmCancelAgdId(null);
+                  }}
+                  className="p-1.5 text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {/* Content */}
@@ -1363,7 +1482,7 @@ export const CrmKanbanView: React.FC = () => {
                             key={st}
                             type="button"
                             onClick={() => handleAlterarStatusAgendamento(modalAgd.id_agendamento, st)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
                               ativo
                                 ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
                                 : 'bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700 hover:border-orange-400'
@@ -1374,6 +1493,54 @@ export const CrmKanbanView: React.FC = () => {
                         );
                       })}
                     </div>
+                  </div>
+
+                  {/* Ação direta: Cancelar Agendamento e liberar novo agendamento */}
+                  <div className="pt-2 border-t border-orange-200/70 dark:border-orange-900/40">
+                    {modalAgd.status === 'CANCELADO' ? (
+                      <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-[11px] text-emerald-800 dark:text-emerald-200 flex items-center gap-2 font-medium">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <span>
+                          Agendamento cancelado: vaga liberada na agenda e novo agendamento já está liberado para este lead escolher outra data e hora.
+                        </span>
+                      </div>
+                    ) : confirmCancelAgdId === modalAgd.id_agendamento ? (
+                      <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="font-semibold text-rose-800 dark:text-rose-200">
+                          Cancelar este agendamento e liberar o lead para reagendar outra data/hora?
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmCancelAgdId(null)}
+                            className="px-2.5 py-1 rounded bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 font-medium cursor-pointer"
+                          >
+                            Voltar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleAlterarStatusAgendamento(modalAgd.id_agendamento, 'CANCELADO')}
+                            className="px-3 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-semibold cursor-pointer"
+                          >
+                            Confirmar Cancelamento
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-neutral-600 dark:text-neutral-400">
+                          Precisa liberar o lead para escolher outro dia/horário?
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmCancelAgdId(modalAgd.id_agendamento)}
+                          className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-[11px] font-semibold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Cancelar Agendamento (Liberar Novo)</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}

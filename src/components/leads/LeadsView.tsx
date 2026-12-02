@@ -41,7 +41,8 @@ import {
   MapPin,
   Download,
   Upload,
-  CheckCircle2
+  CheckCircle2,
+  XCircle
 } from 'lucide-react';
 
 export const LeadsView: React.FC = () => {
@@ -52,7 +53,11 @@ export const LeadsView: React.FC = () => {
   useEffect(() => {
     const handleAuth = () => setCurrentUser(getLoggedInUser());
     window.addEventListener('auth_user_changed', handleAuth);
-    return () => window.removeEventListener('auth_user_changed', handleAuth);
+    const unsub = storage.subscribe(() => setRefreshKey(k => k + 1));
+    return () => {
+      window.removeEventListener('auth_user_changed', handleAuth);
+      unsub();
+    };
   }, []);
 
   const canAccessAll = podeAcessarTodoCrm(currentUser);
@@ -85,10 +90,23 @@ export const LeadsView: React.FC = () => {
   const [modalEdicaoOpen, setModalEdicaoOpen] = useState(false);
 
   // Confirmações inline e feedback (sem window.alert / confirm)
+  const [confirmActiveDeleteId, setConfirmActiveDeleteId] = useState<string | null>(null);
   const [confirmPurgeId, setConfirmPurgeId] = useState<string | null>(null);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
+  const [confirmCancelAgdId, setConfirmCancelAgdId] = useState<string | null>(null);
   const [ultimoMovidoLixeira, setUltimoMovidoLixeira] = useState<LeadEntity | null>(null);
   const [csvFeedback, setCsvFeedback] = useState<{ tipo: 'sucesso' | 'erro'; texto: string } | null>(null);
+
+  useEffect(() => {
+    if (!leadSelecionado) return;
+    const latest = storage.getDatabase().leads.find(l => l.id_lead === leadSelecionado.id_lead);
+    if (!latest) {
+      setLeadSelecionado(null);
+      setModalEdicaoOpen(false);
+    } else if (latest !== leadSelecionado) {
+      setLeadSelecionado(latest);
+    }
+  }, [refreshKey, db.leads]);
 
   // Modal e estados de Importação CSV
   const [modalImportCsvOpen, setModalImportCsvOpen] = useState(false);
@@ -187,13 +205,17 @@ export const LeadsView: React.FC = () => {
     });
   }, [baseLista, busca, eventoFiltro, localFiltro, statusFiltro, db.crm, db.eventos]);
 
-  const handleMoveToTrash = (lead: LeadEntity) => {
-    storage.moveLeadToTrash(lead.id_lead);
-    setUltimoMovidoLixeira(lead);
+  const handleDeleteLeadPermanentFromActive = (lead: LeadEntity) => {
+    storage.permanentlyDeleteLead(lead.id_lead);
+    setConfirmActiveDeleteId(null);
     if (leadSelecionado?.id_lead === lead.id_lead) {
       setLeadSelecionado(null);
       setModalEdicaoOpen(false);
     }
+    setCsvFeedback({
+      tipo: 'sucesso',
+      texto: `Lead "${lead.nome}" e seus registros vinculados foram excluídos definitivamente do banco de dados.`
+    });
     setRefreshKey(k => k + 1);
   };
 
@@ -209,6 +231,10 @@ export const LeadsView: React.FC = () => {
   const handlePermanentDelete = (idLead: string) => {
     storage.permanentlyDeleteLead(idLead);
     setConfirmPurgeId(null);
+    setCsvFeedback({
+      tipo: 'sucesso',
+      texto: 'Lead excluído definitivamente do banco de dados.'
+    });
     setRefreshKey(k => k + 1);
   };
 
@@ -217,6 +243,20 @@ export const LeadsView: React.FC = () => {
     setConfirmEmptyTrash(false);
     setConfirmPurgeId(null);
     setUltimoMovidoLixeira(null);
+    setCsvFeedback({
+      tipo: 'sucesso',
+      texto: 'Todos os leads da lixeira foram excluídos definitivamente do banco de dados.'
+    });
+    setRefreshKey(k => k + 1);
+  };
+
+  const handleCancelarAgendamentoDoLead = (idAgendamento: string) => {
+    storage.adminCancelAgendamento(
+      idAgendamento,
+      'Cancelado no cadastro do lead para permitir novo agendamento',
+      currentUser.id_usuario
+    );
+    setConfirmCancelAgdId(null);
     setRefreshKey(k => k + 1);
   };
 
@@ -745,14 +785,34 @@ export const LeadsView: React.FC = () => {
                           >
                             Ver Cadastro
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleMoveToTrash(lead)}
-                            title="Enviar lead para a Lixeira"
-                            className="p-1.5 bg-neutral-50 hover:bg-rose-50 dark:bg-neutral-950 dark:hover:bg-rose-950/60 border border-neutral-300 dark:border-neutral-700 text-neutral-500 hover:text-rose-600 dark:hover:text-rose-400 rounded-lg transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {confirmActiveDeleteId === lead.id_lead ? (
+                            <div className="inline-flex items-center gap-1 bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 rounded-lg px-2 py-1 text-[11px]">
+                              <span className="text-rose-700 dark:text-rose-300 font-semibold">Excluir?</span>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteLeadPermanentFromActive(lead)}
+                                className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white rounded font-semibold cursor-pointer"
+                              >
+                                Sim
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmActiveDeleteId(null)}
+                                className="px-1.5 py-0.5 bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded cursor-pointer"
+                              >
+                                Não
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmActiveDeleteId(lead.id_lead)}
+                              title="Excluir lead definitivamente do banco de dados"
+                              className="p-1.5 bg-neutral-50 hover:bg-rose-50 dark:bg-neutral-950 dark:hover:bg-rose-950/60 border border-neutral-300 dark:border-neutral-700 text-neutral-500 hover:text-rose-600 dark:hover:text-rose-400 rounded-lg transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       ) : (
                         <div className="inline-flex items-center gap-1.5">
@@ -915,14 +975,34 @@ export const LeadsView: React.FC = () => {
                     <span>Editar</span>
                   </button>
                   {!leadSelecionado.excluido && (
-                    <button
-                      type="button"
-                      onClick={() => handleMoveToTrash(leadSelecionado)}
-                      className="px-3 py-1.5 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Excluir</span>
-                    </button>
+                    confirmActiveDeleteId === leadSelecionado.id_lead ? (
+                      <div className="inline-flex items-center gap-1.5 bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 rounded-lg px-2.5 py-1 text-xs">
+                        <span className="text-rose-700 dark:text-rose-300 font-semibold">Excluir do banco?</span>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteLeadPermanentFromActive(leadSelecionado)}
+                          className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white rounded font-semibold cursor-pointer"
+                        >
+                          Sim
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmActiveDeleteId(null)}
+                          className="px-2 py-0.5 bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded cursor-pointer"
+                        >
+                          Não
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmActiveDeleteId(leadSelecionado.id_lead)}
+                        className="px-3 py-1.5 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 rounded-lg text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Excluir Definitivamente</span>
+                      </button>
+                    )
                   )}
                 </div>
               </div>
@@ -1050,23 +1130,57 @@ export const LeadsView: React.FC = () => {
                               </p>
                             )}
                           </div>
-                          <div className="text-right space-y-1 shrink-0">
+                          <div className="text-right space-y-1.5 shrink-0 flex flex-col items-end">
                             <p className="font-mono text-neutral-800 dark:text-neutral-200">
                               {formatarDataBR(agd.data_agendamento)} às {agd.hora_inicio}
                             </p>
-                            <select
-                              value={agd.status}
-                              onChange={(e) => {
-                                storage.updateAgendamentoStatus(agd.id_agendamento, e.target.value as any);
-                                setRefreshKey((k) => k + 1);
-                              }}
-                              className="px-2 py-0.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded text-[10px] font-mono font-semibold text-neutral-800 dark:text-neutral-200"
-                            >
-                              <option value="CONFIRMADO">CONFIRMADO</option>
-                              <option value="REALIZADO">REALIZADO</option>
-                              <option value="NO_SHOW">NO_SHOW</option>
-                              <option value="CANCELADO">CANCELADO</option>
-                            </select>
+                            <div className="flex flex-wrap items-center justify-end gap-1.5">
+                              <select
+                                value={agd.status}
+                                onChange={(e) => {
+                                  storage.updateAgendamentoStatus(agd.id_agendamento, e.target.value as any);
+                                  setRefreshKey((k) => k + 1);
+                                }}
+                                className="px-2 py-0.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded text-[10px] font-mono font-semibold text-neutral-800 dark:text-neutral-200"
+                              >
+                                <option value="CONFIRMADO">CONFIRMADO</option>
+                                <option value="REALIZADO">REALIZADO</option>
+                                <option value="NO_SHOW">NO_SHOW</option>
+                                <option value="CANCELADO">CANCELADO</option>
+                              </select>
+
+                              {agd.status !== 'CANCELADO' && (
+                                confirmCancelAgdId === agd.id_agendamento ? (
+                                  <div className="inline-flex items-center gap-1 bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 rounded px-2 py-0.5 text-[10px]">
+                                    <span className="text-rose-700 dark:text-rose-300 font-semibold">Cancelar e liberar novo?</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCancelarAgendamentoDoLead(agd.id_agendamento)}
+                                      className="px-1.5 py-0.5 bg-rose-600 text-white rounded font-semibold cursor-pointer"
+                                    >
+                                      Sim
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmCancelAgdId(null)}
+                                      className="px-1.5 py-0.5 bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded cursor-pointer"
+                                    >
+                                      Não
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmCancelAgdId(agd.id_agendamento)}
+                                    title="Cancelar agendamento e liberar novo agendamento"
+                                    className="px-2 py-0.5 bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white dark:bg-rose-950/50 dark:hover:bg-rose-600 dark:text-rose-300 border border-rose-200 dark:border-rose-800 rounded text-[10px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                                  >
+                                    <XCircle className="w-3 h-3" />
+                                    <span>Cancelar</span>
+                                  </button>
+                                )
+                              )}
+                            </div>
                           </div>
                         </div>
                       );

@@ -3,7 +3,7 @@ import { ActiveTab } from './Sidebar';
 import { 
   Plus, Clock, Sun, Moon, 
   PanelLeftClose, PanelLeft, Maximize, Minimize, Bell, 
-  User, LogOut, Check, X, CheckCheck, AlertCircle, Calendar, Zap, UserCheck 
+  User, LogOut, Check, X, CheckCheck, AlertCircle, Calendar, Zap, UserCheck, RefreshCw 
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
 import { getLoggedInUser, logoutUser, DEFAULT_USERS, setLoggedInUser } from '../../services/authService';
@@ -20,6 +20,8 @@ interface HeaderProps {
   onTogglePin: () => void;
   onLogout?: () => void;
   onOpenProfile?: () => void;
+  onRefresh?: () => void;
+  isRefreshing?: boolean;
 }
 
 const TAB_TITLES: Record<ActiveTab, { title: string; subtitle: string }> = {
@@ -47,7 +49,9 @@ export const Header: React.FC<HeaderProps> = ({
   isPinned,
   onTogglePin,
   onLogout,
-  onOpenProfile
+  onOpenProfile,
+  onRefresh,
+  isRefreshing = false
 }) => {
   const current = TAB_TITLES[activeTab] || { title: 'Painel', subtitle: '' };
   const db = storage.getDatabase();
@@ -165,6 +169,20 @@ export const Header: React.FC<HeaderProps> = ({
 
       {/* Zone 3: Primary Action Controls & Notifications & User Profile */}
       <div className="flex items-center gap-2 shrink-0" ref={dropdownRef}>
+        {/* Ícone de Atualização Automática (10s) — somente ícone */}
+        {onRefresh && (
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={isRefreshing}
+            title="Atualização automática a cada 10s (clique para atualizar agora)"
+            aria-label="Atualizar leads e dados"
+            className="p-2 rounded-lg text-neutral-600 dark:text-neutral-300 hover:text-orange-600 dark:hover:text-orange-400 bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 transition-colors relative cursor-pointer disabled:opacity-75"
+          >
+            <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-orange-500' : ''}`} />
+          </button>
+        )}
+
         {/* Sininho de Notificações */}
         <div className="relative">
           <button

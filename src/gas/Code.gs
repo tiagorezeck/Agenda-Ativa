@@ -994,11 +994,12 @@ function executeAtomicCancelOnDb(db, input) {
   var protocolo = String(input.protocolo || "").trim().toUpperCase();
   var contato = String(input.contato || "").trim().toLowerCase();
   var contatoDigits = contato.replace(/\D/g, "");
-  var motivo = String(input.motivo || "Cancelado pelo cliente").trim();
+  var isAdminCancel = input.admin === true || input.bypassDeadline === true || String(input.origem || "").toUpperCase() === "ADMIN";
+  var motivo = String(input.motivo || (isAdminCancel ? "Cancelado pelo operador (novo agendamento liberado)" : "Cancelado pelo cliente")).trim();
 
   var agd = null;
   for (var i = 0; i < db.agendamentos.length; i++) {
-    if (String(db.agendamentos[i].protocolo || "").toUpperCase() === protocolo) {
+    if (String(db.agendamentos[i].protocolo || "").toUpperCase() === protocolo || String(db.agendamentos[i].id_agendamento || "").toUpperCase() === protocolo) {
       agd = db.agendamentos[i];
       break;
     }
@@ -1014,7 +1015,7 @@ function executeAtomicCancelOnDb(db, input) {
     }
   }
 
-  if (contato) {
+  if (!isAdminCancel && contato) {
     var lZap = String((lead && lead.whatsapp) || "").replace(/\D/g, "");
     var lEmail = String((lead && lead.email) || "").trim().toLowerCase();
     var matchZap = contatoDigits && lZap && (lZap === contatoDigits || lZap.slice(-8) === contatoDigits.slice(-8));
@@ -1032,27 +1033,29 @@ function executeAtomicCancelOnDb(db, input) {
     }
   }
 
-  if (agd.status === "REALIZADO" || agd.status === "NO_SHOW") {
-    return { success: false, error: "Este atendimento já foi encerrado e não pode mais ser cancelado online." };
-  }
+  if (!isAdminCancel) {
+    if (agd.status === "REALIZADO" || agd.status === "NO_SHOW") {
+      return { success: false, error: "Este atendimento já foi encerrado e não pode mais ser cancelado online." };
+    }
 
-  if (evento && evento.permite_cancelamento === false) {
-    return { success: false, error: "Este evento não permite cancelamento online." };
-  }
+    if (evento && evento.permite_cancelamento === false) {
+      return { success: false, error: "Este evento não permite cancelamento online." };
+    }
 
-  if (evento && agd.data_agendamento && agd.hora_inicio) {
-    try {
-      var tz = Session.getScriptTimeZone() || "America/Sao_Paulo";
-      var targetDate = Utilities.parseDate(agd.data_agendamento + " " + agd.hora_inicio + ":00", tz, "yyyy-MM-dd HH:mm:ss");
-      var diffHours = (targetDate.getTime() - Date.now()) / (1000 * 60 * 60);
-      var minHours = Math.max(0, Number(evento.horas_antecedencia_cancelamento) || 0);
-      if (diffHours < 0) {
-        return { success: false, error: "Não pode mais cancelar: o horário deste atendimento já passou." };
-      }
-      if (minHours > 0 && diffHours < minHours) {
-        return { success: false, error: "Não pode mais cancelar: o prazo limite de " + minHours + "h de antecedência já foi ultrapassado." };
-      }
-    } catch (eDate) {}
+    if (evento && agd.data_agendamento && agd.hora_inicio) {
+      try {
+        var tz = Session.getScriptTimeZone() || "America/Sao_Paulo";
+        var targetDate = Utilities.parseDate(agd.data_agendamento + " " + agd.hora_inicio + ":00", tz, "yyyy-MM-dd HH:mm:ss");
+        var diffHours = (targetDate.getTime() - Date.now()) / (1000 * 60 * 60);
+        var minHours = Math.max(0, Number(evento.horas_antecedencia_cancelamento) || 0);
+        if (diffHours < 0) {
+          return { success: false, error: "Não pode mais cancelar: o horário deste atendimento já passou." };
+        }
+        if (minHours > 0 && diffHours < minHours) {
+          return { success: false, error: "Não pode mais cancelar: o prazo limite de " + minHours + "h de antecedência já foi ultrapassado." };
+        }
+      } catch (eDate) {}
+    }
   }
 
   var nowIso = new Date().toISOString();
@@ -1071,8 +1074,8 @@ function executeAtomicCancelOnDb(db, input) {
         tipo: "MUDANCA_ESTAGIO",
         estagio_anterior: prev,
         estagio_novo: "CANCELADO",
-        descricao: "Agendamento " + protocolo + " cancelado: " + motivo,
-        usuario_id: "CLIENTE",
+        descricao: "Agendamento " + agd.protocolo + " cancelado: " + motivo,
+        usuario_id: isAdminCancel ? String(input.usuario_id || "ADMIN") : "CLIENTE",
         criado_em: nowIso
       });
     }
@@ -2079,12 +2082,17 @@ function putToCache(key, valueStr, ttl) {
       return;
     }
     var chunks = Math.ceil(valueStr.length / CACHE_CHUNK_SIZE);
-    if (chunks > 12) return; // Evita estourar cota de cache se JSON > ~960KB
+    if (chunks > 12) {
+      cache.remove(key);
+      cache.remove(key + "_META");
+      return; // Evita servir cache desatualizado ou estourar cota se JSON > ~960KB
+    }
     var map = {};
     for (var i = 0; i < chunks; i++) {
       map[key + "_P" + i] = valueStr.slice(i * CACHE_CHUNK_SIZE, (i + 1) * CACHE_CHUNK_SIZE);
     }
     map[key + "_META"] = JSON.stringify({ chunks: chunks });
+    cache.remove(key);
     cache.putAll(map, ttlSec);
   } catch (e) {}
 }

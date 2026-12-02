@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Sidebar, ActiveTab } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { DashboardView } from './components/dashboard/DashboardView';
@@ -118,6 +118,8 @@ export default function App() {
   const [qrCodeModalEvento, setQrCodeModalEvento] = useState<EventoEntity | null>(null);
   const [targetEventoId, setTargetEventoId] = useState<string | undefined>(undefined);
   const [refreshCounter, setRefreshCounter] = useState(0);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const isRefreshingRef = useRef(false);
   const [cloudBootstrapping, setCloudBootstrapping] = useState<boolean>(() => storage.getCloudState().bootstrapping);
 
   const syncRouteFromLocation = () => {
@@ -178,16 +180,35 @@ export default function App() {
     };
   }, []);
 
-  const handleRefresh = async () => {
-    if (isCloudActive()) {
-      try {
-        await storage.pullFromCloud(true);
-      } catch (e) {
-        console.warn('Falha ao atualizar do Sheets:', e);
+  const handleRefresh = useCallback(async () => {
+    if (isRefreshingRef.current) return;
+    isRefreshingRef.current = true;
+    setIsRefreshing(true);
+    try {
+      if (isCloudActive()) {
+        try {
+          await storage.pullFromCloud(true);
+        } catch (e) {
+          console.warn('Falha ao atualizar do Sheets:', e);
+        }
       }
+      setRefreshCounter((c) => c + 1);
+    } finally {
+      isRefreshingRef.current = false;
+      setIsRefreshing(false);
     }
-    setRefreshCounter((c) => c + 1);
-  };
+  }, []);
+
+  // Atualização automática de leads e agendamentos a cada 10 segundos
+  useEffect(() => {
+    if (!isLoggedIn || isPublicView || (engsegEnabled && !engsegVerified)) return;
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        handleRefresh();
+      }
+    }, 10000);
+    return () => window.clearInterval(intervalId);
+  }, [isLoggedIn, isPublicView, engsegEnabled, engsegVerified, handleRefresh]);
 
   const handleOpenPublicForEvent = (slug: string) => {
     setPublicSlug(slug);
@@ -302,6 +323,8 @@ export default function App() {
           onResetDemo={handleResetDemo}
           onLogout={() => setIsLoggedIn(false)}
           onOpenProfile={() => setActiveTab('config_usuarios')}
+          onRefresh={handleRefresh}
+          isRefreshing={isRefreshing}
         />
 
         {/* Viewport dos Módulos com Rolagem */}
@@ -313,11 +336,11 @@ export default function App() {
             </div>
           )}
 
-          {activeTab === 'dashboard' && <DashboardView key={refreshCounter} />}
+          {activeTab === 'dashboard' && <DashboardView key="dashboard" />}
 
           {activeTab === 'eventos' && (
             <EventListView
-              key={refreshCounter}
+              key="eventos"
               onOpenPublicEvent={handleOpenPublicForEvent}
               onOpenQrCode={(ev) => setQrCodeModalEvento(ev)}
               onOpenFormBuilder={handleOpenFormBuilder}
@@ -327,27 +350,27 @@ export default function App() {
 
           {activeTab === 'disponibilidade' && (
             <AvailabilityManagerView
-              key={refreshCounter}
+              key="disponibilidade"
               initialEventoId={targetEventoId}
             />
           )}
 
           {activeTab === 'formularios' && (
             <FormBuilderView
-              key={refreshCounter}
+              key="formularios"
               initialEventoId={targetEventoId}
             />
           )}
 
-          {activeTab === 'leads' && <LeadsView key={refreshCounter} />}
+          {activeTab === 'leads' && <LeadsView key="leads" />}
 
-          {activeTab === 'crm' && <CrmKanbanView key={refreshCounter} />}
+          {activeTab === 'crm' && <CrmKanbanView key="crm" />}
 
-          {activeTab === 'metas' && <GoalsView key={refreshCounter} />}
+          {activeTab === 'metas' && <GoalsView key="metas" />}
 
           {activeTab === 'qrcode' && (
             <LinksQrCodesView
-              key={refreshCounter}
+              key="qrcode"
               onOpenQrCode={(ev) => setQrCodeModalEvento(ev)}
               onOpenPublicEvent={handleOpenPublicForEvent}
               onOpenPublicPortal={handleOpenPublicGeneral}

@@ -606,6 +606,51 @@ class StorageService {
   }
 
   private autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
+  private activePushPromise: Promise<any> | null = null;
+  private activePullPromise: Promise<SheetDatabase> | null = null;
+  private pendingMutationId: number = 0;
+
+  private pushDbSerialized(): Promise<any> {
+    const cfg = getDriveConfig();
+    if (!isCloudActive()) return Promise.resolve(null);
+    if (this.autoSyncTimer) {
+      clearTimeout(this.autoSyncTimer);
+      this.autoSyncTimer = null;
+    }
+
+    const prevPush = this.activePushPromise || Promise.resolve();
+    const runPush = prevPush
+      .catch(() => undefined)
+      .then(async () => {
+        const latestCfg = getDriveConfig();
+        if (!isCloudActive()) return null;
+        this.cloudState = { ...this.cloudState, syncing: true, lastError: null };
+        this.notifyListeners();
+        try {
+          const res = await pushToGoogleDrive(latestCfg.webappUrl || undefined, this.db, latestCfg.apiToken);
+          this.cloudState = { ...this.cloudState, syncing: false, loadedFromCloud: true, lastError: null };
+          this.notifyListeners();
+          return res;
+        } catch (err: any) {
+          console.warn('Auto-sync DADOS DRIVE v2.0 falhou:', err);
+          this.cloudState = {
+            ...this.cloudState,
+            syncing: false,
+            lastError: err?.message || 'Falha ao sincronizar com Google Sheets.'
+          };
+          this.notifyListeners();
+          throw err;
+        }
+      });
+
+    const tracked = runPush.finally(() => {
+      if (this.activePushPromise === tracked) {
+        this.activePushPromise = null;
+      }
+    });
+    this.activePushPromise = tracked;
+    return tracked;
+  }
 
   private scheduleAutoSync() {
     const cfg = getDriveConfig();
@@ -614,30 +659,26 @@ class StorageService {
       clearTimeout(this.autoSyncTimer);
     }
     this.autoSyncTimer = setTimeout(() => {
-      this.cloudState = { ...this.cloudState, syncing: true, lastError: null };
-      this.notifyListeners();
-      pushToGoogleDrive(cfg.webappUrl || undefined, this.db, cfg.apiToken)
-        .then(() => {
-          this.cloudState = { ...this.cloudState, syncing: false, loadedFromCloud: true, lastError: null };
-          this.notifyListeners();
-        })
-        .catch((err) => {
-          console.warn('Auto-sync DADOS DRIVE v2.0 falhou:', err);
-          this.cloudState = {
-            ...this.cloudState,
-            syncing: false,
-            lastError: err?.message || 'Falha ao sincronizar com Google Sheets.'
-          };
-          this.notifyListeners();
-        });
+      this.autoSyncTimer = null;
+      this.pushDbSerialized().catch(() => {});
     }, 150);
   }
 
   private salvar(db: SheetDatabase, skipAutoSync: boolean = false) {
+    this.pendingMutationId++;
     this.db = db;
     this.notifyListeners();
     if (!skipAutoSync) {
       this.scheduleAutoSync();
+    }
+  }
+
+  private salvarAndFlush(db: SheetDatabase) {
+    this.pendingMutationId++;
+    this.db = db;
+    this.notifyListeners();
+    if (isCloudActive()) {
+      this.pushDbSerialized().catch(() => {});
     }
   }
 
@@ -724,76 +765,87 @@ class StorageService {
   }
 
   public async pushToCloud(): Promise<any> {
-    const cfg = getDriveConfig();
     if (!isCloudActive()) {
       throw new Error('URL do Motor DADOS DRIVE v2.0 não configurada.');
     }
-    this.cloudState = { ...this.cloudState, syncing: true, lastError: null };
-    this.notifyListeners();
-    try {
-      const res = await pushToGoogleDrive(cfg.webappUrl || undefined, this.db, cfg.apiToken);
-      this.cloudState = { ...this.cloudState, syncing: false, loadedFromCloud: true, lastError: null };
-      this.notifyListeners();
-      return res;
-    } catch (err: any) {
-      this.cloudState = { ...this.cloudState, syncing: false, lastError: err?.message || null };
-      this.notifyListeners();
-      throw err;
-    }
+    return this.pushDbSerialized();
   }
 
   public async pullFromCloud(nocache: boolean = true): Promise<SheetDatabase> {
-    const cfg = getDriveConfig();
     if (!isCloudActive()) {
       throw new Error('URL do Motor DADOS DRIVE v2.0 não configurada.');
     }
-    if (this.autoSyncTimer) {
-      clearTimeout(this.autoSyncTimer);
-      this.autoSyncTimer = null;
-      try {
-        await pushToGoogleDrive(cfg.webappUrl || undefined, this.db, cfg.apiToken);
-      } catch {
-        // segue tentativa de pull mesmo se push falhar
-      }
+    if (this.activePullPromise) {
+      return this.activePullPromise;
     }
-    this.cloudState = { ...this.cloudState, syncing: true, lastError: null };
-    this.notifyListeners();
-    try {
-      const isPublicRoute =
-        typeof window !== 'undefined' &&
-        (window.location.pathname.startsWith('/agendar') || window.location.pathname.startsWith('/obrigado'));
-      const res = isPublicRoute
-        ? await fetchPublicBookingFromGoogleDrive(cfg.webappUrl || undefined, cfg.apiToken, nocache)
-        : await fetchFromGoogleDrive(cfg.webappUrl || undefined, cfg.apiToken, nocache);
-      const cloudDb =
-        res && res.data && typeof res.data === 'object' && Array.isArray(res.data.eventos)
-          ? res.data
-          : res;
 
-      if (
-        cloudDb &&
-        typeof cloudDb === 'object' &&
-        (Array.isArray(cloudDb.eventos) ||
-          Array.isArray(cloudDb.leads) ||
-          Array.isArray(cloudDb.agendamentos) ||
-          Array.isArray(cloudDb.config))
-      ) {
-        const updated = this.replaceDatabase(cloudDb as SheetDatabase);
+    const pullPromise = (async () => {
+      // Garante que qualquer alteração ou exclusão local pendente seja enviada ANTES do GET
+      if (this.autoSyncTimer || this.activePushPromise) {
+        try {
+          await this.pushDbSerialized();
+        } catch {
+          // segue tentativa de pull mesmo se push anterior falhar
+        }
+      }
+
+      const cfg = getDriveConfig();
+      const mutationSnapshot = this.pendingMutationId;
+      this.cloudState = { ...this.cloudState, syncing: true, lastError: null };
+      this.notifyListeners();
+      try {
+        const isPublicRoute =
+          typeof window !== 'undefined' &&
+          (window.location.pathname.startsWith('/agendar') || window.location.pathname.startsWith('/obrigado'));
+        const res = isPublicRoute
+          ? await fetchPublicBookingFromGoogleDrive(cfg.webappUrl || undefined, cfg.apiToken, nocache)
+          : await fetchFromGoogleDrive(cfg.webappUrl || undefined, cfg.apiToken, nocache);
+
+        // Se o usuário excluiu ou alterou algo enquanto a requisição GET estava em andamento, não sobrescreve!
+        if (mutationSnapshot !== this.pendingMutationId || this.activePushPromise || this.autoSyncTimer) {
+          this.cloudState = { ...this.cloudState, syncing: false, loadedFromCloud: true, lastError: null };
+          this.notifyListeners();
+          return this.db;
+        }
+
+        const cloudDb =
+          res && res.data && typeof res.data === 'object' && Array.isArray(res.data.eventos)
+            ? res.data
+            : res;
+
+        if (
+          cloudDb &&
+          typeof cloudDb === 'object' &&
+          (Array.isArray(cloudDb.eventos) ||
+            Array.isArray(cloudDb.leads) ||
+            Array.isArray(cloudDb.agendamentos) ||
+            Array.isArray(cloudDb.config))
+        ) {
+          const updated = this.replaceDatabase(cloudDb as SheetDatabase);
+          this.cloudState = { ...this.cloudState, syncing: false, loadedFromCloud: true, lastError: null };
+          this.notifyListeners();
+          return updated;
+        }
+
+        // Planilha nova/vazia conectada com sucesso: inicia limpa com dados da nuvem
+        const emptyClean = this.replaceDatabase(createEmptyCloudDatabase());
         this.cloudState = { ...this.cloudState, syncing: false, loadedFromCloud: true, lastError: null };
         this.notifyListeners();
-        return updated;
+        return emptyClean;
+      } catch (err: any) {
+        this.cloudState = { ...this.cloudState, syncing: false, lastError: err?.message || null };
+        this.notifyListeners();
+        throw err;
       }
+    })();
 
-      // Planilha nova/vazia conectada com sucesso: inicia limpa com dados da nuvem
-      const emptyClean = this.replaceDatabase(createEmptyCloudDatabase());
-      this.cloudState = { ...this.cloudState, syncing: false, loadedFromCloud: true, lastError: null };
-      this.notifyListeners();
-      return emptyClean;
-    } catch (err: any) {
-      this.cloudState = { ...this.cloudState, syncing: false, lastError: err?.message || null };
-      this.notifyListeners();
-      throw err;
-    }
+    const trackedPull = pullPromise.finally(() => {
+      if (this.activePullPromise === trackedPull) {
+        this.activePullPromise = null;
+      }
+    });
+    this.activePullPromise = trackedPull;
+    return trackedPull;
   }
 
   public resetToDemo(): SheetDatabase {
@@ -1547,21 +1599,60 @@ class StorageService {
     novoStatus: AgendamentoEntity['status'],
     motivo?: string
   ) {
+    if (novoStatus === 'CANCELADO') {
+      this.adminCancelAgendamento(idAgendamento, motivo || 'Cancelado administrativamente');
+      return;
+    }
+
     const agd = this.db.agendamentos.find(a => a.id_agendamento === idAgendamento);
     if (!agd) return;
 
-    const nowIso = new Date().toISOString();
     agd.status = novoStatus;
-    if (novoStatus === 'CANCELADO') {
-      agd.motivo_cancelamento = motivo || 'Cancelado administrativamente';
-      agd.cancelado_em = nowIso;
-    } else {
-      agd.motivo_cancelamento = undefined;
-      agd.cancelado_em = undefined;
-    }
+    agd.motivo_cancelamento = undefined;
+    agd.cancelado_em = undefined;
 
     this.log('INFO', 'BOOKING_STATUS_UPDATED', `Agendamento ${agd.protocolo} marcado como ${novoStatus}.`);
-    this.salvar(this.db);
+    this.salvarAndFlush(this.db);
+  }
+
+  public adminCancelAgendamento(
+    idAgendamento: string,
+    motivo: string = 'Cancelado pelo operador para permitir novo agendamento',
+    usuarioId: string = 'ADMIN'
+  ): AgendamentoEntity | null {
+    const agd = this.db.agendamentos.find(a => a.id_agendamento === idAgendamento);
+    if (!agd) return null;
+
+    const nowIso = new Date().toISOString();
+    agd.status = 'CANCELADO';
+    agd.motivo_cancelamento = motivo;
+    agd.cancelado_em = nowIso;
+
+    const crmCards = this.db.crm.filter(c => c.id_agendamento_origem === agd.id_agendamento);
+    for (const crmCard of crmCards) {
+      const prev = crmCard.estagio;
+      crmCard.estagio = 'CANCELADO';
+      crmCard.atualizado_em = nowIso;
+      this.db.historico_crm.unshift({
+        id_historico: `HCRM-${gerarCodigoAleatorio(6)}`,
+        id_oportunidade: crmCard.id_oportunidade,
+        tipo: 'MUDANCA_ESTAGIO',
+        estagio_anterior: prev,
+        estagio_novo: 'CANCELADO',
+        descricao: `Agendamento ${agd.protocolo} cancelado pelo operador (${motivo}). Vaga liberada e novo agendamento liberado para o lead.`,
+        usuario_id: usuarioId,
+        criado_em: nowIso
+      });
+    }
+
+    const lead = this.db.leads.find(l => l.id_lead === agd.id_lead);
+    this.log(
+      'INFO',
+      'BOOKING_ADMIN_CANCELLED',
+      `Agendamento ${agd.protocolo}${lead ? ` (${lead.nome})` : ''} cancelado pelo operador. Novo agendamento liberado.`
+    );
+    this.salvarAndFlush(this.db);
+    return agd;
   }
 
   // --- Consulta / Cancelamento / Remarcação pelo Cliente (Autoatendimento por Protocolo) ---
@@ -2210,6 +2301,17 @@ class StorageService {
     this.salvar(this.db);
   }
 
+  public deleteCrmOpportunity(idOportunidade: string): boolean {
+    const card = this.db.crm.find(c => c.id_oportunidade === idOportunidade);
+    if (!card) return false;
+    this.db.crm = this.db.crm.filter(c => c.id_oportunidade !== idOportunidade);
+    this.db.historico_crm = this.db.historico_crm.filter(h => h.id_oportunidade !== idOportunidade);
+    this.db.tarefas = this.db.tarefas.filter(t => t.id_oportunidade !== idOportunidade);
+    this.log('AUDIT', 'CRM_CARD_DELETED', `Card ${card.titulo} (${idOportunidade}) excluído da linha de atendimento CRM.`);
+    this.salvarAndFlush(this.db);
+    return true;
+  }
+
   public moveLeadToTrash(idLead: string) {
     const lead = this.db.leads.find(l => l.id_lead === idLead);
     if (!lead) return;
@@ -2217,7 +2319,7 @@ class StorageService {
     lead.excluido_em = new Date().toISOString();
     lead.atualizado_em = new Date().toISOString();
     this.log('INFO', 'LEAD_MOVED_TO_TRASH', `Lead ${lead.nome} (${idLead}) movido para a lixeira.`);
-    this.salvar(this.db);
+    this.salvarAndFlush(this.db);
   }
 
   public restoreLeadFromTrash(idLead: string) {
@@ -2227,7 +2329,7 @@ class StorageService {
     lead.excluido_em = undefined;
     lead.atualizado_em = new Date().toISOString();
     this.log('INFO', 'LEAD_RESTORED', `Lead ${lead.nome} (${idLead}) restaurado da lixeira.`);
-    this.salvar(this.db);
+    this.salvarAndFlush(this.db);
   }
 
   private purgeLeadsByIds(idsToPurge: Set<string>) {
@@ -2235,19 +2337,28 @@ class StorageService {
     const crmIdsToPurge = new Set(
       this.db.crm.filter(c => idsToPurge.has(c.id_lead)).map(c => c.id_oportunidade)
     );
+    const agendamentoIdsToPurge = new Set(
+      this.db.agendamentos.filter(a => idsToPurge.has(a.id_lead)).map(a => a.id_agendamento)
+    );
     this.db.leads = this.db.leads.filter(l => !idsToPurge.has(l.id_lead));
     this.db.agendamentos = this.db.agendamentos.filter(a => !idsToPurge.has(a.id_lead));
-    this.db.respostas = this.db.respostas.filter(r => !idsToPurge.has(r.id_lead));
+    this.db.respostas = this.db.respostas.filter(
+      r => !idsToPurge.has(r.id_lead) && !agendamentoIdsToPurge.has(r.id_agendamento)
+    );
     this.db.crm = this.db.crm.filter(c => !idsToPurge.has(c.id_lead));
     this.db.historico_crm = this.db.historico_crm.filter(h => !crmIdsToPurge.has(h.id_oportunidade));
-    this.db.tarefas = this.db.tarefas.filter(t => !t.id_lead || !idsToPurge.has(t.id_lead));
+    this.db.tarefas = this.db.tarefas.filter(
+      t =>
+        (!t.id_lead || !idsToPurge.has(t.id_lead)) &&
+        (!t.id_oportunidade || !crmIdsToPurge.has(t.id_oportunidade))
+    );
   }
 
   public permanentlyDeleteLead(idLead: string) {
     const lead = this.db.leads.find(l => l.id_lead === idLead);
     this.purgeLeadsByIds(new Set([idLead]));
-    this.log('AUDIT', 'LEAD_DELETED_PERMANENT', `Lead ${lead?.nome || idLead} (${idLead}) excluído definitivamente.`);
-    this.salvar(this.db);
+    this.log('AUDIT', 'LEAD_DELETED_PERMANENT', `Lead ${lead?.nome || idLead} (${idLead}) excluído definitivamente do banco de dados.`);
+    this.salvarAndFlush(this.db);
   }
 
   public emptyLeadsTrash() {
@@ -2256,7 +2367,7 @@ class StorageService {
     if (count === 0) return;
     this.purgeLeadsByIds(trashedIds);
     this.log('AUDIT', 'LEADS_TRASH_EMPTIED', `${count} lead(s) removido(s) definitivamente ao limpar a lixeira.`);
-    this.salvar(this.db);
+    this.salvarAndFlush(this.db);
   }
 
   public importLeadsBatch(
