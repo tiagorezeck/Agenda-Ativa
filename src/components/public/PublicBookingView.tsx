@@ -1859,7 +1859,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
       {renderTopBar()}
 
       {/* Área Central Principal */}
-      <main className="flex-1 min-h-0 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-3 md:py-4 flex flex-col">
+      <main className="flex-1 min-h-0 w-full max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-8 py-3 md:py-4 flex flex-col">
         {!eventoAtual ? (
           <div className="flex-1 flex items-center justify-center py-8">
             <div className="max-w-lg w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-8 sm:p-10 text-center space-y-4 shadow-sm">
@@ -1891,7 +1891,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
         ) : (
           <div className="flex-1 min-h-0 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-sm grid grid-cols-1 md:grid-cols-12 overflow-hidden">
             {/* COLUNA ESQUERDA: Identidade do Evento + Resumo + Contatos */}
-            <aside className="md:col-span-5 lg:col-span-4 border-b md:border-b-0 md:border-r border-neutral-200 dark:border-neutral-800 p-5 sm:p-6 lg:p-7 flex flex-col justify-between gap-4 md:overflow-y-auto bg-neutral-50/70 dark:bg-neutral-950/30">
+            <aside className="md:col-span-5 border-b md:border-b-0 md:border-r border-neutral-200 dark:border-neutral-800 p-5 sm:p-6 flex flex-col justify-between gap-4 md:overflow-y-auto bg-neutral-50/70 dark:bg-neutral-950/30">
               <div className="space-y-4">
                 <div className="flex items-center gap-3.5">
                   {eventoAtual.imagem_url && !eventoImgErro ? (
@@ -2015,7 +2015,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
             </aside>
 
             {/* COLUNA DIREITA: Fluxo Interativo ou Aviso de Indisponibilidade + Lista de Espera */}
-            <section className="md:col-span-7 lg:col-span-8 p-5 sm:p-6 lg:p-8 flex flex-col min-h-0">
+            <section className="md:col-span-7 p-5 sm:p-6 lg:p-8 flex flex-col min-h-0">
               {resumoEventoAtual && !resumoEventoAtual.disponivel ? (
                 <div className="flex-1 min-h-0 md:overflow-y-auto flex flex-col justify-center py-2">
                   <div className="max-w-lg mx-auto w-full space-y-5">
