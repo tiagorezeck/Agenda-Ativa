@@ -1390,6 +1390,34 @@ class StorageService {
     return agd;
   }
 
+  public deleteAgendamento(idAgendamento: string): boolean {
+    const agd = this.db.agendamentos.find(a => a.id_agendamento === idAgendamento);
+    if (!agd) return false;
+
+    const lead = this.db.leads.find(l => l.id_lead === agd.id_lead);
+    if (lead) {
+      lead.total_agendamentos = Math.max(0, (Number(lead.total_agendamentos) || 0) - 1);
+      lead.atualizado_em = new Date().toISOString();
+    }
+
+    this.db.agendamentos = this.db.agendamentos.filter(a => a.id_agendamento !== idAgendamento);
+    this.db.respostas = this.db.respostas.filter(r => r.id_agendamento !== idAgendamento);
+
+    for (const crmCard of this.db.crm) {
+      if (crmCard.id_agendamento_origem === idAgendamento) {
+        crmCard.id_agendamento_origem = undefined;
+      }
+    }
+
+    this.log(
+      'AUDIT',
+      'BOOKING_DELETED',
+      `Agendamento ${agd.protocolo}${lead ? ` (${lead.nome})` : ''} excluído definitivamente.`
+    );
+    this.salvarAndFlush(this.db);
+    return true;
+  }
+
   // --- Consulta / Cancelamento / Remarcação pelo Cliente (Autoatendimento por Protocolo) ---
   public findBookingByProtocol(protocolo: string, contatoVerificacao: string) {
     const protClean = protocolo.trim().toUpperCase();
