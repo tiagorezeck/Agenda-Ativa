@@ -1442,7 +1442,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                           </div>
                         </div>
 
-                        <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed line-clamp-6">
+                        <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed whitespace-pre-line break-words line-clamp-6">
                           {ev.descricao || 'Atendimento programado com agendamento online de data e horário.'}
                         </p>
 
@@ -1920,7 +1920,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                   </div>
                 </div>
 
-                <p className="text-xs sm:text-sm text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                <p className="text-xs sm:text-sm text-neutral-600 dark:text-neutral-300 leading-relaxed whitespace-pre-line break-words">
                   {eventoAtual.descricao || 'Selecione a data e o horário desejado para confirmar seu atendimento.'}
                 </p>
 

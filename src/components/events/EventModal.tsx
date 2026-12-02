@@ -86,6 +86,7 @@ export const EventModal: React.FC<EventModalProps> = ({
   // =========================================================================
   const [nome, setNome] = useState(eventoParaEditar?.nome || '');
   const [slug, setSlug] = useState(eventoParaEditar?.slug || '');
+  const DESCRICAO_MAX_CHARS = 1000;
   const [descricao, setDescricao] = useState(eventoParaEditar?.descricao || '');
   const [imagemUrl, setImagemUrl] = useState(eventoParaEditar?.imagem_url || '');
 
@@ -597,6 +598,12 @@ export const EventModal: React.FC<EventModalProps> = ({
       return;
     }
 
+    if (descricao.length > DESCRICAO_MAX_CHARS) {
+      setActiveTab('geral');
+      setFormErro(`A Descrição do Atendimento deve ter no máximo ${DESCRICAO_MAX_CHARS} caracteres (atual: ${descricao.length}).`);
+      return;
+    }
+
     const isDatasEspecificas = modoDatas === 'DATAS_ESPECIFICAS';
 
     if (!isDatasEspecificas && diasSemana.length === 0) {
@@ -858,14 +865,28 @@ export const EventModal: React.FC<EventModalProps> = ({
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                      Descrição do Atendimento
-                    </label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                        Descrição do Atendimento
+                      </label>
+                      <span
+                        className={`text-[11px] font-mono tabular-nums font-medium ${
+                          descricao.length >= DESCRICAO_MAX_CHARS
+                            ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                            : descricao.length >= Math.floor(DESCRICAO_MAX_CHARS * 0.85)
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-neutral-400 dark:text-neutral-500'
+                        }`}
+                      >
+                        {descricao.length} / {DESCRICAO_MAX_CHARS} caracteres
+                      </span>
+                    </div>
                     <textarea
                       rows={7}
+                      maxLength={DESCRICAO_MAX_CHARS}
                       value={descricao}
-                      onChange={(e) => setDescricao(e.target.value)}
-                      placeholder="Explique o objetivo deste atendimento, tópicos abordados e orientações aos participantes."
+                      onChange={(e) => setDescricao(e.target.value.slice(0, DESCRICAO_MAX_CHARS))}
+                      placeholder="Explique o objetivo deste atendimento, tópicos abordados e orientações aos participantes. Quebras de linha (Enter) serão mantidas na página pública."
                       className="w-full min-h-[168px] px-3 py-2.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500 resize-y leading-relaxed"
                     />
                   </div>

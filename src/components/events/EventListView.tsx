@@ -209,7 +209,7 @@ export const EventListView: React.FC<EventListViewProps> = ({
                     </div>
                   </div>
 
-                  <p className="text-xs text-neutral-600 dark:text-neutral-400 line-clamp-2 max-w-2xl">
+                  <p className="text-xs text-neutral-600 dark:text-neutral-400 line-clamp-2 max-w-2xl whitespace-pre-line break-words">
                     {ev.descricao || 'Sem descrição cadastrada.'}
                   </p>
 
