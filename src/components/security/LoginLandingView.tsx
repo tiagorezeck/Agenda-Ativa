@@ -11,7 +11,10 @@ import {
   Moon,
   Eye,
   EyeOff,
-  Camera
+  Camera,
+  Database,
+  Loader2,
+  ShieldAlert
 } from 'lucide-react';
 import { LogoAgendaAtiva } from '../common/LogoAgendaAtiva';
 import {
@@ -21,6 +24,13 @@ import {
 } from '../../services/authService';
 import { UsuarioEntity, PerfilUsuario } from '../../types/database';
 import { storage } from '../../services/storageService';
+import {
+  getActiveDriveIdentifier,
+  getDriveConfig,
+  hasDirectDriveOverride,
+  isCloudActive,
+  saveAndPinDriveProfile
+} from '../../services/driveSyncService';
 import { aplicarMascaraTelefoneBR, isEmailValido } from '../../utils/formatters';
 import { compressImageFileToDataUrl } from '../../utils/imageCompressor';
 
@@ -37,8 +47,29 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
   theme,
   onToggleTheme
 }) => {
-  const [modalOpen, setModalOpen] = useState(false);
-  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const initialUrlState = (() => {
+    if (typeof window === 'undefined') {
+      return { open: false, mode: 'login' as 'login' | 'register', isDirectLink: false };
+    }
+    const params = new URLSearchParams(window.location.search);
+    const acesso = (params.get('acesso') || '').trim().toLowerCase();
+    const isDirect = Boolean(params.get('d') || params.get('gas'));
+    if (acesso === 'cadastro' || params.get('register') === '1') {
+      return { open: true, mode: 'register' as const, isDirectLink: isDirect };
+    }
+    if (acesso === 'login' || isDirect) {
+      return { open: true, mode: 'login' as const, isDirectLink: isDirect };
+    }
+    return { open: false, mode: 'login' as const, isDirectLink: false };
+  })();
+
+  const [modalOpen, setModalOpen] = useState(initialUrlState.open);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>(initialUrlState.mode);
+  const [cloudBootstrapping, setCloudBootstrapping] = useState(() => storage.getCloudState().bootstrapping);
+  const [empresaNome, setEmpresaNome] = useState(() => {
+    const db = storage.getDatabase();
+    return db.config.find(c => c.chave === 'EMPRESA_NOME')?.valor || 'Agenda Ativa';
+  });
 
   // Form de Login
   const [loginEmail, setLoginEmail] = useState('');
@@ -57,6 +88,7 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
   const [regCargo, setRegCargo] = useState('');
   const [regFotoUrl, setRegFotoUrl] = useState('');
   const [regPerfil, setRegPerfil] = useState<PerfilUsuario>('AGENTE');
+  const [regSubmitting, setRegSubmitting] = useState(false);
   const [regSuccess, setRegSuccess] = useState('');
   const [regError, setRegError] = useState('');
 
@@ -71,17 +103,39 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
       const db = storage.getDatabase();
       const list = db.usuarios && db.usuarios.length > 0 ? db.usuarios : DEFAULT_USERS;
       setActiveUsers(list.filter(u => u.ativo !== false));
+      setEmpresaNome(db.config.find(c => c.chave === 'EMPRESA_NOME')?.valor || 'Agenda Ativa');
+      setCloudBootstrapping(storage.getCloudState().bootstrapping);
     };
+    sync();
     return storage.subscribe(sync);
   }, []);
 
   const isDark = theme === 'dark';
+  const cloudConnected = isCloudActive();
+  const activeDriveId = getActiveDriveIdentifier();
+  const isDirectDeviceMode = initialUrlState.isDirectLink || hasDirectDriveOverride();
+
+  const persistDriveConnectionOnLogin = () => {
+    const cfg = getDriveConfig();
+    if (cfg.webappUrl && isDirectDeviceMode) {
+      try {
+        saveAndPinDriveProfile({
+          webappUrl: cfg.webappUrl,
+          apiToken: cfg.apiToken || '',
+          label: empresaNome && empresaNome !== 'Agenda Ativa' ? empresaNome : undefined,
+          spreadsheetName: cfg.spreadsheetName
+        });
+      } catch {
+        // ignore
+      }
+    }
+  };
 
   const handleQuickSelectProfile = (user: UsuarioEntity) => {
     setLoginError('');
     setLoginHint('');
     if (user.ativo === false) {
-      setLoginError('Este usuário aguarda aprovação do Admin/Gestor.');
+      setLoginError('Este usuário aguarda aprovação do Administrador.');
       return;
     }
     if (user.perfil === 'ADMIN' || Boolean(user.senha)) {
@@ -91,25 +145,41 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
       setTimeout(() => senhaInputRef.current?.focus(), 50);
       return;
     }
-    setLoggedInUser(user);
+    persistDriveConnectionOnLogin();
+    setLoggedInUser(user, activeDriveId);
     onLoginSuccess(user);
   };
 
-  const handleCustomLogin = (e: React.FormEvent) => {
+  const handleCustomLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
     setLoginHint('');
+
+    if (cloudBootstrapping) {
+      setLoginError('Aguarde alguns segundos enquanto conectamos ao Script / Drive / Sheets.');
+      return;
+    }
+
+    if (isCloudActive()) {
+      try {
+        await storage.pullFromCloud(true);
+      } catch {
+        // segue com usuários já carregados se falhar
+      }
+    }
+
     const db = storage.getDatabase();
     const res = authenticateUser(loginEmail, loginSenha, db.usuarios);
     if (res.ok) {
-      setLoggedInUser(res.user);
+      persistDriveConnectionOnLogin();
+      setLoggedInUser(res.user, activeDriveId);
       onLoginSuccess(res.user);
     } else {
       setLoginError(res.error);
     }
   };
 
-  const handleRegister = (e: React.FormEvent) => {
+  const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setRegError('');
     setRegSuccess('');
@@ -127,14 +197,19 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
       return;
     }
 
+    setRegSubmitting(true);
     try {
-      storage.registerPendingUser(regNome.trim(), regEmail.trim(), regPerfil, {
+      await storage.registerPendingUserAndSync(regNome.trim(), regEmail.trim(), regPerfil, {
         senha: regSenha.trim(),
         telefone: regTelefone.trim() || undefined,
         cargo: regCargo.trim() || undefined,
         foto_url: regFotoUrl.trim() || undefined
       });
-      setRegSuccess('Cadastro realizado com sucesso! Aguarde a autorização do Administrador ou Gestor para acessar o painel.');
+      setRegSuccess(
+        isCloudActive()
+          ? 'Solicitação enviada para a base no Drive/Sheets! Seu acesso será liberado assim que o Administrador aprovar seu login.'
+          : 'Solicitação registrada! Aguarde a aprovação do Administrador para liberar seu acesso.'
+      );
       setRegNome('');
       setRegEmail('');
       setRegSenha('');
@@ -143,6 +218,8 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
       setRegFotoUrl('');
     } catch (err: any) {
       setRegError(err?.message || 'Erro ao solicitar cadastro.');
+    } finally {
+      setRegSubmitting(false);
     }
   };
 
@@ -196,7 +273,11 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
         <div className="flex-1 space-y-6 text-left max-w-2xl">
           <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-orange-500/10 border border-orange-500/30 text-orange-600 dark:text-orange-400 text-xs font-medium">
             <Sparkles size={14} />
-            <span>Sistema Definitivo de Agendamentos, Leads &amp; CRM</span>
+            <span>
+              {isDirectDeviceMode
+                ? `Acesso Direto Conectado · ${empresaNome}`
+                : 'Sistema Definitivo de Agendamentos, Leads & CRM'}
+            </span>
           </div>
 
           <h1
@@ -212,7 +293,7 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
           </h1>
 
           <p className={`text-sm md:text-base leading-relaxed ${isDark ? 'text-neutral-400' : 'text-neutral-600'}`}>
-            Gestão completa com Google Sheets e Drive. Anti-overbooking rigoroso, CRM Kanban de arrastar e soltar, metas por agente e 3 níveis de acesso corporativo.
+            Gestão completa com Google Sheets e Drive. Anti-overbooking rigoroso, CRM Kanban de arrastar e soltar, metas por agente e controle de aprovações pelo Administrador.
           </p>
 
           <div className="flex flex-wrap items-center gap-4 pt-2">
@@ -244,7 +325,7 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
           </div>
         </div>
 
-        {/* Hero Visual Mockup Image */}
+        {/* Hero Visual Image */}
         <div className="flex-1 max-w-lg w-full hidden lg:block">
           <div
             className={`relative rounded-3xl overflow-hidden border shadow-2xl ${
@@ -312,6 +393,35 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
               <X size={16} />
             </button>
 
+            {/* Banner de Conexão Direta com Script / Drive / Sheets */}
+            {cloudConnected && (
+              <div
+                className={`p-3 rounded-2xl border text-[11px] flex items-center gap-2.5 ${
+                  cloudBootstrapping
+                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200'
+                    : 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                }`}
+              >
+                {cloudBootstrapping ? (
+                  <Loader2 size={15} className="animate-spin shrink-0 text-amber-500" />
+                ) : (
+                  <Database size={15} className="shrink-0 text-emerald-500" />
+                )}
+                <div className="min-w-0">
+                  <p className="font-bold truncate">
+                    {cloudBootstrapping
+                      ? 'Conectando ao Script / Drive / Sheets...'
+                      : `Conectado ao Drive: ${empresaNome}`}
+                  </p>
+                  {activeDriveId && (
+                    <p className="text-[10px] opacity-80 font-mono truncate">
+                      Instância: ...{activeDriveId.slice(-10)}
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Modal Tabs */}
             <div className={`flex items-center gap-2 border-b pb-3 ${isDark ? 'border-neutral-800' : 'border-neutral-200'}`}>
               <button
@@ -343,12 +453,12 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
                     Acessar Painel
                   </h3>
                   <p className={`text-xs ${isDark ? 'text-neutral-400' : 'text-neutral-600'}`}>
-                    Entre com seu e-mail e senha cadastrados ou teste um perfil operacional.
+                    Entre com seu login ativo e senha, ou clique em Solicitar Cadastro para criar um novo acesso sujeito à aprovação do Admin.
                   </p>
                 </div>
 
-                {/* Perfis Cadastrados */}
-                {activeUsers.length > 0 && (
+                {/* Acessos Ativos */}
+                {activeUsers.length > 0 && !isDirectDeviceMode && (
                   <div className="space-y-2">
                     <span className="text-[10px] uppercase font-semibold text-neutral-500">
                       Acessos Disponíveis:
@@ -448,9 +558,11 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
 
                   <button
                     type="submit"
-                    className="w-full py-3 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-bold shadow-lg transition-all cursor-pointer"
+                    disabled={cloudBootstrapping}
+                    className="w-full py-3 bg-orange-600 hover:bg-orange-500 disabled:opacity-60 text-white rounded-xl text-xs font-bold shadow-lg transition-all cursor-pointer flex items-center justify-center gap-2"
                   >
-                    Entrar no Sistema
+                    {cloudBootstrapping && <Loader2 size={14} className="animate-spin" />}
+                    <span>{cloudBootstrapping ? 'Conectando ao Drive...' : 'Entrar no Sistema'}</span>
                   </button>
                 </form>
               </div>
@@ -461,8 +573,15 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
                     Solicitar Novo Cadastro
                   </h3>
                   <p className={`text-xs ${isDark ? 'text-neutral-400' : 'text-neutral-600'}`}>
-                    O acesso será liberado após autorização do Admin ou Gestor.
+                    Crie seu login conectado a este sistema. Por segurança, o acesso só será liberado após a aprovação do Administrador.
                   </p>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                  <ShieldAlert size={14} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <span>
+                    Novos logins ficam bloqueados automaticamente até que o <strong>Administrador</strong> autorize sua entrada no painel.
+                  </span>
                 </div>
 
                 <form onSubmit={handleRegister} className="space-y-3">
@@ -619,15 +738,16 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
                     >
                       <option value="AGENTE">Agente (Vendas / Atendimento / Marketing)</option>
                       <option value="GESTOR">Gestor (Resultados e Processos)</option>
-                      <option value="ADMIN">Administrador (Controle Total)</option>
                     </select>
                   </div>
 
                   <button
                     type="submit"
-                    className="w-full py-3 bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-500 hover:to-amber-500 text-white rounded-xl text-xs font-bold shadow-lg transition-all cursor-pointer"
+                    disabled={regSubmitting || cloudBootstrapping}
+                    className="w-full py-3 bg-gradient-to-r from-orange-600 to-amber-600 hover:from-orange-500 hover:to-amber-500 disabled:opacity-60 text-white rounded-xl text-xs font-bold shadow-lg transition-all cursor-pointer flex items-center justify-center gap-2"
                   >
-                    Enviar Solicitação de Cadastro
+                    {regSubmitting && <Loader2 size={14} className="animate-spin" />}
+                    <span>{regSubmitting ? 'Enviando ao Administrador...' : 'Enviar Solicitação de Cadastro'}</span>
                   </button>
                 </form>
               </div>

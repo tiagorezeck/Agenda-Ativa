@@ -17,10 +17,17 @@ import { EngsegTwoFactorGate } from './components/security/EngsegTwoFactorGate';
 import { LoginLandingView } from './components/security/LoginLandingView';
 import { GoalsView } from './components/goals/GoalsView';
 import { storage } from './services/storageService';
-import { applyDriveOverrideFromLocation, isCloudActive } from './services/driveSyncService';
+import {
+  applyDriveOverrideFromLocation,
+  getActiveDriveIdentifier,
+  hasDirectDriveOverride,
+  isCloudActive
+} from './services/driveSyncService';
 import { getEngsegConfig, isEngsegSessionVerified, subscribeEngseg } from './services/engsegService';
 import {
+  getLoggedInDriveKey,
   getLoggedInUser,
+  logoutUser,
   podeAcessarModulo,
   podeAcessarConfigEmpresa,
   podeAcessarConfigBanco,
@@ -114,7 +121,6 @@ export default function App() {
 
   // Modais Globais
   const [modalNewEventOpen, setModalNewEventOpen] = useState(false);
-  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [qrCodeModalEvento, setQrCodeModalEvento] = useState<EventoEntity | null>(null);
   const [targetEventoId, setTargetEventoId] = useState<string | undefined>(undefined);
   const [refreshCounter, setRefreshCounter] = useState(0);
@@ -144,9 +150,19 @@ export default function App() {
       setPublicSlug(decodeURIComponent(cleanSlug));
       setIsThankYouClosedRoute(false);
       setIsPublicView(true);
-    } else {
-      setIsThankYouClosedRoute(false);
-      setIsPublicView(false);
+      return;
+    }
+
+    setIsThankYouClosedRoute(false);
+    setIsPublicView(false);
+
+    // Se abriu um link direto (?d= ou ?gas=) para outro Script/Drive, exige login/aprovação nessa instância
+    if (hasDirectDriveOverride() && localStorage.getItem('agenda_ativa_current_user')) {
+      const currentDriveId = getActiveDriveIdentifier();
+      const sessionDriveId = getLoggedInDriveKey();
+      if (!sessionDriveId || sessionDriveId !== currentDriveId) {
+        logoutUser();
+      }
     }
   };
 
@@ -154,8 +170,27 @@ export default function App() {
   useEffect(() => {
     syncRouteFromLocation();
 
+    const validateCurrentSessionAgainstDb = () => {
+      const hasStoredSession = Boolean(localStorage.getItem('agenda_ativa_current_user'));
+      if (!hasStoredSession) return;
+      const cloudState = storage.getCloudState();
+      if (!cloudState.loadedFromCloud) return;
+
+      const current = getLoggedInUser();
+      const dbUsers = storage.getDatabase().usuarios || [];
+      if (dbUsers.length === 0) return;
+
+      const matched = dbUsers.find(
+        (u) => u.id_usuario === current.id_usuario || u.email.toLowerCase() === current.email.toLowerCase()
+      );
+      if (!matched || matched.ativo === false) {
+        logoutUser();
+      }
+    };
+
     const unsubStorage = storage.subscribe(() => {
       setCloudBootstrapping(storage.getCloudState().bootstrapping);
+      validateCurrentSessionAgainstDb();
       setRefreshCounter((c) => c + 1);
     });
 
@@ -240,16 +275,6 @@ export default function App() {
     setActiveTab('disponibilidade');
   };
 
-  const handleResetDemo = () => {
-    setResetConfirmOpen(true);
-  };
-
-  const confirmResetDemo = () => {
-    storage.resetToDemo();
-    setResetConfirmOpen(false);
-    setRefreshCounter(c => c + 1);
-  };
-
   // Se não estiver logado e não for visualização pública, exibe a Mini Landing Page de Login
   if (!isLoggedIn && !isPublicView) {
     return (
@@ -320,7 +345,6 @@ export default function App() {
           onTogglePin={handleTogglePin}
           onNewEvent={() => setModalNewEventOpen(true)}
           onOpenPublic={handleOpenPublicGeneral}
-          onResetDemo={handleResetDemo}
           onLogout={() => setIsLoggedIn(false)}
           onOpenProfile={() => setActiveTab('config_usuarios')}
           onRefresh={handleRefresh}
@@ -424,35 +448,6 @@ export default function App() {
         />
       )}
 
-      {/* Modal de Confirmação para Restaurar Teste */}
-      {resetConfirmOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-          <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
-            <h3 className="text-base font-bold text-neutral-900 dark:text-white">
-              Restaurar Cenário de Teste?
-            </h3>
-            <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
-              Isso restaurará os dados de demonstração padrão (evento com 2 horários e 5 vagas por horário) e sincronizará com a nuvem se ativa.
-            </p>
-            <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setResetConfirmOpen(false)}
-                className="px-3.5 py-2 bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded-xl text-xs font-medium cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={confirmResetDemo}
-                className="px-4 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-semibold cursor-pointer"
-              >
-                Confirmar Restauração
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

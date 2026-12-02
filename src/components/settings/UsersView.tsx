@@ -30,6 +30,7 @@ import {
   getLoggedInUser,
   isAdminUser,
   isGestorUser,
+  podeAprovarCadastrosPendentes,
   podeCriarOuAprovarUsuarios,
   podeEditarUsuario
 } from '../../services/authService';
@@ -125,7 +126,8 @@ export const UsersView: React.FC<UsersViewProps> = ({ onDataSynced, onlySelf = f
   const isAdmin = isAdminUser(currentUser);
   const isGestor = isGestorUser(currentUser);
   const canCreateOrApprove = !onlySelf && podeCriarOuAprovarUsuarios(currentUser);
-  const pendentes = canCreateOrApprove ? usuarios.filter(u => u.ativo === false) : [];
+  const canApprovePending = !onlySelf && podeAprovarCadastrosPendentes(currentUser);
+  const pendentes = canApprovePending ? usuarios.filter(u => u.ativo === false) : [];
   const ativos = usuarios.filter(u => u.ativo !== false);
 
   const showSuccessToast = (msg: string) => {
@@ -424,7 +426,7 @@ export const UsersView: React.FC<UsersViewProps> = ({ onDataSynced, onlySelf = f
             <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
               <UserCheck className="w-4 h-4" />
               <h3 className="text-xs font-bold uppercase tracking-wider">
-                Cadastros Aguardando Autorização ({pendentes.length})
+                Cadastros Aguardando Aprovação do Administrador ({pendentes.length})
               </h3>
             </div>
           </div>

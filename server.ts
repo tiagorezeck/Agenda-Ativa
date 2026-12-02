@@ -37,12 +37,39 @@ function saveServerConfig(cfg: { webappUrl?: string; apiToken?: string }) {
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
+const LOCAL_BACKUP_DIR = path.resolve(__dirname, 'local_backups');
+
+function sanitizeBackupFileName(rawName: unknown): string | null {
+  if (typeof rawName !== 'string') return null;
+  const trimmed = rawName.trim();
+  if (!trimmed || trimmed === '.' || trimmed === '..') return null;
+  if (!/^[A-Za-z0-9._-]+$/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function resolveConfinedBackupPath(scope: 'root' | 'checkpoints' | 'planilhas', rawFileName: unknown): string | null {
+  const safeName = sanitizeBackupFileName(rawFileName);
+  if (!safeName) return null;
+  const baseDir = scope === 'root' ? LOCAL_BACKUP_DIR : path.resolve(LOCAL_BACKUP_DIR, scope);
+  const resolved = path.resolve(baseDir, safeName);
+  if (!resolved.startsWith(baseDir + path.sep)) {
+    return null;
+  }
+  return resolved;
+}
+
+function ensureLocalBackupDirs() {
+  fs.mkdirSync(LOCAL_BACKUP_DIR, { recursive: true });
+  fs.mkdirSync(path.join(LOCAL_BACKUP_DIR, 'checkpoints'), { recursive: true });
+  fs.mkdirSync(path.join(LOCAL_BACKUP_DIR, 'planilhas'), { recursive: true });
+}
 
 const GET_ACTIONS = new Set([
   'ping',
   'test',
   'get',
   'GET_DATABASE',
+  'GET_PUBLIC_BOOKING',
   'GET_EVENT_BY_SLUG',
   'list_files',
   'get_file'
@@ -117,6 +144,148 @@ async function startServer() {
       service: 'Agenda Ativa — Motor DADOS DRIVE v2.0',
       timestamp: new Date().toISOString()
     });
+  });
+
+  // Endpoints de Pasta Local de Backup (JSON + Checkpoints + Planilhas)
+  app.post('/api/local-backup/save', (req: Request, res: Response) => {
+    try {
+      const { checkpointName, database, spreadsheets } = req.body || {};
+      if (!database || typeof database !== 'object') {
+        return res.status(400).json({ status: 'error', message: 'Dados do banco ausentes para backup local.' });
+      }
+
+      const rawCkName =
+        typeof checkpointName === 'string' && checkpointName.trim()
+          ? checkpointName.trim()
+          : `Checkpoint-${Date.now()}.json`;
+      const safeCkPath = resolveConfinedBackupPath('checkpoints', rawCkName.endsWith('.json') ? rawCkName : `${rawCkName}.json`);
+      const safeRootPath = resolveConfinedBackupPath('root', 'database_root.json');
+
+      if (!safeCkPath || !safeRootPath) {
+        return res.status(400).json({ status: 'error', message: 'Nome de arquivo de backup inválido.' });
+      }
+
+      ensureLocalBackupDirs();
+      const jsonContent = JSON.stringify(database, null, 2);
+      fs.writeFileSync(safeRootPath, jsonContent, 'utf-8');
+      fs.writeFileSync(safeCkPath, jsonContent, 'utf-8');
+
+      const savedFiles: string[] = ['database_root.json', `checkpoints/${path.basename(safeCkPath)}`];
+
+      if (spreadsheets && typeof spreadsheets === 'object') {
+        for (const [sheetName, content] of Object.entries(spreadsheets)) {
+          if (typeof content !== 'string') continue;
+          const safeSheetPath = resolveConfinedBackupPath('planilhas', sheetName);
+          if (!safeSheetPath) continue;
+          fs.writeFileSync(safeSheetPath, content, 'utf-8');
+          savedFiles.push(`planilhas/${path.basename(safeSheetPath)}`);
+        }
+      }
+
+      res.json({
+        success: true,
+        backupDir: 'local_backups',
+        checkpointName: path.basename(safeCkPath),
+        files: savedFiles
+      });
+    } catch (err: any) {
+      res.status(500).json({
+        status: 'error',
+        message: err?.message || 'Erro ao gravar backup local.'
+      });
+    }
+  });
+
+  app.get('/api/local-backup/list', (_req: Request, res: Response) => {
+    try {
+      ensureLocalBackupDirs();
+      const checkpoints: Array<{
+        name: string;
+        isRoot: boolean;
+        size: number;
+        lastUpdated: number;
+        downloadUrl: string;
+      }> = [];
+
+      const rootPath = resolveConfinedBackupPath('root', 'database_root.json');
+      if (rootPath && fs.existsSync(rootPath)) {
+        const st = fs.statSync(rootPath);
+        checkpoints.push({
+          name: 'database_root.json',
+          isRoot: true,
+          size: st.size,
+          lastUpdated: st.mtimeMs,
+          downloadUrl: '/api/local-backup/download/root/database_root.json'
+        });
+      }
+
+      const ckDir = path.join(LOCAL_BACKUP_DIR, 'checkpoints');
+      if (fs.existsSync(ckDir)) {
+        for (const entry of fs.readdirSync(ckDir)) {
+          if (!entry.toLowerCase().endsWith('.json')) continue;
+          const filePath = resolveConfinedBackupPath('checkpoints', entry);
+          if (!filePath || !fs.existsSync(filePath)) continue;
+          const st = fs.statSync(filePath);
+          if (st.isFile()) {
+            checkpoints.push({
+              name: entry,
+              isRoot: false,
+              size: st.size,
+              lastUpdated: st.mtimeMs,
+              downloadUrl: `/api/local-backup/download/checkpoints/${encodeURIComponent(entry)}`
+            });
+          }
+        }
+      }
+
+      checkpoints.sort((a, b) => b.lastUpdated - a.lastUpdated);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        success: true,
+        backupDir: 'local_backups',
+        checkpoints
+      });
+    } catch (err: any) {
+      res.status(500).json({ status: 'error', message: err?.message || 'Erro ao listar checkpoints locais.' });
+    }
+  });
+
+  app.get('/api/local-backup/restore/:scope/:fileName', (req: Request, res: Response) => {
+    const scope = req.params.scope === 'root' ? 'root' : req.params.scope === 'checkpoints' ? 'checkpoints' : null;
+    if (!scope) {
+      return res.status(400).json({ status: 'error', message: 'Escopo de backup inválido.' });
+    }
+    const targetPath = resolveConfinedBackupPath(scope, req.params.fileName);
+    if (!targetPath || !fs.existsSync(targetPath)) {
+      return res.status(404).json({ status: 'error', message: 'Checkpoint local não encontrado.' });
+    }
+    try {
+      const raw = fs.readFileSync(targetPath, 'utf-8');
+      const parsed = JSON.parse(raw);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        success: true,
+        fileName: path.basename(targetPath),
+        database: parsed?.data && parsed.data.eventos ? parsed.data : parsed
+      });
+    } catch (err: any) {
+      res.status(500).json({ status: 'error', message: err?.message || 'Erro ao ler checkpoint local.' });
+    }
+  });
+
+  app.get('/api/local-backup/download/:scope/:fileName', (req: Request, res: Response) => {
+    const scope =
+      req.params.scope === 'root' || req.params.scope === 'checkpoints' || req.params.scope === 'planilhas'
+        ? req.params.scope
+        : null;
+    if (!scope) {
+      return res.status(400).json({ status: 'error', message: 'Escopo de download inválido.' });
+    }
+    const targetPath = resolveConfinedBackupPath(scope, req.params.fileName);
+    if (!targetPath || !fs.existsSync(targetPath)) {
+      return res.status(404).json({ status: 'error', message: 'Arquivo local não encontrado.' });
+    }
+    res.download(targetPath, path.basename(targetPath));
   });
 
   // Configuração segura de runtime

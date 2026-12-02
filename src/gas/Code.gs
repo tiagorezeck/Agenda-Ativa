@@ -398,7 +398,7 @@ function doPost(e) {
 
     // 4. OPERAÇÃO ATÔMICA DE AGENDAMENTO PÚBLICO (ANTI-OVERBOOKING SOB LOCK + GRAVAÇÃO INCREMENTAL RÁPIDA)
     if (action === "CREATE_BOOKING") {
-      var currentDb = loadAuthoritativeDatabaseFast(folder, false);
+      var currentDb = loadAuthoritativeDatabaseFast(folder, true);
       var bookingInput = payload.data || payload.payload || payload;
       var bookingOutcome = executeAtomicBookingOnDb(currentDb, bookingInput);
       if (!bookingOutcome.success) {
@@ -422,7 +422,7 @@ function doPost(e) {
 
     // 4B. CANCELAMENTO ATÔMICO PELO CLIENTE OU ADMIN (SOB LOCK)
     if (action === "CANCEL_BOOKING") {
-      var dbCancel = loadAuthoritativeDatabaseFast(folder, false);
+      var dbCancel = loadAuthoritativeDatabaseFast(folder, true);
       var cancelInput = payload.data || payload.payload || payload;
       var cancelOutcome = executeAtomicCancelOnDb(dbCancel, cancelInput);
       if (!cancelOutcome.success) {
@@ -444,7 +444,7 @@ function doPost(e) {
 
     // 4C. REMARCAÇÃO ATÔMICA PELO CLIENTE (SOB LOCK)
     if (action === "RESCHEDULE_BOOKING") {
-      var dbResched = loadAuthoritativeDatabaseFast(folder, false);
+      var dbResched = loadAuthoritativeDatabaseFast(folder, true);
       var reschedInput = payload.data || payload.payload || payload;
       var reschedOutcome = executeAtomicRescheduleOnDb(dbResched, reschedInput);
       if (!reschedOutcome.success) {
@@ -498,7 +498,7 @@ function doPost(e) {
 
     // 4E. CADASTRO EM LISTA DE ESPERA QUANDO EVENTO ESTÁ FECHADO / ESGOTADO (SOB LOCK)
     if (action === "REGISTER_WAITLIST") {
-      var dbWait = loadAuthoritativeDatabaseFast(folder, false);
+      var dbWait = loadAuthoritativeDatabaseFast(folder, true);
       var waitInput = payload.data || payload.payload || payload;
       var waitOutcome = executeAtomicWaitlistOnDb(dbWait, waitInput);
       if (!waitOutcome.success) {
@@ -521,7 +521,7 @@ function doPost(e) {
 
     // 5. SALVAR / SINCRONIZAR BANCO GERAL (save)
     var incomingData = payload.data || payload.payload || payload;
-    var existingData = loadAuthoritativeDatabaseFast(folder, false);
+    var existingData = loadAuthoritativeDatabaseFast(folder, true);
     var mergedData = mergeDatabaseObjects(existingData, incomingData);
     ensureNativeUuids(mergedData);
     trimLogsInDb(mergedData);

@@ -6,14 +6,20 @@ import {
   User, LogOut, Check, X, CheckCheck, AlertCircle, Calendar, Zap, UserCheck, RefreshCw 
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
-import { getLoggedInUser, logoutUser, DEFAULT_USERS, setLoggedInUser } from '../../services/authService';
+import {
+  getLoggedInUser,
+  logoutUser,
+  DEFAULT_USERS,
+  setLoggedInUser,
+  isAdminUser
+} from '../../services/authService';
+import { getActiveDriveIdentifier } from '../../services/driveSyncService';
 import { UsuarioEntity, NotificacaoEntity } from '../../types/database';
 
 interface HeaderProps {
   activeTab: ActiveTab;
   onNewEvent: () => void;
   onOpenPublic: () => void;
-  onResetDemo: () => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   isPinned: boolean;
@@ -43,7 +49,6 @@ export const Header: React.FC<HeaderProps> = ({
   activeTab,
   onNewEvent,
   onOpenPublic,
-  onResetDemo,
   theme,
   onToggleTheme,
   isPinned,
@@ -97,7 +102,7 @@ export const Header: React.FC<HeaderProps> = ({
   }, []);
 
   const unreadCount = notificacoes.filter(n => !n.lida).length;
-  const canApproveUsers = currentUser.perfil === 'ADMIN' || currentUser.perfil === 'GESTOR';
+  const canApproveUsers = isAdminUser(currentUser);
   const allDbUsers = (db.usuarios && db.usuarios.length > 0) ? db.usuarios : DEFAULT_USERS;
   const pendingUsers = allDbUsers.filter(u => u.ativo === false);
   const activeUsers = allDbUsers.filter(u => u.ativo !== false);
@@ -118,7 +123,7 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   const handleSwitchUser = (user: UsuarioEntity) => {
-    setLoggedInUser(user);
+    setLoggedInUser(user, getActiveDriveIdentifier());
     setCurrentUser(user);
     setShowUserDropdown(false);
   };
@@ -225,12 +230,12 @@ export const Header: React.FC<HeaderProps> = ({
                 )}
               </div>
 
-              {/* Aprovações Pendentes para Admin e Gestor */}
+              {/* Aprovações Pendentes exclusivas do Admin */}
               {canApproveUsers && pendingUsers.length > 0 && (
                 <div className="p-3 bg-amber-50/80 dark:bg-amber-950/30 border-b border-amber-200 dark:border-amber-900/60 space-y-2">
                   <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-800 dark:text-amber-300">
                     <UserCheck size={14} />
-                    <span>Cadastros Aguardando Autorização ({pendingUsers.length})</span>
+                    <span>Aguardando Aprovação do Admin ({pendingUsers.length})</span>
                   </div>
                   <div className="space-y-1.5 max-h-40 overflow-y-auto">
                     {pendingUsers.map((pu) => (

@@ -416,6 +416,51 @@ export function buildPublicEventPath(slug?: string, explicitWebappUrl?: string):
   return basePath;
 }
 
+export function buildDirectSystemPath(
+  mode: 'login' | 'register' = 'login',
+  explicitWebappUrl?: string
+): string {
+  const activeUrl = (explicitWebappUrl || inMemoryDriveConfig.webappUrl || initialGlobalUrl || '').trim();
+  const params = new URLSearchParams();
+  if (activeUrl) {
+    const deploymentId = extractGasDeploymentId(activeUrl);
+    if (deploymentId) {
+      params.set('d', deploymentId);
+    } else {
+      const check = validateGasUrlClient(activeUrl);
+      if (check.valid) {
+        params.set('gas', check.normalizedUrl || activeUrl);
+      }
+    }
+  }
+  if (mode === 'register') {
+    params.set('acesso', 'cadastro');
+  } else {
+    params.set('acesso', 'login');
+  }
+  const qs = params.toString();
+  return qs ? `/?${qs}` : '/';
+}
+
+export function buildDirectSystemUrl(
+  mode: 'login' | 'register' = 'login',
+  explicitWebappUrl?: string
+): string {
+  const pathStr = buildDirectSystemPath(mode, explicitWebappUrl);
+  if (typeof window === 'undefined') return pathStr;
+  return `${window.location.origin}${pathStr}`;
+}
+
+export function hasDirectDriveOverride(): boolean {
+  return hasUrlDriveOverride;
+}
+
+export function getActiveDriveIdentifier(explicitWebappUrl?: string): string {
+  const activeUrl = (explicitWebappUrl || inMemoryDriveConfig.webappUrl || initialGlobalUrl || '').trim();
+  if (!activeUrl) return '';
+  return extractGasDeploymentId(activeUrl) || normalizeGasUrl(activeUrl);
+}
+
 export function getRuntimeConfig(): RuntimeConfig {
   return runtimeConfigCache;
 }

@@ -1,6 +1,7 @@
 import { UsuarioEntity, PerfilUsuario, UsuarioPermissoes } from '../types/database';
 
 const CURRENT_USER_KEY = 'agenda_ativa_current_user';
+const CURRENT_USER_DRIVE_KEY = 'agenda_ativa_current_user_drive';
 
 export function getDefaultPermissoesForPerfil(perfil: PerfilUsuario): UsuarioPermissoes {
   if (perfil === 'ADMIN') {
@@ -118,7 +119,7 @@ export function authenticateUser(
   }
 
   if (found.ativo === false) {
-    return { ok: false, error: 'Sua conta aguarda autorização do Administrador ou Gestor.' };
+    return { ok: false, error: 'Sua conta aguarda aprovação do Administrador para liberar o acesso.' };
   }
 
   const fallbackDefault = DEFAULT_USERS.find(
@@ -154,15 +155,32 @@ export function getLoggedInUser(): UsuarioEntity {
   return DEFAULT_USERS[0];
 }
 
-export function setLoggedInUser(user: UsuarioEntity): void {
+export function getLoggedInDriveKey(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return localStorage.getItem(CURRENT_USER_DRIVE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setLoggedInUser(user: UsuarioEntity, driveIdentifier?: string): void {
   if (typeof window === 'undefined') return;
   localStorage.setItem(CURRENT_USER_KEY, JSON.stringify(user));
+  if (driveIdentifier !== undefined) {
+    if (driveIdentifier) {
+      localStorage.setItem(CURRENT_USER_DRIVE_KEY, driveIdentifier);
+    } else {
+      localStorage.removeItem(CURRENT_USER_DRIVE_KEY);
+    }
+  }
   window.dispatchEvent(new Event('auth_user_changed'));
 }
 
 export function logoutUser(): void {
   if (typeof window === 'undefined') return;
   localStorage.removeItem(CURRENT_USER_KEY);
+  localStorage.removeItem(CURRENT_USER_DRIVE_KEY);
   window.dispatchEvent(new Event('auth_user_changed'));
 }
 
@@ -224,6 +242,10 @@ export function isGestorUser(user: UsuarioEntity): boolean {
 
 export function podeCriarOuAprovarUsuarios(user: UsuarioEntity): boolean {
   return isAdminUser(user) || isGestorUser(user);
+}
+
+export function podeAprovarCadastrosPendentes(user: UsuarioEntity): boolean {
+  return isAdminUser(user);
 }
 
 /**

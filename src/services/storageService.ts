@@ -54,404 +54,15 @@ import { getDefaultPermissoesForPerfil, getLoggedInUser, setLoggedInUser } from 
 const STORAGE_KEY = 'SISTEMA_AGENDAMENTO_SHEETS_DB_V1';
 const SYSTEM_ZERO_FLAG_KEY = 'AGENDA_ATIVA_SYSTEM_ZERO_V1';
 
-// Gera datas dinâmicas para hoje e amanhã no fuso de São Paulo
-function getFormattedDate(offsetDays: number = 0): string {
-  const d = new Date();
-  d.setDate(d.getDate() + offsetDays);
-  const ano = d.getFullYear();
-  const mes = String(d.getMonth() + 1).padStart(2, '0');
-  const dia = String(d.getDate()).padStart(2, '0');
-  return `${ano}-${mes}-${dia}`;
-}
-
-const DATA_HOJE = getFormattedDate(0);
-const DATA_AMANHA = getFormattedDate(1);
-const DATA_DEPOIS = getFormattedDate(2);
-
-const INITIAL_DATABASE: SheetDatabase = {
-  config: [
-    {
-      chave: 'EMPRESA_NOME',
-      valor: 'Instituto Comet Atendimentos',
-      descricao: 'Nome fantasia da empresa',
-      atualizado_em: new Date().toISOString()
-    },
-    {
-      chave: 'EMPRESA_LOGO',
-      valor: 'https://images.unsplash.com/photo-1516321318423-f06f85e504b3?w=160&auto=format&fit=crop&q=80',
-      descricao: 'URL ou Data URI da logo da empresa',
-      atualizado_em: new Date().toISOString()
-    },
-    {
-      chave: 'EMPRESA_EMAIL',
-      valor: 'contato@institutocomet.com.br',
-      descricao: 'E-mail de suporte e atendimento',
-      atualizado_em: new Date().toISOString()
-    },
-    {
-      chave: 'EMPRESA_ENDERECO',
-      valor: 'Av. Paulista, 1000 - Bela Vista, São Paulo - SP',
-      descricao: 'Endereço físico e cidade da empresa',
-      atualizado_em: new Date().toISOString()
-    },
-    {
-      chave: 'EMPRESA_CNPJ',
-      valor: '42.123.456/0001-89',
-      descricao: 'CNPJ da empresa',
-      atualizado_em: new Date().toISOString()
-    },
-    {
-      chave: 'FUSO_HORARIO',
-      valor: 'America/Sao_Paulo',
-      descricao: 'Fuso horário oficial',
-      atualizado_em: new Date().toISOString()
-    },
-    {
-      chave: 'WHATSAPP_CONTATO',
-      valor: '5511999998888',
-      descricao: 'WhatsApp comercial para suporte e avisos',
-      atualizado_em: new Date().toISOString()
-    },
-    {
-      chave: 'TERMOS_LGPD',
-      valor: 'Autorizo a coleta e tratamento dos meus dados para fins de confirmação e realização deste atendimento.',
-      descricao: 'Consentimento de dados LGPD',
-      atualizado_em: new Date().toISOString()
-    }
-  ],
-  usuarios: [
-    {
-      id_usuario: 'USR-001',
-      nome: 'Administrador',
-      email: 'admin',
-      senha: 'admin',
-      cargo: 'Administrador',
-      departamento: 'Administração',
-      perfil: 'ADMIN',
-      permissoes: getDefaultPermissoesForPerfil('ADMIN'),
-      ativo: true,
-      criado_em: new Date().toISOString()
-    },
-    {
-      id_usuario: 'USR-002',
-      nome: 'Mariana Gestora',
-      email: 'gestor@agendaativa.com.br',
-      senha: '123456',
-      cargo: 'Gestora Comercial',
-      departamento: 'Comercial',
-      telefone: '11999990002',
-      perfil: 'GESTOR',
-      permissoes: getDefaultPermissoesForPerfil('GESTOR'),
-      ativo: true,
-      criado_em: new Date().toISOString()
-    },
-    {
-      id_usuario: 'USR-003',
-      nome: 'Roberto Agente',
-      email: 'agente@agendaativa.com.br',
-      senha: '123456',
-      cargo: 'Consultor de Vendas',
-      departamento: 'Vendas',
-      telefone: '11999990003',
-      perfil: 'AGENTE',
-      permissoes: getDefaultPermissoesForPerfil('AGENTE'),
-      ativo: true,
-      criado_em: new Date().toISOString()
-    }
-  ],
-  eventos: [
-    {
-      id_evento: 'EVT-001',
-      slug: 'mentoria-comercial-estrategica',
-      nome: 'Mentoria Comercial Estratégica',
-      descricao: 'Sessão de diagnóstico e planejamento para aceleração de vendas e captação de clientes.',
-      imagem_url: 'https://images.unsplash.com/photo-1557804506-669a67965ba0?w=180&auto=format&fit=crop&q=80',
-      produto_nome: 'Mentoria Comercial Estratégica (Pacote 90 dias)',
-      produto_valor_mensal: 1000,
-      produto_parcelas: 5,
-      produto_valor: 5000,
-      exibir_produto_publico: true,
-      solicitar_local: true,
-      label_local: 'Bairro / Escola / Local',
-      local_opcoes: [],
-      modo_datas: 'RECORRENTE',
-      recorrencia_ativa: true,
-      datas_especificas: [],
-      data_inicio: DATA_HOJE,
-      data_fim: DATA_DEPOIS,
-      dias_semana: ['SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB', 'DOM'],
-      duracao_minutos: 60,
-      intervalo_minutos: 15,
-      capacidade_padrao: 5, // Exatamente 5 vagas por horário conforme o Teste de Aceitação!
-      responsavel_id: 'USR-001',
-      status: 'PUBLICADO',
-      mensagem_confirmacao: 'Parabéns! Sua sessão estratégica está confirmada. Em breve entraremos em contato via WhatsApp com o link da sala virtual.',
-      permite_cancelamento: true,
-      horas_antecedencia_cancelamento: 24,
-      criado_em: new Date().toISOString(),
-      atualizado_em: new Date().toISOString()
-    }
-  ],
-  horarios: [
-    // 2 horários por dia, 5 vagas por horário
-    {
-      id_horario: 'SCH-001',
-      id_evento: 'EVT-001',
-      hora_inicio: '09:00',
-      hora_fim: '10:00',
-      capacidade: 5,
-      dias_aplicaveis: ['SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB', 'DOM'],
-      ativo: true
-    },
-    {
-      id_horario: 'SCH-002',
-      id_evento: 'EVT-001',
-      hora_inicio: '10:00',
-      hora_fim: '11:00',
-      capacidade: 5,
-      dias_aplicaveis: ['SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB', 'DOM'],
-      ativo: true
-    }
-  ],
-  bloqueios: [],
-  agendamentos: [
-    // 2 agendamentos pré-cadastrados para demonstrar ocupação inicial
-    {
-      id_agendamento: 'AGD-202611-0001',
-      protocolo: 'PROT-202611-DEMO1',
-      id_evento: 'EVT-001',
-      id_lead: 'LED-0001',
-      data_agendamento: DATA_HOJE,
-      hora_inicio: '09:00',
-      hora_fim: '10:00',
-      status: 'CONFIRMADO',
-      criado_em: new Date().toISOString()
-    },
-    {
-      id_agendamento: 'AGD-202611-0002',
-      protocolo: 'PROT-202611-DEMO2',
-      id_evento: 'EVT-001',
-      id_lead: 'LED-0002',
-      data_agendamento: DATA_HOJE,
-      hora_inicio: '09:00',
-      hora_fim: '10:00',
-      status: 'CONFIRMADO',
-      criado_em: new Date().toISOString()
-    }
-  ],
-  leads: [
-    {
-      id_lead: 'LED-0001',
-      nome: 'Carlos Eduardo Mendes',
-      whatsapp: '5511988887777',
-      email: 'carlos.mendes@techsolucoes.com',
-      empresa: 'Tech Soluções Inovadoras',
-      cargo: 'CEO & Fundador',
-      status_cliente: 'LEAD',
-      origem_primeiro_evento: 'EVT-001',
-      total_agendamentos: 1,
-      data_ultimo_agendamento: new Date().toISOString(),
-      responsavel_id: 'USR-001',
-      observacoes: 'Interessado em consultoria para estruturação de pré-vendas SDR.',
-      criado_em: new Date().toISOString(),
-      atualizado_em: new Date().toISOString()
-    },
-    {
-      id_lead: 'LED-0002',
-      nome: 'Juliana Barros Rocha',
-      whatsapp: '5521977776666',
-      email: 'juliana.rocha@nexuscorp.com.br',
-      empresa: 'Nexus Corp',
-      cargo: 'Diretora de Operações',
-      status_cliente: 'LEAD',
-      origem_primeiro_evento: 'EVT-001',
-      total_agendamentos: 1,
-      data_ultimo_agendamento: new Date().toISOString(),
-      responsavel_id: 'USR-002',
-      observacoes: 'Busca treinamento para 12 consultores comerciais.',
-      criado_em: new Date().toISOString(),
-      atualizado_em: new Date().toISOString()
-    }
-  ],
-  campos_formulario: [
-    {
-      id_campo: 'FLD-001',
-      id_evento: 'EVT-001',
-      nome_campo: 'cargo_ou_funcao',
-      label: 'Qual é o seu cargo ou função atual?',
-      tipo: 'TEXTO_CURTO',
-      obrigatorio: true,
-      placeholder: 'Ex: Gerente Comercial, Fundador, Diretor',
-      ordem: 1,
-      ativo: true
-    },
-    {
-      id_campo: 'FLD-002',
-      id_evento: 'EVT-001',
-      nome_campo: 'faturamento_mensal',
-      label: 'Qual é a faixa de faturamento médio mensal da sua empresa?',
-      tipo: 'SELECAO_UNICA',
-      obrigatorio: true,
-      opcoes: ['Até R$ 50 mil', 'De R$ 50 mil a R$ 150 mil', 'De R$ 150 mil a R$ 500 mil', 'Acima de R$ 500 mil'],
-      ordem: 2,
-      ativo: true
-    },
-    {
-      id_campo: 'FLD-003',
-      id_evento: 'EVT-001',
-      nome_campo: 'equipe_comercial',
-      label: 'Você já possui equipe de vendas ativa?',
-      tipo: 'SIM_NAO',
-      obrigatorio: false,
-      ordem: 3,
-      ativo: true
-    }
-  ],
-  respostas: [
-    {
-      id_resposta: 'RSP-0001',
-      id_agendamento: 'AGD-202611-0001',
-      id_lead: 'LED-0001',
-      id_campo: 'FLD-001',
-      valor: 'CEO & Fundador',
-      criado_em: new Date().toISOString()
-    },
-    {
-      id_resposta: 'RSP-0002',
-      id_agendamento: 'AGD-202611-0001',
-      id_lead: 'LED-0001',
-      id_campo: 'FLD-002',
-      valor: 'De R$ 150 mil a R$ 500 mil',
-      criado_em: new Date().toISOString()
-    }
-  ],
-  crm: [
-    {
-      id_oportunidade: 'CRM-0001',
-      id_lead: 'LED-0001',
-      id_agendamento_origem: 'AGD-202611-0001',
-      titulo: 'Carlos Eduardo Mendes',
-      produto_nome: 'Mentoria Comercial Estratégica (Pacote 90 dias)',
-      produto_valor_mensal: 1000,
-      produto_parcelas: 5,
-      estagio: 'ENTRADA',
-      valor_estimado: 5000,
-      valor_fechado: 0,
-      responsavel_id: 'USR-001',
-      data_proximo_followup: DATA_HOJE,
-      ordem_coluna: 1,
-      criado_em: new Date().toISOString(),
-      atualizado_em: new Date().toISOString()
-    },
-    {
-      id_oportunidade: 'CRM-0002',
-      id_lead: 'LED-0002',
-      id_agendamento_origem: 'AGD-202611-0002',
-      titulo: 'Juliana Barros Rocha',
-      estagio: 'REUNIAO',
-      sub_status: 'FOLLOW',
-      valor_estimado: 8500,
-      valor_fechado: 0,
-      responsavel_id: 'USR-002',
-      data_proximo_followup: DATA_AMANHA,
-      ordem_coluna: 1,
-      criado_em: new Date().toISOString(),
-      atualizado_em: new Date().toISOString()
-    },
-    {
-      id_oportunidade: 'CRM-0003',
-      id_lead: 'LED-0001',
-      titulo: 'Proposta de Treinamento Comercial SDR',
-      estagio: 'FOLLOW_UP_STAND_BY',
-      sub_status: 'FOLLOW', // Amarelo
-      valor_estimado: 12000,
-      valor_fechado: 0,
-      responsavel_id: 'USR-001',
-      data_proximo_followup: DATA_AMANHA,
-      ordem_coluna: 1,
-      criado_em: new Date().toISOString(),
-      atualizado_em: new Date().toISOString()
-    },
-    {
-      id_oportunidade: 'CRM-0004',
-      id_lead: 'LED-0002',
-      titulo: 'Diagnóstico de Processos (Aguardando Aprovação)',
-      estagio: 'FOLLOW_UP_STAND_BY',
-      sub_status: 'STAND', // Cinza
-      valor_estimado: 7500,
-      valor_fechado: 0,
-      responsavel_id: 'USR-002',
-      data_proximo_followup: DATA_DEPOIS,
-      ordem_coluna: 2,
-      criado_em: new Date().toISOString(),
-      atualizado_em: new Date().toISOString()
-    }
-  ],
-  historico_crm: [
-    {
-      id_historico: 'HCRM-0001',
-      id_oportunidade: 'CRM-0001',
-      tipo: 'MUDANCA_ESTAGIO',
-      estagio_novo: 'ENTRADA',
-      descricao: 'Oportunidade gerada automaticamente a partir do agendamento PROT-202611-DEMO1',
-      usuario_id: 'SISTEMA',
-      criado_em: new Date().toISOString()
-    },
-    {
-      id_historico: 'HCRM-0002',
-      id_oportunidade: 'CRM-0002',
-      tipo: 'MUDANCA_ESTAGIO',
-      estagio_anterior: 'ENTRADA',
-      estagio_novo: 'REUNIAO',
-      descricao: 'Contato estabelecido via WhatsApp, alinhamento preliminar concluído.',
-      usuario_id: 'USR-002',
-      criado_em: new Date().toISOString()
-    }
-  ],
-  tarefas: [
-    {
-      id_tarefa: 'TSK-0001',
-      id_oportunidade: 'CRM-0001',
-      id_lead: 'LED-0001',
-      titulo: 'Enviar link da sala virtual para Carlos Eduardo',
-      data_vencimento: DATA_HOJE,
-      concluida: false,
-      responsavel_id: 'USR-001',
-      criada_em: new Date().toISOString()
-    }
-  ],
-  logs: [
-    {
-      id_log: 'LOG-0001',
-      nivel: 'INFO',
-      origem: 'SYSTEM',
-      acao: 'SYSTEM_BOOT',
-      detalhes: 'Base de dados inicializada com as 13 abas do Google Sheets.',
-      timestamp: new Date().toISOString()
-    }
-  ],
-  notificacoes: [
-    {
-      id_notificacao: 'NOT-001',
-      tipo: 'SISTEMA',
-      titulo: 'Agenda Ativa Iniciada',
-      mensagem: 'Sistema carregado com sucesso.',
-      lida: false,
-      criado_em: new Date().toISOString()
-    }
-  ],
-  metas: [
-    {
-      id_meta: 'MET-001',
-      responsavel_id: 'USR-003',
-      titulo: 'Faturamento de Vendas (Novembro)',
-      tipo: 'DINHEIRO',
-      meta_alvo: 50000,
-      periodo: '2026-11',
-      criado_em: new Date().toISOString()
-    }
-  ]
-};
+export type ResetModuleKey =
+  | 'todos'
+  | 'clientes'
+  | 'kanban'
+  | 'dashboard'
+  | 'agendas'
+  | 'eventos'
+  | 'metas'
+  | 'usuarios';
 
 export function createCleanDatabase(): SheetDatabase {
   const nowIso = new Date().toISOString();
@@ -558,11 +169,9 @@ class StorageService {
   };
 
   constructor() {
-    let wasSystemResetLocally = false;
     if (typeof window !== 'undefined') {
       try {
         localStorage.removeItem(STORAGE_KEY);
-        wasSystemResetLocally = localStorage.getItem(SYSTEM_ZERO_FLAG_KEY) === '1';
       } catch {
         // ignore
       }
@@ -581,9 +190,7 @@ class StorageService {
       };
     }
 
-    this.db = isCloudActive() || wasSystemResetLocally
-      ? createCleanDatabase()
-      : JSON.parse(JSON.stringify(INITIAL_DATABASE));
+    this.db = createCleanDatabase();
   }
 
   public subscribe(listener: () => void): () => void {
@@ -686,6 +293,32 @@ class StorageService {
     return this.db;
   }
 
+  private reconcileCrmAndAgendamentos(dbObj: SheetDatabase) {
+    if (!dbObj || !Array.isArray(dbObj.agendamentos) || !Array.isArray(dbObj.crm)) return;
+    const nowIso = new Date().toISOString();
+    const agdById = new Map(dbObj.agendamentos.map(a => [a.id_agendamento, a]));
+
+    for (const op of dbObj.crm) {
+      if (!op?.id_agendamento_origem) continue;
+      const agd = agdById.get(op.id_agendamento_origem);
+      if (!agd) continue;
+
+      if (op.estagio === 'CANCELADO' && agd.status !== 'CANCELADO') {
+        agd.status = 'CANCELADO';
+        agd.motivo_cancelamento = agd.motivo_cancelamento || 'Cancelado no CRM Kanban';
+        agd.cancelado_em = agd.cancelado_em || op.atualizado_em || nowIso;
+      } else if (
+        agd.status === 'CANCELADO' &&
+        op.estagio !== 'CANCELADO' &&
+        op.estagio !== 'GANHO' &&
+        op.estagio !== 'PERDIDO'
+      ) {
+        op.estagio = 'CANCELADO';
+        op.atualizado_em = agd.cancelado_em || op.atualizado_em || nowIso;
+      }
+    }
+  }
+
   public replaceDatabase(newDb: SheetDatabase): SheetDatabase {
     const base = createCleanDatabase();
     const rawUsers: UsuarioEntity[] = Array.isArray(newDb.usuarios) && newDb.usuarios.length > 0 ? newDb.usuarios : base.usuarios;
@@ -719,6 +352,7 @@ class StorageService {
       notificacoes: Array.isArray(newDb.notificacoes) ? newDb.notificacoes : [],
       metas: Array.isArray(newDb.metas) ? newDb.metas : []
     };
+    this.reconcileCrmAndAgendamentos(merged);
     this.salvar(merged, true);
     return this.db;
   }
@@ -848,18 +482,6 @@ class StorageService {
     return trackedPull;
   }
 
-  public resetToDemo(): SheetDatabase {
-    if (typeof window !== 'undefined') {
-      try {
-        localStorage.removeItem(SYSTEM_ZERO_FLAG_KEY);
-      } catch {
-        // ignore
-      }
-    }
-    this.salvar(JSON.parse(JSON.stringify(INITIAL_DATABASE)));
-    return this.db;
-  }
-
   public resetSystemToZero(skipAutoSync: boolean = false): SheetDatabase {
     const clean = createCleanDatabase();
     if (typeof window !== 'undefined') {
@@ -882,6 +504,96 @@ class StorageService {
       await this.pushToCloud();
     }
     return clean;
+  }
+
+  public resetModules(modules: ResetModuleKey[], skipAutoSync: boolean = false): SheetDatabase {
+    const selected = new Set<ResetModuleKey>(modules || []);
+    if (selected.size === 0 || selected.has('todos')) {
+      return this.resetSystemToZero(skipAutoSync);
+    }
+
+    const nextDb: SheetDatabase = {
+      ...this.db,
+      config: [...(this.db.config || [])],
+      usuarios: [...(this.db.usuarios || [])],
+      eventos: [...(this.db.eventos || [])],
+      horarios: [...(this.db.horarios || [])],
+      bloqueios: [...(this.db.bloqueios || [])],
+      agendamentos: [...(this.db.agendamentos || [])],
+      leads: [...(this.db.leads || [])],
+      campos_formulario: [...(this.db.campos_formulario || [])],
+      respostas: [...(this.db.respostas || [])],
+      crm: [...(this.db.crm || [])],
+      historico_crm: [...(this.db.historico_crm || [])],
+      tarefas: [...(this.db.tarefas || [])],
+      logs: [...(this.db.logs || [])],
+      notificacoes: [...(this.db.notificacoes || [])],
+      metas: [...(this.db.metas || [])]
+    };
+
+    if (selected.has('clientes')) {
+      nextDb.leads = [];
+      nextDb.respostas = [];
+    }
+
+    if (selected.has('kanban')) {
+      nextDb.crm = [];
+      nextDb.historico_crm = [];
+      nextDb.tarefas = [];
+    }
+
+    if (selected.has('agendas')) {
+      nextDb.agendamentos = [];
+      nextDb.bloqueios = [];
+      nextDb.respostas = [];
+      nextDb.leads = nextDb.leads.map(l => ({ ...l, total_agendamentos: 0 }));
+    }
+
+    if (selected.has('eventos')) {
+      nextDb.eventos = [];
+      nextDb.horarios = [];
+      nextDb.campos_formulario = [];
+      nextDb.bloqueios = [];
+      nextDb.agendamentos = [];
+      nextDb.respostas = [];
+    }
+
+    if (selected.has('dashboard')) {
+      nextDb.logs = [];
+      nextDb.notificacoes = [];
+      nextDb.eventos = nextDb.eventos.map(ev => ({ ...ev, visitas: 0 }));
+    }
+
+    if (selected.has('metas')) {
+      nextDb.metas = [];
+    }
+
+    if (selected.has('usuarios')) {
+      const rootAdmin = nextDb.usuarios.find(u => u.id_usuario === 'USR-001') || createCleanDatabase().usuarios[0];
+      nextDb.usuarios = [{ ...rootAdmin, ativo: true }];
+      if (typeof window !== 'undefined' && localStorage.getItem('agenda_ativa_current_user')) {
+        setLoggedInUser(nextDb.usuarios[0]);
+      }
+    }
+
+    this.db = nextDb;
+    if (!selected.has('dashboard')) {
+      this.log(
+        'AUDIT',
+        'PARTIAL_SYSTEM_RESET',
+        `Reset parcial executado nos módulos: ${Array.from(selected).join(', ')}.`
+      );
+    }
+    this.salvar(this.db, skipAutoSync);
+    return this.db;
+  }
+
+  public async resetModulesAndSyncCloud(modules: ResetModuleKey[]): Promise<SheetDatabase> {
+    const updated = this.resetModules(modules, true);
+    if (isCloudActive()) {
+      await this.pushToCloud();
+    }
+    return updated;
   }
 
   public getGasWebAppUrl(): string {
@@ -1607,9 +1319,32 @@ class StorageService {
     const agd = this.db.agendamentos.find(a => a.id_agendamento === idAgendamento);
     if (!agd) return;
 
+    const statusAnterior = agd.status;
     agd.status = novoStatus;
     agd.motivo_cancelamento = undefined;
     agd.cancelado_em = undefined;
+
+    if (statusAnterior === 'CANCELADO') {
+      const nowIso = new Date().toISOString();
+      const targetStage: EstagioCrm = novoStatus === 'REALIZADO' ? 'REUNIAO' : 'ENTRADA';
+      const crmCards = this.db.crm.filter(
+        c => c.id_agendamento_origem === agd.id_agendamento && c.estagio === 'CANCELADO'
+      );
+      for (const crmCard of crmCards) {
+        crmCard.estagio = targetStage;
+        crmCard.atualizado_em = nowIso;
+        this.db.historico_crm.unshift({
+          id_historico: `HCRM-${gerarCodigoAleatorio(6)}`,
+          id_oportunidade: crmCard.id_oportunidade,
+          tipo: 'MUDANCA_ESTAGIO',
+          estagio_anterior: 'CANCELADO',
+          estagio_novo: targetStage,
+          descricao: `Agendamento ${agd.protocolo} reativado para ${novoStatus}.`,
+          usuario_id: 'ADMIN',
+          criado_em: nowIso
+        });
+      }
+    }
 
     this.log('INFO', 'BOOKING_STATUS_UPDATED', `Agendamento ${agd.protocolo} marcado como ${novoStatus}.`);
     this.salvarAndFlush(this.db);
@@ -1779,8 +1514,32 @@ class StorageService {
       });
       if (res.database && Array.isArray(res.database.eventos)) {
         this.replaceDatabase(res.database);
+        return res.data;
       }
-      return res.data;
+
+      const nowIsoCloudFallback = new Date().toISOString();
+      agendamento.status = 'CANCELADO';
+      agendamento.motivo_cancelamento = res.data?.motivo_cancelamento || motivo;
+      agendamento.cancelado_em = res.data?.cancelado_em || nowIsoCloudFallback;
+
+      const crmCardsFallback = this.db.crm.filter(c => c.id_agendamento_origem === agendamento.id_agendamento);
+      for (const crmCard of crmCardsFallback) {
+        const prev = crmCard.estagio;
+        crmCard.estagio = 'CANCELADO';
+        crmCard.atualizado_em = nowIsoCloudFallback;
+        this.db.historico_crm.unshift({
+          id_historico: `HCRM-${gerarCodigoAleatorio(6)}`,
+          id_oportunidade: crmCard.id_oportunidade,
+          tipo: 'MUDANCA_ESTAGIO',
+          estagio_anterior: prev,
+          estagio_novo: 'CANCELADO',
+          descricao: `Cancelamento online pelo cliente (${agendamento.protocolo}): ${motivo}`,
+          usuario_id: 'CLIENTE',
+          criado_em: nowIsoCloudFallback
+        });
+      }
+      this.salvar(this.db, true);
+      return res.data || agendamento;
     }
 
     const nowIso = new Date().toISOString();
@@ -2201,9 +1960,10 @@ class StorageService {
     const op = this.db.crm.find(c => c.id_oportunidade === idOportunidade);
     if (!op) return;
 
+    const nowIso = new Date().toISOString();
     const estagioAnt = op.estagio;
     op.estagio = novoEstagio;
-    op.atualizado_em = new Date().toISOString();
+    op.atualizado_em = nowIso;
 
     if (extra?.valorFechado !== undefined) {
       op.valor_fechado = extra.valorFechado;
@@ -2212,6 +1972,7 @@ class StorageService {
       op.motivo_perda = extra.motivoPerda;
     }
     if (novoEstagio === 'GANHO') {
+      op.data_fechamento = op.data_fechamento || nowIso.slice(0, 10);
       const leadObj = this.db.leads.find(l => l.id_lead === op.id_lead);
       const valor = extra?.valorFechado !== undefined ? extra.valorFechado : (op.valor_estimado || 0);
       this.adicionarNotificacao(
@@ -2219,6 +1980,21 @@ class StorageService {
         'Negócio Fechado (Ganho)!',
         `Oportunidade "${op.titulo}" com ${leadObj?.nome || 'Lead'} fechada por ${valor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}!`
       );
+    }
+
+    // Quando o card é movido para Cancelado no Kanban, cancela também o agendamento vinculado
+    if (novoEstagio === 'CANCELADO' && op.id_agendamento_origem) {
+      const agd = this.db.agendamentos.find(a => a.id_agendamento === op.id_agendamento_origem);
+      if (agd && agd.status !== 'CANCELADO') {
+        agd.status = 'CANCELADO';
+        agd.motivo_cancelamento = extra?.descricao || 'Cancelado ao mover para a coluna Cancelado no CRM Kanban';
+        agd.cancelado_em = nowIso;
+        this.log(
+          'INFO',
+          'BOOKING_ADMIN_CANCELLED',
+          `Agendamento ${agd.protocolo} cancelado automaticamente via coluna Cancelado do CRM.`
+        );
+      }
     }
 
     this.syncLeadClientStatusFromCrm(op.id_lead, estagioAnt, novoEstagio);
@@ -2231,11 +2007,15 @@ class StorageService {
       estagio_novo: novoEstagio,
       descricao: extra?.descricao || `Estágio movido de ${estagioAnt} para ${novoEstagio}`,
       usuario_id: extra?.usuarioId || 'USR-001',
-      criado_em: new Date().toISOString()
+      criado_em: nowIso
     });
 
     this.log('INFO', 'CRM_STAGE_UPDATED', `Oportunidade ${idOportunidade} movida para ${novoEstagio}`);
-    this.salvar(this.db);
+    if (novoEstagio === 'CANCELADO') {
+      this.salvarAndFlush(this.db);
+    } else {
+      this.salvar(this.db);
+    }
   }
 
   public saveCrmOpportunity(oportunidade: CrmOportunidadeEntity) {
@@ -2248,8 +2028,22 @@ class StorageService {
     } else {
       this.db.crm.unshift({ ...oportunidade, criado_em: nowIso, atualizado_em: nowIso });
     }
+
+    if (oportunidade.estagio === 'CANCELADO' && oportunidade.id_agendamento_origem) {
+      const agd = this.db.agendamentos.find(a => a.id_agendamento === oportunidade.id_agendamento_origem);
+      if (agd && agd.status !== 'CANCELADO') {
+        agd.status = 'CANCELADO';
+        agd.motivo_cancelamento = 'Cancelado via edição do card no CRM';
+        agd.cancelado_em = nowIso;
+      }
+    }
+
     this.syncLeadClientStatusFromCrm(oportunidade.id_lead, estagioAnt, oportunidade.estagio);
-    this.salvar(this.db);
+    if (oportunidade.estagio === 'CANCELADO') {
+      this.salvarAndFlush(this.db);
+    } else {
+      this.salvar(this.db);
+    }
   }
 
   public addCrmHistory(idOportunidade: string, tipo: any, descricao: string, usuarioId: string = 'USR-001') {
@@ -2626,7 +2420,8 @@ class StorageService {
       cargo?: string;
       departamento?: string;
       foto_url?: string;
-    }
+    },
+    skipAutoSync: boolean = false
   ): UsuarioEntity {
     if (!this.db.usuarios) this.db.usuarios = [];
     const normalizedEmail = email.trim().toLowerCase();
@@ -2635,6 +2430,7 @@ class StorageService {
       throw new Error('Este e-mail já está cadastrado no sistema.');
     }
 
+    const safePerfil: PerfilUsuario = perfil === 'ADMIN' ? 'AGENTE' : perfil;
     const nowIso = new Date().toISOString();
     const newUser: UsuarioEntity = {
       id_usuario: `USR-${gerarCodigoAleatorio(4)}`,
@@ -2645,8 +2441,8 @@ class StorageService {
       cargo: extras?.cargo?.trim() || undefined,
       departamento: extras?.departamento?.trim() || undefined,
       foto_url: extras?.foto_url?.trim() || undefined,
-      perfil,
-      permissoes: getDefaultPermissoesForPerfil(perfil),
+      perfil: safePerfil,
+      permissoes: getDefaultPermissoesForPerfil(safePerfil),
       ativo: false,
       criado_em: nowIso,
       atualizado_em: nowIso
@@ -2656,11 +2452,37 @@ class StorageService {
     this.adicionarNotificacao(
       'SISTEMA',
       'Novo Cadastro Pendente de Aprovação',
-      `O usuário ${newUser.nome} (${newUser.email}) solicitou acesso como ${newUser.perfil} e aguarda autorização.`
+      `O usuário ${newUser.nome} (${newUser.email}) solicitou acesso como ${newUser.perfil} e aguarda aprovação do Administrador.`
     );
-    this.log('AUDIT', 'USER_REGISTRATION_PENDING', `Novo usuário ${newUser.nome} (${newUser.email}) aguardando aprovação como ${newUser.perfil}.`);
-    this.salvar(this.db);
+    this.log('AUDIT', 'USER_REGISTRATION_PENDING', `Novo usuário ${newUser.nome} (${newUser.email}) aguardando aprovação do Admin como ${newUser.perfil}.`);
+    this.salvar(this.db, skipAutoSync);
     return newUser;
+  }
+
+  public async registerPendingUserAndSync(
+    nome: string,
+    email: string,
+    perfil: PerfilUsuario,
+    extras?: {
+      senha?: string;
+      telefone?: string;
+      cargo?: string;
+      departamento?: string;
+      foto_url?: string;
+    }
+  ): Promise<UsuarioEntity> {
+    if (isCloudActive()) {
+      try {
+        await this.pullFromCloud(true);
+      } catch {
+        // segue com estado local se planilha ainda estiver vazia
+      }
+    }
+    const created = this.registerPendingUser(nome, email, perfil, extras, true);
+    if (isCloudActive()) {
+      await this.pushToCloud();
+    }
+    return created;
   }
 
   public saveUsuario(usuario: UsuarioEntity): UsuarioEntity {
@@ -2736,10 +2558,10 @@ class StorageService {
       this.adicionarNotificacao(
         'SISTEMA',
         'Cadastro Autorizado',
-        `O acesso de ${usr.nome} (${usr.perfil}) foi aprovado com sucesso.`
+        `O acesso de ${usr.nome} (${usr.perfil}) foi aprovado pelo Administrador.`
       );
-      this.log('AUDIT', 'USER_APPROVED', `Usuário ${usr.nome} (${usr.id_usuario}) aprovado.`);
-      this.salvar(this.db);
+      this.log('AUDIT', 'USER_APPROVED', `Usuário ${usr.nome} (${usr.id_usuario}) aprovado pelo Admin.`);
+      this.salvarAndFlush(this.db);
     }
   }
 
@@ -2750,7 +2572,7 @@ class StorageService {
     if (usr) {
       this.log('AUDIT', 'USER_REJECTED', `Solicitação de cadastro de ${usr.nome} (${usr.email}) recusada/removida.`);
     }
-    this.salvar(this.db);
+    this.salvarAndFlush(this.db);
   }
 
   public updateUserRole(idUsuario: string, perfil: PerfilUsuario) {
