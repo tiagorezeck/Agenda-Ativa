@@ -116,9 +116,12 @@ export const EventModal: React.FC<EventModalProps> = ({
   const [labelLocal, setLabelLocal] = useState<string>(
     eventoParaEditar?.label_local?.trim() || 'Bairro / Escola / Local'
   );
-  const [localOpcoesText, setLocalOpcoesText] = useState<string>(
-    Array.isArray(eventoParaEditar?.local_opcoes) ? eventoParaEditar!.local_opcoes!.join(', ') : ''
+  const [localOpcoes, setLocalOpcoes] = useState<string[]>(() =>
+    Array.isArray(eventoParaEditar?.local_opcoes)
+      ? eventoParaEditar!.local_opcoes!.map((s) => String(s).trim()).filter(Boolean)
+      : []
   );
+  const [novaLocalOpcao, setNovaLocalOpcao] = useState<string>('');
 
   const [responsavelId, setResponsavelId] = useState(eventoParaEditar?.responsavel_id || 'USR-001');
   const [status, setStatus] = useState<EventoEntity['status']>(eventoParaEditar?.status || 'PUBLICADO');
@@ -256,6 +259,45 @@ export const EventModal: React.FC<EventModalProps> = ({
         .replace(/^-+|-+$/g, '');
       setSlug(gerado);
     }
+  };
+
+  const handleAddLocalOpcao = () => {
+    const raw = novaLocalOpcao.trim();
+    if (!raw) return;
+    const novosItens = raw
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (novosItens.length === 0) return;
+
+    setLocalOpcoes((prev) => {
+      const existingLower = new Set(prev.map((item) => item.toLowerCase()));
+      const next = [...prev];
+      for (const item of novosItens) {
+        if (!existingLower.has(item.toLowerCase())) {
+          existingLower.add(item.toLowerCase());
+          next.push(item);
+        }
+      }
+      return next;
+    });
+    setNovaLocalOpcao('');
+  };
+
+  const handleRemoveLocalOpcao = (index: number) => {
+    setLocalOpcoes((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleMoveLocalOpcao = (index: number, direction: 'up' | 'down') => {
+    const target = direction === 'up' ? index - 1 : index + 1;
+    if (target < 0 || target >= localOpcoes.length) return;
+    setLocalOpcoes((prev) => {
+      const next = [...prev];
+      const tmp = next[index];
+      next[index] = next[target];
+      next[target] = tmp;
+      return next;
+    });
   };
 
   // Handlers Aba 2 (Dias e Horários por Dia)
@@ -606,10 +648,18 @@ export const EventModal: React.FC<EventModalProps> = ({
     const idEvento = eventoParaEditar?.id_evento || `EVT-${gerarCodigoAleatorio(4)}`;
     const isRecorrente = modoDatas === 'SEMANAL' || modoDatas === 'MENSAL' || modoDatas === 'TOTAL';
 
-    const localOpcoesArray = localOpcoesText
+    const extraDraft = novaLocalOpcao
       .split(/[\n,;]+/)
       .map((s) => s.trim())
       .filter(Boolean);
+    const mergedLower = new Set(localOpcoes.map((o) => o.toLowerCase()));
+    const localOpcoesArray = [...localOpcoes];
+    for (const item of extraDraft) {
+      if (!mergedLower.has(item.toLowerCase())) {
+        mergedLower.add(item.toLowerCase());
+        localOpcoesArray.push(item);
+      }
+    }
 
     const diasComSlots = Array.from(
       new Set(horariosValidos.flatMap((h) => h.dias_aplicaveis))
@@ -1076,17 +1126,94 @@ export const EventModal: React.FC<EventModalProps> = ({
                       />
                     </div>
 
-                    <div>
-                      <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                        Opções pré-definidas (opcional — separe por vírgula)
-                      </label>
-                      <input
-                        type="text"
-                        value={localOpcoesText}
-                        onChange={(e) => setLocalOpcoesText(e.target.value)}
-                        placeholder="Ex: Escola A, Escola B (ou deixe vazio para o cliente digitar livremente)"
-                        className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                      />
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300">
+                          Opções pré-definidas da lista suspensa (opcional — só para o lead marcar)
+                        </label>
+                        {localOpcoes.length > 0 && (
+                          <span className="text-[11px] font-mono font-semibold text-orange-700 dark:text-orange-300">
+                            {localOpcoes.length} {localOpcoes.length === 1 ? 'opção' : 'opções'} na lista
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={novaLocalOpcao}
+                          onChange={(e) => setNovaLocalOpcao(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddLocalOpcao();
+                            }
+                          }}
+                          placeholder="Digite uma opção (ex: Colégio Municipal Prefeito Luiz Amaral) e clique em Adicionar"
+                          className="flex-1 px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddLocalOpcao}
+                          disabled={!novaLocalOpcao.trim()}
+                          className="px-3.5 py-2 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Adicionar</span>
+                        </button>
+                      </div>
+
+                      {localOpcoes.length > 0 ? (
+                        <div className="bg-white dark:bg-neutral-900 border border-orange-200/80 dark:border-orange-900/50 rounded-xl divide-y divide-neutral-100 dark:divide-neutral-800 max-h-52 overflow-y-auto">
+                          {localOpcoes.map((opcao, idx) => (
+                            <div
+                              key={`${opcao}-${idx}`}
+                              className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span className="w-5 h-5 rounded-md bg-orange-50 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                                  {idx + 1}
+                                </span>
+                                <span className="text-neutral-800 dark:text-neutral-100 font-medium truncate">
+                                  {opcao}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => handleMoveLocalOpcao(idx, 'up')}
+                                  title="Mover para cima"
+                                  className="p-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 disabled:opacity-30 cursor-pointer"
+                                >
+                                  <ArrowUp className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === localOpcoes.length - 1}
+                                  onClick={() => handleMoveLocalOpcao(idx, 'down')}
+                                  title="Mover para baixo"
+                                  className="p-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 disabled:opacity-30 cursor-pointer"
+                                >
+                                  <ArrowDown className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveLocalOpcao(idx)}
+                                  title="Remover opção"
+                                  className="p-1 text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                          Nenhuma opção na lista. Deixe vazio caso queira que o lead digite livremente, ou adicione as opções acima para exibir uma lista suspensa fechada.
+                        </p>
+                      )}
                     </div>
                   </div>
                 </div>

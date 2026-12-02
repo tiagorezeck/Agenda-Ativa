@@ -171,7 +171,6 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
   const [whatsapp, setWhatsapp] = useState(initialLeadProfile.whatsapp);
   const [email, setEmail] = useState(initialLeadProfile.email);
   const [localResposta, setLocalResposta] = useState('');
-  const [localOutro, setLocalOutro] = useState('');
   const [respostasCustom, setRespostasCustom] = useState<Record<string, string>>({});
   const [lgpdAceito, setLgpdAceito] = useState(true);
 
@@ -268,7 +267,6 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
   useEffect(() => {
     setRespostasCustom({});
     setLocalResposta('');
-    setLocalOutro('');
   }, [eventoAtual?.id_evento]);
 
   const handleOpenEventBooking = (slug: string) => {
@@ -286,7 +284,6 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     setDataSelecionada('');
     setSlotSelecionado(null);
     setLocalResposta('');
-    setLocalOutro('');
     setRespostasCustom({});
     setErroMsg(null);
     onSelectSlug?.(slug);
@@ -301,7 +298,6 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     setSlotSelecionado(null);
     setEtapaAtual(1);
     setLocalResposta('');
-    setLocalOutro('');
     setRespostasCustom({});
     setErroMsg(null);
     setSelectedSlug('');
@@ -425,11 +421,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
       return;
     }
 
-    const temOpcoesLocal = Boolean(
-      Array.isArray(eventoAtual.local_opcoes) && eventoAtual.local_opcoes.length > 0
-    );
-    const valorLocalFinal =
-      temOpcoesLocal && localResposta === '__OUTRO__' ? localOutro.trim() : localResposta.trim();
+    const valorLocalFinal = localResposta.trim();
     const localLabelDisplay = eventoAtual.label_local?.trim() || 'Local (Escola, Bairro, etc.)';
 
     if (!valorLocalFinal) {
@@ -852,11 +844,11 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                 {formatarTelefoneBR(whatsapp)}
               </span>
             </div>
-            {(localResposta === '__OUTRO__' ? localOutro.trim() : localResposta.trim()) && (
+            {localResposta.trim() && (
               <div className="flex items-center justify-between gap-2">
                 <span className="text-neutral-500 dark:text-neutral-400 shrink-0">Local / Origem:</span>
                 <span className="text-neutral-900 dark:text-white font-medium text-right truncate">
-                  {localResposta === '__OUTRO__' ? localOutro.trim() : localResposta.trim()}
+                  {localResposta.trim()}
                 </span>
               </div>
             )}
@@ -2535,37 +2527,21 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                       {labelLocalCampo} <span className="text-rose-500">*</span>
                                     </label>
                                     {temOpcoesLocal ? (
-                                      <div className="space-y-2">
-                                        <select
-                                          id="booking-local-input"
-                                          name="booking_local_atendimento"
-                                          required
-                                          value={localResposta}
-                                          onChange={(e) => setLocalResposta(e.target.value)}
-                                          className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                                        >
-                                          <option value="">Selecione...</option>
-                                          {eventoAtual.local_opcoes!.map((op) => (
-                                            <option key={op} value={op}>
-                                              {op}
-                                            </option>
-                                          ))}
-                                          <option value="__OUTRO__">Outro (digitar)...</option>
-                                        </select>
-                                        {localResposta === '__OUTRO__' && (
-                                          <input
-                                            id="booking-local-outro"
-                                            name="booking_local_outro"
-                                            type="text"
-                                            autoComplete="off"
-                                            required
-                                            value={localOutro}
-                                            onChange={(e) => setLocalOutro(e.target.value)}
-                                            placeholder={`Informe: ${labelLocalCampo}`}
-                                            className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                                          />
-                                        )}
-                                      </div>
+                                      <select
+                                        id="booking-local-input"
+                                        name="booking_local_atendimento"
+                                        required
+                                        value={localResposta}
+                                        onChange={(e) => setLocalResposta(e.target.value)}
+                                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                                      >
+                                        <option value="">Selecione...</option>
+                                        {eventoAtual.local_opcoes!.map((op) => (
+                                          <option key={op} value={op}>
+                                            {op}
+                                          </option>
+                                        ))}
+                                      </select>
                                     ) : (
                                       <input
                                         id="booking-local-input"
