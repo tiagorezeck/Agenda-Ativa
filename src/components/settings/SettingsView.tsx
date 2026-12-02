@@ -88,7 +88,9 @@ import {
   Smartphone,
   HardDrive,
   Upload,
-  Search
+  Search,
+  Link2,
+  Code2
 } from 'lucide-react';
 import {
   getLoggedInUser,
@@ -179,6 +181,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
   const [resetMode, setResetMode] = useState<'TOTAL' | 'PARCIAL'>('TOTAL');
   const [selectedResetModules, setSelectedResetModules] = useState<ResetModuleKey[]>(['clientes', 'kanban', 'agendas']);
   const [resettingZero, setResettingZero] = useState(false);
+
+  // Aba ativa do Banco de Dados
+  const [bancoTab, setBancoTab] = useState<'conexao' | 'link_direto' | 'backup' | 'script'>('conexao');
 
   // Módulo ENGSEG 2FA
   const [engsegCfg, setEngsegCfg] = useState<EngsegConfig>(() => getEngsegConfig());
@@ -895,18 +900,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
   const SectionIcon = sectionHeader.icon;
 
   return (
-    <div className="space-y-6">
+    <div className={section === 'banco' ? 'space-y-4 w-full' : 'space-y-6'}>
       {/* Top Banner Contextual da Página */}
-      <div className="p-6 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-sm transition-colors">
-        <div className="flex items-start gap-3">
-          <div className="p-2.5 rounded-xl bg-orange-500/10 border border-orange-500/20 text-orange-500 shrink-0">
+      <div
+        className={`bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm transition-colors ${
+          section === 'banco' ? 'px-5 py-3.5 rounded-xl' : 'p-6 rounded-2xl gap-4'
+        }`}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="p-2 rounded-xl bg-orange-500/10 border border-orange-500/20 text-orange-500 shrink-0">
             <SectionIcon className="w-5 h-5" />
           </div>
-          <div>
-            <h2 className="text-lg font-bold text-neutral-900 dark:text-white tracking-tight">
+          <div className="min-w-0">
+            <h2 className="text-base sm:text-lg font-bold text-neutral-900 dark:text-white tracking-tight truncate">
               {sectionHeader.title}
             </h2>
-            <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1 max-w-2xl">
+            <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5 line-clamp-1 sm:line-clamp-2">
               {sectionHeader.desc}
             </p>
           </div>
@@ -914,10 +923,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
 
         {section === 'banco' && canAccessBanco && (
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <span className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${syncBadge.cls}`}>
+              {syncBadge.label}
+            </span>
             <button
               type="button"
               onClick={() => setResetModalOpen(true)}
-              className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold shadow-sm shadow-rose-600/20 transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-bold shadow-sm shadow-rose-600/20 transition-colors flex items-center gap-1.5 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Resetar Sistema</span>
@@ -1290,7 +1302,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
 
       {/* PÁGINA 3: BANCO DE DADOS (MOTOR DADOS DRIVE v2.0) */}
       {section === 'banco' && (
-        <div className="max-w-4xl space-y-6">
+        <div className="w-full space-y-3.5">
           {!canAccessBanco ? (
             <div className="p-6 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-3 shadow-sm">
               <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
@@ -1302,186 +1314,923 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
               </p>
             </div>
           ) : (
-          <div className="p-6 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-4 shadow-sm transition-colors">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Database className="w-4 h-4 text-orange-500" />
-                <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
-                  Motor DADOS DRIVE v2.0 (Proxy + Batch Sheets)
-                </h3>
-              </div>
-              <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold border ${syncBadge.cls}`}>
-                {syncBadge.label}
-              </span>
-            </div>
+            <>
+              {/* Barra de Navegação em Abas (Responsiva Mobile -> Notebook Full-Width) */}
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div
+                  role="tablist"
+                  aria-label="Seções do Banco de Dados"
+                  className="flex items-center gap-1 p-1 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl overflow-x-auto max-w-full shadow-sm"
+                >
+                  {(
+                    [
+                      { id: 'conexao' as const, label: 'Conexão & URL', icon: Link2 },
+                      { id: 'link_direto' as const, label: 'Link Direto', icon: Smartphone },
+                      { id: 'backup' as const, label: 'Backup Local (C:\\) & Checkpoints', icon: HardDrive },
+                      { id: 'script' as const, label: 'Código & Script', icon: Code2 }
+                    ]
+                  ).map((tab) => {
+                    const TabIcon = tab.icon;
+                    const active = bancoTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => setBancoTab(tab.id)}
+                        className={`px-3.5 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-orange-600 text-white shadow-sm'
+                            : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800/70'
+                        }`}
+                      >
+                        <TabIcon className="w-3.5 h-3.5 shrink-0" />
+                        <span>{tab.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
 
-            <div className="px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-lg flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-600 dark:text-neutral-400">
-              <div className="flex items-center gap-1.5 font-mono">
-                <FolderOpen className="w-3.5 h-3.5 text-orange-500" />
-                <span>{driveCfg.folderPath || 'Agenda Ativa/AppDatabase_Data'}</span>
+                <div className="hidden lg:flex items-center gap-3 text-[11px] text-neutral-500 dark:text-neutral-400 font-mono">
+                  <span className="inline-flex items-center gap-1.5">
+                    <FolderOpen className="w-3.5 h-3.5 text-orange-500" />
+                    <span>{driveCfg.folderPath || 'Agenda Ativa/AppDatabase_Data'}</span>
+                  </span>
+                  {driveCfg.lastSyncTimestamp && (
+                    <span className="text-neutral-400 dark:text-neutral-500">
+                      · Última sinc. {new Date(driveCfg.lastSyncTimestamp).toLocaleTimeString('pt-BR')}
+                    </span>
+                  )}
+                </div>
               </div>
-              {driveCfg.lastSyncTimestamp && (
-                <span className="font-mono text-[10px]">
-                  Última sinc.: {new Date(driveCfg.lastSyncTimestamp).toLocaleTimeString('pt-BR')}
-                </span>
-              )}
-            </div>
 
-            <div className="space-y-3 text-xs">
-              {runtimeCfg.cloudConfigured && (
-                <div className="p-2.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 rounded-lg text-[11px] text-emerald-800 dark:text-emerald-200">
-                  <strong>Conexão Ativa:</strong> Os dados carregam direto do Google Sheets. Clique em <strong>Salvar URL</strong> abaixo para manter esta URL fixa mesmo após atualizar a página.
+              {/* Banner Compacto de Resultado / Feedback Global das Ações */}
+              {resultadoTeste && (
+                <div
+                  className={`px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                    resultadoTeste.success
+                      ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                      : 'bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <span className="truncate sm:whitespace-normal">{resultadoTeste.message}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setResultadoTeste(null)}
+                    className="p-1 rounded hover:bg-black/5 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+                    title="Fechar aviso"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               )}
 
-              {/* Seletor em Lista Suspensa quando houver mais de 1 URL salva */}
-              {savedDrives.length > 1 && (
-                <div className="p-3 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="font-semibold text-neutral-800 dark:text-neutral-200">
-                      Alternar Drive Salvo ({savedDrives.length} URLs cadastradas)
-                    </label>
-                    <button
-                      type="button"
-                      onClick={handlePrepararNovaUrl}
-                      className="text-[11px] font-semibold text-orange-600 dark:text-orange-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>Adicionar Nova URL</span>
-                    </button>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <select
-                      value={
-                        savedDrives.find(
-                          (d) => normalizeGasUrl(d.webappUrl) === normalizeGasUrl(driveCfg.webappUrl)
-                        )?.id || ''
-                      }
-                      onChange={(e) => handleSelecionarDriveSalvo(e.target.value)}
-                      className="flex-1 px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs font-medium text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                    >
-                      <option value="" disabled>
-                        Selecione um Drive salvo...
-                      </option>
-                      {savedDrives.map((d) => {
-                        const suffix = (extractGasDeploymentId(d.webappUrl) || d.id).slice(-6);
-                        return (
-                          <option key={d.id} value={d.id}>
-                            {d.label} (ID ...{suffix})
-                          </option>
-                        );
-                      })}
-                    </select>
-                    {(() => {
-                      const activeSaved = savedDrives.find(
-                        (d) => normalizeGasUrl(d.webappUrl) === normalizeGasUrl(driveCfg.webappUrl)
-                      );
-                      return activeSaved ? (
+              {/* ABA 1: CONEXÃO & URL (Layout Full-Width 2 Colunas — Sem Rolagem no Notebook) */}
+              {bancoTab === 'conexao' && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                  {/* Coluna Esquerda: Configuração da URL / Multi-Drive / Secret */}
+                  <div className="lg:col-span-7 p-4 sm:p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-sm space-y-3.5 text-xs flex flex-col justify-between">
+                    <div className="space-y-3.5">
+                      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-neutral-200 dark:border-neutral-800">
+                        <div className="flex items-center gap-2">
+                          <Link2 className="w-4 h-4 text-orange-500" />
+                          <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                            URL do Web App &amp; Multi-Drive
+                          </h3>
+                        </div>
+                        {savedDrives.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handlePrepararNovaUrl}
+                            className="text-[11px] font-semibold text-orange-600 dark:text-orange-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Adicionar Nova URL</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {/* Seletor Multi-Drive */}
+                      {savedDrives.length > 1 && (
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={
+                              savedDrives.find(
+                                (d) => normalizeGasUrl(d.webappUrl) === normalizeGasUrl(driveCfg.webappUrl)
+                              )?.id || ''
+                            }
+                            onChange={(e) => handleSelecionarDriveSalvo(e.target.value)}
+                            className="flex-1 px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs font-medium text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                          >
+                            <option value="" disabled>
+                              Selecione um Drive salvo ({savedDrives.length})...
+                            </option>
+                            {savedDrives.map((d) => {
+                              const suffix = (extractGasDeploymentId(d.webappUrl) || d.id).slice(-6);
+                              return (
+                                <option key={d.id} value={d.id}>
+                                  {d.label} (ID ...{suffix})
+                                </option>
+                              );
+                            })}
+                          </select>
+                          {(() => {
+                            const activeSaved = savedDrives.find(
+                              (d) => normalizeGasUrl(d.webappUrl) === normalizeGasUrl(driveCfg.webappUrl)
+                            );
+                            return activeSaved ? (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoverDriveSalvo(activeSaved.id)}
+                                title="Remover este Drive da lista salva"
+                                className="p-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 hover:border-rose-500 text-neutral-500 hover:text-rose-500 rounded-lg transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            ) : null;
+                          })()}
+                        </div>
+                      )}
+
+                      {savedDrives.length === 1 && (
+                        <div className="px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-lg flex items-center justify-between gap-2 text-[11px]">
+                          <div className="flex items-center gap-1.5 text-neutral-700 dark:text-neutral-300 truncate">
+                            <BookmarkCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                            <span className="truncate">
+                              Drive fixado: <strong>{savedDrives[0].label}</strong>
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoverDriveSalvo(savedDrives[0].id)}
+                            className="text-neutral-400 hover:text-rose-500 transition-colors cursor-pointer shrink-0"
+                            title="Remover URL salva"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Identificação & URL lado a lado em telas médias/grandes */}
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                        <div className="sm:col-span-5">
+                          <label className="block font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                            Identificação do Drive
+                          </label>
+                          <input
+                            type="text"
+                            value={driveLabel}
+                            onChange={(e) => setDriveLabel(e.target.value)}
+                            placeholder="Ex: Agenda Ativa People"
+                            className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white text-xs focus:outline-none focus:border-orange-500"
+                          />
+                        </div>
+
+                        <div className="sm:col-span-7">
+                          <label className="block font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                            Chave Secreta API_SECRET (Opcional)
+                          </label>
+                          <div className="flex gap-1.5">
+                            <input
+                              type="password"
+                              value={apiToken}
+                              onChange={(e) => setApiToken(e.target.value)}
+                              placeholder="Token compartilhado com GAS"
+                              className="flex-1 min-w-0 px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white font-mono text-xs focus:outline-none focus:border-orange-500"
+                            />
+                            <button
+                              type="button"
+                              disabled={syncBusy === 'secret'}
+                              onClick={handleApplySecret}
+                              className="px-2.5 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 rounded-lg font-medium transition-colors flex items-center gap-1 shrink-0 cursor-pointer"
+                              title="Aplicar API_SECRET"
+                            >
+                              {syncBusy === 'secret' ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <KeyRound className="w-3.5 h-3.5 text-orange-500" />
+                              )}
+                              <span className="hidden sm:inline">Aplicar</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* URL do Web App + Botão Salvar */}
+                      <div>
+                        <label className="block font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                          URL da Implantação do Web App (Google Apps Script /exec)
+                        </label>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="url"
+                            value={gasUrl}
+                            onChange={(e) => setGasUrl(e.target.value)}
+                            placeholder="https://script.google.com/macros/s/AKfycb.../exec"
+                            className="flex-1 px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white font-mono text-xs focus:outline-none focus:border-orange-500"
+                          />
+                          <button
+                            type="button"
+                            disabled={salvandoDrive || !gasUrl.trim()}
+                            onClick={handleSalvarEPinarDrive}
+                            className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                          >
+                            {salvandoDrive ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <BookmarkCheck className="w-3.5 h-3.5" />
+                            )}
+                            <span>{salvandoDrive ? 'Salvando...' : 'Salvar URL'}</span>
+                          </button>
+                        </div>
+
+                        {gasUrl.includes('/library/') && (
+                          <div className="mt-2 p-2 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-[11px] text-rose-800 dark:text-rose-200">
+                            <strong>URL de Biblioteca detectada:</strong> Copie a URL terminada em <code>/exec</code> em <strong>Implantar &gt; Gerenciar implantações</strong>.
+                          </div>
+                        )}
+                        {gasUrl.includes('/edit') && (
+                          <div className="mt-2 p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200">
+                            <strong>URL do Editor detectada:</strong> Copie a URL de produção terminada em <code>/exec</code>.
+                          </div>
+                        )}
+                        {gasUrl.trim().toLowerCase().endsWith('/dev') && (
+                          <div className="mt-2 p-2 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200">
+                            <strong>URL de Teste (/dev):</strong> Use a URL terminada em <code>/exec</code> para acesso público.
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-500 dark:text-neutral-400">
+                      <span>
+                        Links públicos e QR Codes saem automaticamente vinculados via <code>?d=...</code>.
+                      </span>
+                      {gasUrl.trim() && validateGasUrlClient(gasUrl).valid && (
                         <button
                           type="button"
-                          onClick={() => handleRemoverDriveSalvo(activeSaved.id)}
-                          title="Remover este Drive da lista salva"
-                          className="p-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 hover:border-rose-500 text-neutral-500 hover:text-rose-500 rounded-lg transition-colors cursor-pointer"
+                          onClick={() => setBancoTab('link_direto')}
+                          className="text-orange-600 dark:text-orange-400 font-semibold hover:underline cursor-pointer"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          Gerar Link Direto →
                         </button>
-                      ) : null;
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Coluna Direita: Status, Auto-Sync, Ações e Links da Planilha */}
+                  <div className="lg:col-span-5 p-4 sm:p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-sm space-y-3.5 text-xs flex flex-col justify-between">
+                    <div className="space-y-3.5">
+                      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-neutral-200 dark:border-neutral-800">
+                        <div className="flex items-center gap-2">
+                          <Database className="w-4 h-4 text-orange-500" />
+                          <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                            Sincronização &amp; Sheets em Tempo Real
+                          </h3>
+                        </div>
+                      </div>
+
+                      {/* Resumo de Conexão */}
+                      <div className="p-3 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-lg space-y-1.5 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-neutral-500 dark:text-neutral-400">Pasta no Drive</span>
+                          <span className="font-mono text-neutral-800 dark:text-neutral-200 truncate">
+                            {driveCfg.folderPath || 'Agenda Ativa/AppDatabase_Data'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-neutral-500 dark:text-neutral-400">Última sincronização</span>
+                          <span className="font-mono text-neutral-800 dark:text-neutral-200">
+                            {driveCfg.lastSyncTimestamp
+                              ? new Date(driveCfg.lastSyncTimestamp).toLocaleTimeString('pt-BR')
+                              : 'Aguardando'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-neutral-500 dark:text-neutral-400">Modo</span>
+                          <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                            {runtimeCfg.cloudConfigured
+                              ? 'Ativo · Batch Sheets (13 abas)'
+                              : 'Web App / Drive Local'}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Auto-Sync Toggle */}
+                      <div className="flex items-center justify-between p-3 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-lg">
+                        <div className="pr-2">
+                          <span className="font-semibold text-neutral-800 dark:text-neutral-200 block">
+                            Auto-Sync (1.2s)
+                          </span>
+                          <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                            Espelha alterações no Drive JSON + Sheets
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => saveDriveConfig({ autoSync: !driveCfg.autoSync })}
+                          className={`px-3 py-1.5 rounded-lg font-semibold text-[11px] transition-colors shrink-0 cursor-pointer ${
+                            driveCfg.autoSync
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'
+                          }`}
+                        >
+                          {driveCfg.autoSync ? 'Ativado' : 'Pausado'}
+                        </button>
+                      </div>
+
+                      {/* Botões de Ação Principais */}
+                      <div className="grid grid-cols-3 gap-2">
+                        <button
+                          type="button"
+                          disabled={testandoConexao}
+                          onClick={handleTestarConexao}
+                          className="px-2.5 py-2.5 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-white rounded-lg font-medium transition-colors flex flex-col sm:flex-row items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          {testandoConexao ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <RefreshCw className="w-3.5 h-3.5 text-orange-500" />
+                          )}
+                          <span>{testandoConexao ? 'Testando' : 'Testar'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={syncBusy === 'push'}
+                          onClick={handlePushCloud}
+                          className="px-2.5 py-2.5 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white rounded-lg font-semibold transition-colors flex flex-col sm:flex-row items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          {syncBusy === 'push' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CloudUpload className="w-3.5 h-3.5" />
+                          )}
+                          <span>Enviar</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={syncBusy === 'pull'}
+                          onClick={handlePullCloud}
+                          className="px-2.5 py-2.5 bg-neutral-900 hover:bg-neutral-800 dark:bg-neutral-800 dark:hover:bg-neutral-700 disabled:opacity-50 text-white rounded-lg font-semibold transition-colors flex flex-col sm:flex-row items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          {syncBusy === 'pull' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CloudDownload className="w-3.5 h-3.5 text-emerald-400" />
+                          )}
+                          <span>Puxar</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Links da Planilha Espelhada */}
+                    <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center gap-2">
+                      {driveCfg.spreadsheetUrl ? (
+                        <>
+                          <a
+                            href={driveCfg.spreadsheetUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="flex-1 px-3 py-2 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 hover:underline"
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">
+                              Abrir Planilha ({driveCfg.spreadsheetName || 'Sheets'})
+                            </span>
+                          </a>
+                          {driveCfg.exportXlsxUrl && (
+                            <a
+                              href={driveCfg.exportXlsxUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="px-3 py-2 bg-neutral-100 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 hover:underline shrink-0"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>.XLSX</span>
+                            </a>
+                          )}
+                        </>
+                      ) : (
+                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                          Clique em <strong>Testar</strong> ou <strong>Enviar</strong> para gerar o link em tempo real do Google Sheets.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ABA 2: LINK DIRETO PARA OUTRO DISPOSITIVO */}
+              {bancoTab === 'link_direto' && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                  <div className="lg:col-span-7 p-4 sm:p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-sm space-y-4 text-xs">
+                    <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-neutral-200 dark:border-neutral-800">
+                      <div className="flex items-center gap-2">
+                        <Smartphone className="w-4 h-4 text-orange-500" />
+                        <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                          Links de Acesso Direto (Script / Drive / Sheets)
+                        </h3>
+                      </div>
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                        Requer aprovação do Admin
+                      </span>
+                    </div>
+
+                    {(gasUrl.trim() || isCloudActive()) && validateGasUrlClient(gasUrl || driveCfg.webappUrl).valid ? (
+                      (() => {
+                        const effectiveUrl = normalizeGasUrl(gasUrl.trim() || driveCfg.webappUrl);
+                        const directLoginUrl = buildDirectSystemUrl('login', effectiveUrl);
+                        const directRegisterUrl = buildDirectSystemUrl('register', effectiveUrl);
+                        return (
+                          <div className="space-y-4">
+                            {/* Link 1: Entrar com Login Ativo */}
+                            <div className="space-y-1.5">
+                              <label className="block font-semibold text-neutral-800 dark:text-neutral-200">
+                                1. Link Direto para Login Ativo (outro celular ou computador)
+                              </label>
+                              <div className="flex flex-col sm:flex-row gap-2">
+                                <input
+                                  type="text"
+                                  readOnly
+                                  value={directLoginUrl}
+                                  onClick={(e) => (e.target as HTMLInputElement).select()}
+                                  className="flex-1 px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-[11px] font-mono text-neutral-800 dark:text-neutral-200"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await navigator.clipboard.writeText(directLoginUrl);
+                                      setCopiadoDirectLogin(true);
+                                      setTimeout(() => setCopiadoDirectLogin(false), 2000);
+                                    } catch {}
+                                  }}
+                                  className="px-3.5 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                                >
+                                  {copiadoDirectLogin ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                                  <span>{copiadoDirectLogin ? 'Link Copiado!' : 'Copiar Link Direto'}</span>
+                                </button>
+                              </div>
+                              <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                                Abre o sistema já conectado neste Drive/Planilha para quem já tem login e senha aprovados.
+                              </p>
+                            </div>
+
+                            {/* Link 2: Criar Novo Login sujeito à Aprovação */}
+                            <div className="space-y-1.5 pt-2 border-t border-neutral-200 dark:border-neutral-800">
+                              <label className="block font-semibold text-neutral-800 dark:text-neutral-200">
+                                2. Link para Novo Cadastro (com aprovação obrigatória do Admin)
+                              </label>
+                              <div className="flex flex-col sm:flex-row gap-2">
+                                <input
+                                  type="text"
+                                  readOnly
+                                  value={directRegisterUrl}
+                                  onClick={(e) => (e.target as HTMLInputElement).select()}
+                                  className="flex-1 px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-[11px] font-mono text-neutral-800 dark:text-neutral-200"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await navigator.clipboard.writeText(directRegisterUrl);
+                                      setCopiadoDirectRegister(true);
+                                      setTimeout(() => setCopiadoDirectRegister(false), 2000);
+                                    } catch {}
+                                  }}
+                                  className="px-3.5 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
+                                >
+                                  {copiadoDirectRegister ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5 text-orange-500" />
+                                  )}
+                                  <span>{copiadoDirectRegister ? 'Copiado!' : 'Copiar Link Novo Login'}</span>
+                                </button>
+                              </div>
+                              <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                                Direciona direto para a criação de uma nova conta vinculada a este banco. A conta permanece bloqueada até você aprovar.
+                              </p>
+                            </div>
+                          </div>
+                        );
+                      })()
+                    ) : (
+                      <div className="p-5 bg-neutral-50 dark:bg-neutral-950 border border-dashed border-neutral-300 dark:border-neutral-700 rounded-xl text-center space-y-3">
+                        <p className="text-xs text-neutral-600 dark:text-neutral-400">
+                          Configure e salve uma URL <code>/exec</code> válida na aba <strong>Conexão &amp; URL</strong> para gerar os links diretos para outros dispositivos.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setBancoTab('conexao')}
+                          className="px-3.5 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-lg text-xs font-semibold cursor-pointer"
+                        >
+                          Ir para Conexão &amp; URL
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Coluna Direita: Regras de Segurança e Fluxo de Aprovação */}
+                  <div className="lg:col-span-5 p-4 sm:p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-sm space-y-3 text-xs">
+                    <div className="flex items-center gap-2 pb-2.5 border-b border-neutral-200 dark:border-neutral-800">
+                      <ShieldCheck className="w-4 h-4 text-orange-500" />
+                      <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                        Como Funciona a Aprovação
+                      </h3>
+                    </div>
+                    <ol className="space-y-2.5 text-[11px] text-neutral-600 dark:text-neutral-400 list-decimal list-inside leading-relaxed">
+                      <li>
+                        Ao abrir o link em outro dispositivo, o navegador conecta automaticamente ao Drive/Sheets configurado sem precisar redigitar a URL do Apps Script.
+                      </li>
+                      <li>
+                        Se a pessoa usar o <strong>Link Direto</strong> e já tiver usuário ativo, entra imediatamente com as permissões do seu perfil.
+                      </li>
+                      <li>
+                        Se ela criar um <strong>Novo Login</strong>, o cadastro nasce com status <strong>Pendente de Aprovação</strong> e envia uma notificação para o Administrador.
+                      </li>
+                      <li>
+                        Somente o <strong>Administrador</strong> consegue aprovar e definir o nível de acesso na tela <strong>Configurações &gt; Usuários</strong>.
+                      </li>
+                    </ol>
+                  </div>
+                </div>
+              )}
+
+              {/* ABA 3: BACKUP LOCAL (C:\) & CHECKPOINTS UNIFICADOS */}
+              {bancoTab === 'backup' && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                  {/* Coluna Esquerda: Pasta C:\ e Ações Rápidas */}
+                  <div className="lg:col-span-5 p-4 sm:p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-sm space-y-3.5 text-xs flex flex-col justify-between">
+                    <div className="space-y-3.5">
+                      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-neutral-200 dark:border-neutral-800">
+                        <div className="flex items-center gap-2">
+                          <HardDrive className="w-4 h-4 text-orange-500" />
+                          <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                            Pasta Local (C:\) &amp; Exportação
+                          </h3>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${
+                            connectedDirName
+                              ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                              : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 border-neutral-200 dark:border-neutral-700'
+                          }`}
+                        >
+                          {connectedDirName ? `Pasta: ${connectedDirName}` : 'Espelho Servidor'}
+                        </span>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="block font-medium text-neutral-700 dark:text-neutral-300">
+                          Caminho da Pasta de Backup Local
+                        </label>
+                        <div className="flex gap-1.5">
+                          <input
+                            type="text"
+                            value={localFolderPath}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setLocalFolderPath(v);
+                              setConfiguredLocalBackupPath(v);
+                            }}
+                            placeholder="C:\AgendaAtiva_Backup"
+                            className="flex-1 min-w-0 px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white font-mono text-xs focus:outline-none focus:border-orange-500"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleConnectLocalFolder}
+                            className="px-3 py-2 bg-neutral-900 hover:bg-neutral-800 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-white rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                          >
+                            <FolderOpen className="w-3.5 h-3.5 text-orange-400" />
+                            <span>{connectedDirName ? 'Trocar C:\\' : 'Conectar C:\\'}</span>
+                          </button>
+                          {connectedDirName && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await clearSavedDirHandle();
+                                setConnectedDirName(null);
+                                await refreshLocalCheckpointsList();
+                              }}
+                              title="Desconectar pasta do navegador"
+                              className="p-2 bg-neutral-100 dark:bg-neutral-800 hover:text-rose-500 rounded-lg border border-neutral-300 dark:border-neutral-700 shrink-0 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          disabled={syncBusy === 'local'}
+                          onClick={handleSaveLocalBackupNow}
+                          className="w-full px-3 py-2.5 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          {syncBusy === 'local' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <HardDrive className="w-3.5 h-3.5" />
+                          )}
+                          <span>Salvar Backup Local Agora (JSON + Planilhas)</span>
+                        </button>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const xls = buildSpreadsheetXmlWorkbook(storage.getDatabase());
+                              triggerFileDownload(
+                                'AGENDA_ATIVA_COMPLETO.xls',
+                                xls,
+                                'application/vnd.ms-excel;charset=utf-8'
+                              );
+                            }}
+                            className="px-3 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
+                            <span>Baixar .XLS</span>
+                          </button>
+
+                          <label className="px-3 py-2 bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/40 dark:hover:bg-orange-950/70 border border-orange-300 dark:border-orange-800 text-orange-700 dark:text-orange-300 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>Subir JSON (+ Duplo)</span>
+                            <input
+                              type="file"
+                              accept=".json,application/json"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (file) {
+                                  handleUploadJsonAndSync(file);
+                                }
+                              }}
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="p-3 rounded-lg bg-rose-50/60 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/60 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-bold text-rose-800 dark:text-rose-200 text-[11px] flex items-center gap-1">
+                          <Trash2 className="w-3 h-3 shrink-0" />
+                          <span>Zerar Sistema ou Parcial</span>
+                        </p>
+                        <p className="text-[10px] text-rose-700/80 dark:text-rose-300/80 truncate">
+                          Limpar tudo ou escolher módulos específicos.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setResetModalOpen(true)}
+                        className="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-[11px] font-bold shrink-0 cursor-pointer"
+                      >
+                        Configurar
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Coluna Direita: Lista de Checkpoints Drive + Pasta Local */}
+                  <div className="lg:col-span-7 p-4 sm:p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-sm space-y-3 text-xs flex flex-col">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-neutral-200 dark:border-neutral-800">
+                      <div className="flex items-center gap-2">
+                        <History className="w-4 h-4 text-orange-500" />
+                        <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                          Checkpoints (Google Drive &amp; Pasta Local)
+                        </h3>
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={syncBusy === 'checkpoint'}
+                          onClick={handleCreateCheckpoint}
+                          className="px-2.5 py-1.5 bg-orange-600 hover:bg-orange-500 text-white rounded-lg text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
+                        >
+                          {syncBusy === 'checkpoint' && <Loader2 className="w-3 h-3 animate-spin" />}
+                          <span>Criar Checkpoint</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={syncBusy === 'list'}
+                          onClick={() => handleListFiles(false)}
+                          className="px-2.5 py-1.5 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 border border-neutral-300 dark:border-neutral-700 rounded-lg text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Search className="w-3 h-3 text-orange-500" />
+                          <span>{syncBusy === 'list' ? 'Buscando...' : 'Buscar'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Filtro de Origem e Busca */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="inline-flex rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 p-0.5 text-[11px]">
+                        {(['TODOS', 'DRIVE', 'LOCAL'] as const).map((tab) => (
+                          <button
+                            key={tab}
+                            type="button"
+                            onClick={() => setCheckpointSourceFilter(tab)}
+                            className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer transition-colors ${
+                              checkpointSourceFilter === tab
+                                ? 'bg-orange-600 text-white'
+                                : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
+                            }`}
+                          >
+                            {tab === 'TODOS' ? 'Todos' : tab === 'DRIVE' ? 'Google Drive' : 'Pasta Local (C:\\)'}
+                          </button>
+                        ))}
+                      </div>
+
+                      <input
+                        type="text"
+                        value={checkpointSearch}
+                        onChange={(e) => setCheckpointSearch(e.target.value)}
+                        placeholder="Filtrar por nome ou data..."
+                        className="flex-1 min-w-[150px] px-3 py-1.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-lg text-[11px] text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                      />
+                    </div>
+
+                    {(() => {
+                      const q = checkpointSearch.trim().toLowerCase();
+                      const driveItems =
+                        checkpointSourceFilter === 'LOCAL'
+                          ? []
+                          : driveFiles
+                              .filter((f) => !q || f.name.toLowerCase().includes(q))
+                              .map((f) => ({
+                                kind: 'DRIVE' as const,
+                                id: `drv::${f.id}`,
+                                name: f.name,
+                                isRoot: f.isRoot,
+                                size: f.size,
+                                lastUpdated: f.lastUpdated,
+                                location: 'Google Drive',
+                                rawDrive: f
+                              }));
+
+                      const localItems =
+                        checkpointSourceFilter === 'DRIVE'
+                          ? []
+                          : localCheckpoints
+                              .filter((f) => !q || f.name.toLowerCase().includes(q))
+                              .map((f) => ({
+                                kind: 'LOCAL' as const,
+                                id: f.id,
+                                name: f.name,
+                                isRoot: Boolean(f.isRoot),
+                                size: f.size,
+                                lastUpdated: f.lastUpdated,
+                                location: f.locationLabel,
+                                rawLocal: f
+                              }));
+
+                      const combined = [...driveItems, ...localItems].sort((a, b) => b.lastUpdated - a.lastUpdated);
+
+                      if (combined.length === 0) {
+                        return (
+                          <div className="flex-1 min-h-[160px] flex items-center justify-center p-4 bg-neutral-50 dark:bg-neutral-950 border border-dashed border-neutral-200 dark:border-neutral-800 rounded-lg text-[11px] text-neutral-500 text-center">
+                            Clique em <strong>Buscar</strong> acima para listar checkpoints do Google Drive e da Pasta Local.
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div className="max-h-[260px] overflow-y-auto space-y-1.5 pr-1">
+                          {combined.map((item) => (
+                            <div
+                              key={item.id}
+                              className="p-2.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-lg flex items-center justify-between gap-2 text-[11px]"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 ${
+                                      item.kind === 'DRIVE'
+                                        ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
+                                        : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                                    }`}
+                                  >
+                                    {item.location}
+                                  </span>
+                                  <p className="font-mono font-semibold text-neutral-800 dark:text-neutral-200 truncate">
+                                    {item.name} {item.isRoot ? '(Mestre)' : ''}
+                                  </p>
+                                </div>
+                                <p className="text-[10px] text-neutral-500 mt-0.5">
+                                  {(item.size / 1024).toFixed(1)} KB · {new Date(item.lastUpdated).toLocaleString('pt-BR')}
+                                </p>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {item.kind === 'LOCAL' && item.rawLocal.downloadUrl && (
+                                  <a
+                                    href={item.rawLocal.downloadUrl}
+                                    download={item.name}
+                                    className="px-2 py-1 bg-neutral-200 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200 rounded text-[10px] font-semibold hover:bg-neutral-300 dark:hover:bg-neutral-700"
+                                  >
+                                    Baixar
+                                  </a>
+                                )}
+
+                                {(item.kind === 'LOCAL' || !item.isRoot) && (
+                                  <button
+                                    type="button"
+                                    disabled={syncBusy === 'restore'}
+                                    onClick={() =>
+                                      item.kind === 'DRIVE'
+                                        ? handleRestoreCheckpoint(item.name)
+                                        : handleRestoreLocalCheckpoint(item.rawLocal)
+                                    }
+                                    className="px-2.5 py-1 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white rounded text-[10px] font-semibold cursor-pointer"
+                                  >
+                                    Restaurar
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      );
                     })()}
                   </div>
                 </div>
               )}
 
-              {/* Status quando há exatamente 1 URL salva */}
-              {savedDrives.length === 1 && (
-                <div className="p-2.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <div className="flex items-center gap-1.5 text-neutral-700 dark:text-neutral-300">
-                    <BookmarkCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                    <span>
-                      Drive fixado: <strong>{savedDrives[0].label}</strong>
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={handlePrepararNovaUrl}
-                      className="text-orange-600 dark:text-orange-400 font-semibold hover:underline inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>Adicionar Outro Drive</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleRemoverDriveSalvo(savedDrives[0].id)}
-                      className="text-neutral-400 hover:text-rose-500 transition-colors cursor-pointer"
-                      title="Remover URL salva"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              )}
+              {/* ABA 4: CÓDIGO & SCRIPT (GOOGLE APPS SCRIPT) */}
+              {bancoTab === 'script' && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                  <div className="lg:col-span-5 p-4 sm:p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-sm space-y-3.5 text-xs flex flex-col justify-between">
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-neutral-200 dark:border-neutral-800">
+                        <div className="flex items-center gap-2">
+                          <Code2 className="w-4 h-4 text-orange-500" />
+                          <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                            Código Fonte (Code.gs v2.1)
+                          </h3>
+                        </div>
+                        <span className="text-[10px] font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 rounded-md">
+                          Unificado
+                        </span>
+                      </div>
 
-              <div>
-                <label className="block font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                  Nome / Identificação do Drive (Opcional)
-                </label>
-                <input
-                  type="text"
-                  value={driveLabel}
-                  onChange={(e) => setDriveLabel(e.target.value)}
-                  placeholder="Ex: Escola People, Unidade Centro, Evento Principal..."
-                  className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white text-xs focus:outline-none focus:border-orange-500"
-                />
-              </div>
+                      <p className="text-[11px] text-neutral-600 dark:text-neutral-400 leading-relaxed">
+                        Este código único contém toda a API REST, espelhamento automático das <strong>13 abas do Google Sheets</strong>, pasta de backups JSON no Google Drive e suporte a OTP 2FA.
+                      </p>
 
-              <div>
-                <label className="block font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                  URL da Implantação do Web App (Google Apps Script)
-                </label>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="url"
-                    value={gasUrl}
-                    onChange={(e) => setGasUrl(e.target.value)}
-                    placeholder="https://script.google.com/macros/s/AKfycb.../exec"
-                    className="flex-1 px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white font-mono text-xs focus:outline-none focus:border-orange-500"
-                  />
-                  <button
-                    type="button"
-                    disabled={salvandoDrive || !gasUrl.trim()}
-                    onClick={handleSalvarEPinarDrive}
-                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
-                  >
-                    {salvandoDrive ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <BookmarkCheck className="w-3.5 h-3.5" />}
-                    <span>{salvandoDrive ? 'Salvando...' : 'Salvar URL'}</span>
-                  </button>
-                </div>
-                <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1">
-                  Ao clicar em <strong>Salvar URL</strong>, ela fica fixada neste painel mesmo se você atualizar a página, e é adicionada na lista para troca rápida.
-                </p>
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          onClick={handleCopiarScript}
+                          className="w-full px-3.5 py-2.5 bg-neutral-900 hover:bg-neutral-800 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-white rounded-lg font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        >
+                          {copiadoCodeGs ? (
+                            <>
+                              <Check className="w-4 h-4 text-emerald-400" />
+                              <span>Código Completo Copiado!</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-4 h-4 text-orange-400" />
+                              <span>Copiar Código Completo (Code.gs)</span>
+                            </>
+                          )}
+                        </button>
 
-                {gasUrl.includes('/library/') && (
-                  <div className="mt-2 p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-300 dark:border-rose-800 text-[11px] text-rose-800 dark:text-rose-200">
-                    <strong>⚠️ URL de Biblioteca detectada:</strong> Você colou um link de biblioteca (<code>/macros/library/...</code>). No Apps Script, clique no botão azul <strong>Implantar &gt; Gerenciar implantações</strong> e copie a <strong>URL do aplicativo da Web</strong> (que termina com <code>/exec</code>).
-                  </div>
-                )}
-                {gasUrl.includes('/edit') && (
-                  <div className="mt-2 p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200">
-                    <strong>⚠️ URL do Editor detectada:</strong> Você colou o link da tela de edição (<code>/edit</code>). No Apps Script, clique em <strong>Implantar &gt; Gerenciar implantações</strong> e copie a <strong>URL do aplicativo da Web</strong> (que termina com <code>/exec</code>).
-                  </div>
-                )}
-                {gasUrl.trim().toLowerCase().endsWith('/dev') && (
-                  <div className="mt-2 p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200">
-                    <strong>⚠️ URL de Teste (/dev) detectada:</strong> Links <code>/dev</code> exigem login no editor. Copie a URL de produção terminada em <code>/exec</code> em <strong>Implantar &gt; Gerenciar implantações</strong>.
-                  </div>
-                )}
+                        <div className="grid grid-cols-2 gap-2">
+                          <a
+                            href="https://script.google.com/home"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="px-3 py-2 bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/40 dark:hover:bg-orange-950/70 border border-orange-300 dark:border-orange-800 text-orange-700 dark:text-orange-300 rounded-lg font-semibold flex items-center justify-center gap-1.5 transition-colors text-[11px]"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>Apps Script</span>
+                          </a>
 
-                {gasUrl.trim() && validateGasUrlClient(gasUrl).valid && (
-                  <div className="mt-2 p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-[11px] text-emerald-900 dark:text-emerald-200 space-y-2">
-                    <p>
-                      <strong>Modo Multi-Drive Automático Ativo:</strong> Todos os links públicos e QR Codes gerados saem vinculados automaticamente ao Drive selecionado (<code>?d=...</code>), funcionando em qualquer celular ou navegador na Vercel.
-                    </p>
-                    {!runtimeCfg.cloudConfigured && (
+                          <a
+                            href="https://script.new"
+                            target="_blank"
+                            rel="noreferrer"
+                            className="px-3 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 rounded-lg font-semibold flex items-center justify-center gap-1.5 transition-colors text-[11px]"
+                          >
+                            <Plus className="w-3.5 h-3.5 text-orange-500" />
+                            <span>Novo (script.new)</span>
+                          </a>
+                        </div>
+                      </div>
+                    </div>
+
+                    {gasUrl.trim() && validateGasUrlClient(gasUrl).valid && !runtimeCfg.cloudConfigured && (
                       <button
                         type="button"
                         onClick={async () => {
@@ -1493,551 +2242,44 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
                             setTimeout(() => setCopiadoGasConfig(false), 2000);
                           } catch {}
                         }}
-                        className="px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 text-white rounded text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        className="w-full px-3 py-2 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                       >
-                        {copiadoGasConfig ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                        <span>{copiadoGasConfig ? 'Copiado!' : 'Opcional: copiar Drive padrão para gasConfig.ts'}</span>
+                        {copiadoGasConfig ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiadoGasConfig ? 'Snippet gasConfig.ts copiado!' : 'Copiar snippet padrão (gasConfig.ts)'}</span>
                       </button>
                     )}
                   </div>
-                )}
-              </div>
 
-              {/* API Secret Opcional */}
-              <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 items-end">
-                <div>
-                  <label className="block font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                    Chave Secreta API_SECRET (Opcional)
-                  </label>
-                  <input
-                    type="password"
-                    value={apiToken}
-                    onChange={(e) => setApiToken(e.target.value)}
-                    placeholder="Token secreto compartilhado com o GAS"
-                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white font-mono text-xs focus:outline-none focus:border-orange-500"
-                  />
-                </div>
-                <button
-                  type="button"
-                  disabled={syncBusy === 'secret'}
-                  onClick={handleApplySecret}
-                  className="px-3 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 rounded-lg font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
-                >
-                  {syncBusy === 'secret' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5 text-orange-500" />}
-                  <span>Aplicar Secret</span>
-                </button>
-              </div>
+                  {/* Coluna Direita: Guia Passo a Passo */}
+                  <div className="lg:col-span-7 p-4 sm:p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-sm space-y-3 text-xs">
+                    <div className="flex items-center gap-2 pb-2.5 border-b border-neutral-200 dark:border-neutral-800">
+                      <FileSpreadsheet className="w-4 h-4 text-orange-500" />
+                      <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                        Instruções de Deploy (5 Passos)
+                      </h3>
+                    </div>
 
-              {/* Auto-Sync Toggle */}
-              <div className="flex items-center justify-between p-2.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-lg">
-                <div>
-                  <span className="font-semibold text-neutral-800 dark:text-neutral-200 block">
-                    Auto-Sync em Segundo Plano (1.2s debounce)
-                  </span>
-                  <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    Espelha automaticamente alterações no Drive JSON + Sheets Batch
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => saveDriveConfig({ autoSync: !driveCfg.autoSync })}
-                  className={`px-3 py-1 rounded-lg font-semibold text-[11px] transition-colors cursor-pointer ${
-                    driveCfg.autoSync
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'
-                  }`}
-                >
-                  {driveCfg.autoSync ? 'Ativado' : 'Pausado'}
-                </button>
-              </div>
-
-              {/* Botões de Ação do Motor v2.0 */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  disabled={testandoConexao}
-                  onClick={handleTestarConexao}
-                  className="px-3 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-white rounded-lg font-medium transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  {testandoConexao ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5 text-orange-500" />}
-                  <span>{testandoConexao ? 'Testando...' : 'Testar (Ping)'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={syncBusy === 'push'}
-                  onClick={handlePushCloud}
-                  className="px-3 py-2 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white rounded-lg font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  {syncBusy === 'push' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CloudUpload className="w-3.5 h-3.5" />}
-                  <span>Enviar (Push)</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={syncBusy === 'pull'}
-                  onClick={handlePullCloud}
-                  className="px-3 py-2 bg-neutral-900 hover:bg-neutral-800 dark:bg-neutral-800 dark:hover:bg-neutral-700 disabled:opacity-50 text-white rounded-lg font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  {syncBusy === 'pull' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CloudDownload className="w-3.5 h-3.5 text-emerald-400" />}
-                  <span>Puxar (Pull)</span>
-                </button>
-              </div>
-
-              {/* Links diretos da Planilha Espelhada */}
-              {(driveCfg.spreadsheetUrl || driveCfg.exportXlsxUrl) && (
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  {driveCfg.spreadsheetUrl && (
-                    <a
-                      href={driveCfg.spreadsheetUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 hover:underline"
-                    >
-                      <FileSpreadsheet className="w-3.5 h-3.5" />
-                      <span>Abrir Planilha ({driveCfg.spreadsheetName || 'Sheets'})</span>
-                    </a>
-                  )}
-                  {driveCfg.exportXlsxUrl && (
-                    <a
-                      href={driveCfg.exportXlsxUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="px-3 py-1.5 bg-neutral-100 dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 hover:underline"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Baixar .XLSX</span>
-                    </a>
-                  )}
+                    <ol className="list-decimal list-inside space-y-2 text-[11px] text-neutral-600 dark:text-neutral-400 leading-relaxed">
+                      <li>
+                        Clique em <strong>Apps Script</strong> ou <strong>Novo (script.new)</strong> ao lado para abrir o editor do Google.
+                      </li>
+                      <li>
+                        Cole todo o código copiado dentro de <code>Code.gs</code> substituindo o conteúdo anterior e salve (<strong>Ctrl + S</strong>).
+                      </li>
+                      <li>
+                        <em>(Opcional)</em> Execute <code>inicializarPlanilha</code> ou <code>testConnection</code> no editor para criar e formatar as 13 abas imediatamente.
+                      </li>
+                      <li>
+                        Clique em <strong>Implantar &gt; Nova Implantação &gt; App da Web</strong> (Executar como: <em>Eu</em> · Quem pode acessar: <em>Qualquer pessoa</em>). Se já implantou antes, use <strong>Gerenciar implantações &gt; Editar &gt; Nova versão</strong>.
+                      </li>
+                      <li>
+                        Copie a URL terminada em <code>/exec</code>, volte na aba <strong>Conexão &amp; URL</strong>, cole e clique em <strong>Salvar URL</strong>.
+                      </li>
+                    </ol>
+                  </div>
                 </div>
               )}
-
-              {resultadoTeste && (
-                <div
-                  className={`p-3 rounded-lg border flex items-start gap-2 ${
-                    resultadoTeste.success
-                      ? 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
-                      : 'bg-rose-50 dark:bg-rose-950/60 border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-300'
-                  }`}
-                >
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{resultadoTeste.message}</span>
-                </div>
-              )}
-
-              {/* Ajuste 1: Link Direto para Outro Dispositivo (Entrar no Script / Drive / Sheets) */}
-              {(gasUrl.trim() || isCloudActive()) && validateGasUrlClient(gasUrl || driveCfg.webappUrl).valid && (
-                <div className="pt-3 border-t border-neutral-200 dark:border-neutral-800 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <Smartphone className="w-3.5 h-3.5 text-orange-500" />
-                      <span className="font-semibold text-neutral-800 dark:text-neutral-200">
-                        Link Direto para Outro Dispositivo (Script / Drive / Sheets)
-                      </span>
-                    </div>
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                      Requer aprovação do Admin
-                    </span>
-                  </div>
-
-                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    Envie este link para acessar este Script / Drive / Sheets em outro celular ou computador com login ativo ou criando novo cadastro (que só acessa após aprovação do Administrador).
-                  </p>
-
-                  {(() => {
-                    const effectiveUrl = normalizeGasUrl(gasUrl.trim() || driveCfg.webappUrl);
-                    const directLoginUrl = buildDirectSystemUrl('login', effectiveUrl);
-                    const directRegisterUrl = buildDirectSystemUrl('register', effectiveUrl);
-                    return (
-                      <div className="space-y-2">
-                        <div className="flex flex-col sm:flex-row gap-2">
-                          <input
-                            type="text"
-                            readOnly
-                            value={directLoginUrl}
-                            onClick={(e) => (e.target as HTMLInputElement).select()}
-                            className="flex-1 px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-[11px] font-mono text-neutral-800 dark:text-neutral-200"
-                          />
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                await navigator.clipboard.writeText(directLoginUrl);
-                                setCopiadoDirectLogin(true);
-                                setTimeout(() => setCopiadoDirectLogin(false), 2000);
-                              } catch {}
-                            }}
-                            className="px-3 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
-                          >
-                            {copiadoDirectLogin ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                            <span>{copiadoDirectLogin ? 'Link Copiado!' : 'Copiar Link Direto'}</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              try {
-                                await navigator.clipboard.writeText(directRegisterUrl);
-                                setCopiadoDirectRegister(true);
-                                setTimeout(() => setCopiadoDirectRegister(false), 2000);
-                              } catch {}
-                            }}
-                            className="px-3 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 cursor-pointer"
-                          >
-                            {copiadoDirectRegister ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5 text-orange-500" />}
-                            <span>{copiadoDirectRegister ? 'Copiado!' : 'Link Novo Login'}</span>
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })()}
-                </div>
-              )}
-
-              {/* Ajuste 2: Pasta Local (C:\...) para Planilhas, JSON & Dados + Checkpoints Unificados */}
-              <div className="pt-3 border-t border-neutral-200 dark:border-neutral-800 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5">
-                    <HardDrive className="w-3.5 h-3.5 text-orange-500" />
-                    <span className="font-semibold text-neutral-800 dark:text-neutral-200">
-                      Pasta Local de Backup (C:\) — Planilhas, JSON e Checkpoints
-                    </span>
-                  </div>
-                  <span
-                    className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${
-                      connectedDirName
-                        ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                        : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 border-neutral-200 dark:border-neutral-700'
-                    }`}
-                  >
-                    {connectedDirName ? `Pasta Conectada: ${connectedDirName}` : 'Espelho Local Servidor Ativo'}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 items-center">
-                  <input
-                    type="text"
-                    value={localFolderPath}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setLocalFolderPath(v);
-                      setConfiguredLocalBackupPath(v);
-                    }}
-                    placeholder="C:\AgendaAtiva_Backup"
-                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white font-mono text-xs focus:outline-none focus:border-orange-500"
-                  />
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={handleConnectLocalFolder}
-                      className="px-3 py-2 bg-neutral-900 hover:bg-neutral-800 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-white rounded-lg text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <FolderOpen className="w-3.5 h-3.5 text-orange-400" />
-                      <span>{connectedDirName ? 'Trocar Pasta C:\\' : 'Conectar Pasta C:\\'}</span>
-                    </button>
-                    {connectedDirName && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await clearSavedDirHandle();
-                          setConnectedDirName(null);
-                          await refreshLocalCheckpointsList();
-                        }}
-                        title="Desconectar pasta do navegador"
-                        className="p-2 bg-neutral-100 dark:bg-neutral-800 hover:text-rose-500 rounded-lg border border-neutral-300 dark:border-neutral-700 cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  <button
-                    type="button"
-                    disabled={syncBusy === 'local'}
-                    onClick={handleSaveLocalBackupNow}
-                    className="px-3 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    {syncBusy === 'local' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <HardDrive className="w-3.5 h-3.5" />}
-                    <span>Salvar Backup Local (JSON + Planilhas)</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const xls = buildSpreadsheetXmlWorkbook(storage.getDatabase());
-                      triggerFileDownload('AGENDA_ATIVA_COMPLETO.xls', xls, 'application/vnd.ms-excel;charset=utf-8');
-                    }}
-                    className="px-3 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
-                    <span>Baixar Planilha (.XLS)</span>
-                  </button>
-
-                  <label className="px-3 py-2 bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/40 dark:hover:bg-orange-950/70 border border-orange-300 dark:border-orange-800 text-orange-700 dark:text-orange-300 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer">
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>Subir JSON (+ Checkpoint Duplo)</span>
-                    <input
-                      type="file"
-                      accept=".json,application/json"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = '';
-                        if (file) {
-                          handleUploadJsonAndSync(file);
-                        }
-                      }}
-                    />
-                  </label>
-                </div>
-
-                {/* Buscar Checkpoints (Google Drive ou Pasta Local) */}
-                <div className="pt-2 space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <History className="w-3.5 h-3.5 text-orange-500" />
-                      <span className="font-semibold text-neutral-800 dark:text-neutral-200">
-                        Buscar Checkpoints (Google Drive ou Pasta Local)
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={syncBusy === 'checkpoint'}
-                        onClick={handleCreateCheckpoint}
-                        className="px-2.5 py-1 bg-orange-600 hover:bg-orange-500 text-white rounded-lg text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
-                      >
-                        {syncBusy === 'checkpoint' && <Loader2 className="w-3 h-3 animate-spin" />}
-                        <span>Criar Checkpoint (Drive + Local)</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={syncBusy === 'list'}
-                        onClick={() => handleListFiles(false)}
-                        className="px-2.5 py-1 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 border border-neutral-300 dark:border-neutral-700 rounded-lg text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
-                      >
-                        <Search className="w-3 h-3 text-orange-500" />
-                        <span>{syncBusy === 'list' ? 'Buscando...' : 'Buscar Checkpoints'}</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Filtro de Origem e Busca */}
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="inline-flex rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 p-0.5 text-[11px]">
-                      {(['TODOS', 'DRIVE', 'LOCAL'] as const).map((tab) => (
-                        <button
-                          key={tab}
-                          type="button"
-                          onClick={() => setCheckpointSourceFilter(tab)}
-                          className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer transition-colors ${
-                            checkpointSourceFilter === tab
-                              ? 'bg-orange-600 text-white'
-                              : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
-                          }`}
-                        >
-                          {tab === 'TODOS' ? 'Todos' : tab === 'DRIVE' ? 'Google Drive' : 'Pasta Local (C:\\)'}
-                        </button>
-                      ))}
-                    </div>
-
-                    <input
-                      type="text"
-                      value={checkpointSearch}
-                      onChange={(e) => setCheckpointSearch(e.target.value)}
-                      placeholder="Filtrar por nome ou data..."
-                      className="flex-1 min-w-[160px] px-3 py-1.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-lg text-[11px] text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                    />
-                  </div>
-
-                  {(() => {
-                    const q = checkpointSearch.trim().toLowerCase();
-                    const driveItems =
-                      checkpointSourceFilter === 'LOCAL'
-                        ? []
-                        : driveFiles
-                            .filter((f) => !q || f.name.toLowerCase().includes(q))
-                            .map((f) => ({
-                              kind: 'DRIVE' as const,
-                              id: `drv::${f.id}`,
-                              name: f.name,
-                              isRoot: f.isRoot,
-                              size: f.size,
-                              lastUpdated: f.lastUpdated,
-                              location: 'Google Drive',
-                              rawDrive: f
-                            }));
-
-                    const localItems =
-                      checkpointSourceFilter === 'DRIVE'
-                        ? []
-                        : localCheckpoints
-                            .filter((f) => !q || f.name.toLowerCase().includes(q))
-                            .map((f) => ({
-                              kind: 'LOCAL' as const,
-                              id: f.id,
-                              name: f.name,
-                              isRoot: Boolean(f.isRoot),
-                              size: f.size,
-                              lastUpdated: f.lastUpdated,
-                              location: f.locationLabel,
-                              rawLocal: f
-                            }));
-
-                    const combined = [...driveItems, ...localItems].sort((a, b) => b.lastUpdated - a.lastUpdated);
-
-                    if (combined.length === 0) {
-                      return (
-                        <div className="p-3 bg-neutral-50 dark:bg-neutral-950 border border-dashed border-neutral-200 dark:border-neutral-800 rounded-lg text-[11px] text-neutral-500 text-center">
-                          Clique em <strong>Buscar Checkpoints</strong> para listar snapshots do Google Drive e da Pasta Local.
-                        </div>
-                      );
-                    }
-
-                    return (
-                      <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
-                        {combined.map((item) => (
-                          <div
-                            key={item.id}
-                            className="p-2.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-lg flex items-center justify-between gap-2 text-[11px]"
-                          >
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
-                                <span
-                                  className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                                    item.kind === 'DRIVE'
-                                      ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800'
-                                      : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                                  }`}
-                                >
-                                  {item.location}
-                                </span>
-                                <p className="font-mono font-semibold text-neutral-800 dark:text-neutral-200 truncate">
-                                  {item.name} {item.isRoot ? '(Mestre)' : ''}
-                                </p>
-                              </div>
-                              <p className="text-[10px] text-neutral-500 mt-0.5">
-                                {(item.size / 1024).toFixed(1)} KB · {new Date(item.lastUpdated).toLocaleString('pt-BR')}
-                              </p>
-                            </div>
-
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {item.kind === 'LOCAL' && item.rawLocal.downloadUrl && (
-                                <a
-                                  href={item.rawLocal.downloadUrl}
-                                  download={item.name}
-                                  className="px-2 py-1 bg-neutral-200 dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200 rounded text-[10px] font-semibold hover:bg-neutral-300 dark:hover:bg-neutral-700"
-                                >
-                                  Baixar
-                                </a>
-                              )}
-
-                              {(item.kind === 'LOCAL' || !item.isRoot) && (
-                                <button
-                                  type="button"
-                                  disabled={syncBusy === 'restore'}
-                                  onClick={() =>
-                                    item.kind === 'DRIVE'
-                                      ? handleRestoreCheckpoint(item.name)
-                                      : handleRestoreLocalCheckpoint(item.rawLocal)
-                                  }
-                                  className="px-2.5 py-1 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white rounded text-[10px] font-semibold cursor-pointer"
-                                >
-                                  Restaurar
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    );
-                  })()}
-                </div>
-              </div>
-
-              {/* Card Resetar Sistema (Zerar Completo ou Reset Parcial por Módulos) */}
-              <div className="pt-3 border-t border-neutral-200 dark:border-neutral-800">
-                <div className="p-4 rounded-xl bg-rose-50/60 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <p className="font-bold text-rose-800 dark:text-rose-200 flex items-center gap-1.5">
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Zerar Sistema ou Limpeza Parcial por Módulos</span>
-                    </p>
-                    <p className="text-[11px] text-rose-700/80 dark:text-rose-300/80 mt-0.5">
-                      Escolha limpar todo o banco de dados ou zerar apenas módulos específicos (Clientes, Kanban, Dashboard, Agendas, Eventos, Metas).
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setResetModalOpen(true)}
-                    className="px-3.5 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-bold shrink-0 cursor-pointer"
-                  >
-                    Configurar Reset...
-                  </button>
-                </div>
-              </div>
-
-              {/* Código Fonte Único Pronto para Deploy */}
-              <div className="pt-3 border-t border-neutral-200 dark:border-neutral-800 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="font-semibold text-neutral-800 dark:text-neutral-300">
-                    Script Único do Motor v2.1 para Google Apps Script:
-                  </p>
-                  <span className="text-[10px] font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 rounded-md">
-                    Code.gs + SetupSheet unificados
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={handleCopiarScript}
-                    className="px-3 py-2 bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-950 dark:hover:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 rounded-lg font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    {copiadoCodeGs ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-500" />
-                        <span>Código Completo Copiado!</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5 text-orange-500" />
-                        <span>Copiar Código Completo (Code.gs)</span>
-                      </>
-                    )}
-                  </button>
-
-                  <a
-                    href="https://script.google.com/home"
-                    target="_blank"
-                    rel="noreferrer"
-                    className="px-3 py-2 bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/40 dark:hover:bg-orange-950/70 border border-orange-300 dark:border-orange-800 text-orange-700 dark:text-orange-300 rounded-lg font-semibold flex items-center justify-center gap-1.5 transition-colors"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    <span>Abrir Apps Script</span>
-                  </a>
-                </div>
-
-                <div className="p-3 bg-neutral-50 dark:bg-neutral-950/60 border border-neutral-200 dark:border-neutral-800 rounded-lg text-[11px] text-neutral-600 dark:text-neutral-400 space-y-1">
-                  <p className="font-semibold text-neutral-800 dark:text-neutral-300">Instruções de Deploy (Código Único — Agenda Ativa):</p>
-                  <ol className="list-decimal list-inside space-y-0.5">
-                    <li>
-                      Clique em <strong>Abrir Apps Script</strong> acima (ou{' '}
-                      <a href="https://script.new" target="_blank" rel="noreferrer" className="text-orange-600 dark:text-orange-400 underline font-semibold">
-                        criar novo em script.new
-                      </a>
-                      ).
-                    </li>
-                    <li>Cole todo o código copiado dentro de <code>Code.gs</code> e salve (<strong>Ctrl + S</strong>) — o instalador das 13 abas já está incluso nele.</li>
-                    <li><em>(Opcional)</em> Execute <code>inicializarPlanilha</code> ou <code>testConnection</code> no editor para criar/formatar as 13 abas na hora.</li>
-                    <li>Clique em <strong>Implantar &gt; Nova Implantação &gt; App da Web</strong> (Executar como: <em>Eu</em> · Acesso: <em>Qualquer pessoa</em>). Se já existe, use <strong>Gerenciar implantações &gt; Editar &gt; Nova versão</strong>.</li>
-                    <li>Cole a URL <code>/exec</code> gerada acima e clique em <strong>Salvar URL</strong>.</li>
-                  </ol>
-                </div>
-              </div>
-            </div>
-          </div>
+            </>
           )}
         </div>
       )}
