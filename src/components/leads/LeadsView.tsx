@@ -10,7 +10,9 @@ import {
   aplicarMascaraTelefoneBR,
   isTelefoneBRValido,
   sanitizarEmailInput,
-  isEmailValido
+  isEmailValido,
+  normalizarDataIso,
+  normalizarHoraHHMM
 } from '../../utils/formatters';
 import {
   buildLeadsCsvContent,
@@ -29,7 +31,6 @@ import {
   X,
   Phone,
   Mail,
-  Building,
   Check,
   Trash2,
   RotateCcw,
@@ -65,20 +66,21 @@ export const LeadsView: React.FC = () => {
   const isLeadVisibleForUser = (l: LeadEntity) => {
     if (canAccessAll) return true;
     if (l.responsavel_id === currentUser.id_usuario) return true;
-    const ev = db.eventos.find(e => e.id_evento === l.origem_primeiro_evento);
+    const firstAgd = db.agendamentos.find(a => a.id_lead === l.id_lead);
+    const ev = db.eventos.find(e => e.id_evento === (l.origem_primeiro_evento || firstAgd?.id_evento));
     return ev?.responsavel_id === currentUser.id_usuario;
   };
 
   const leadsAtivos = useMemo(
     () => db.leads.filter(l => !l.excluido && isLeadVisibleForUser(l)),
-    [db.leads, db.eventos, refreshKey, canAccessAll, currentUser.id_usuario]
+    [db.leads, db.eventos, db.agendamentos, refreshKey, canAccessAll, currentUser.id_usuario]
   );
   const leadsLixeira = useMemo(
     () =>
       db.leads
         .filter(l => l.excluido && isLeadVisibleForUser(l))
         .sort((a, b) => (b.excluido_em || '').localeCompare(a.excluido_em || '')),
-    [db.leads, db.eventos, refreshKey, canAccessAll, currentUser.id_usuario]
+    [db.leads, db.eventos, db.agendamentos, refreshKey, canAccessAll, currentUser.id_usuario]
   );
 
   const [abaAtiva, setAbaAtiva] = useState<'ATIVOS' | 'LIXEIRA'>('ATIVOS');
@@ -122,16 +124,90 @@ export const LeadsView: React.FC = () => {
   const [editNome, setEditNome] = useState('');
   const [editWhatsapp, setEditWhatsapp] = useState('');
   const [editEmail, setEditEmail] = useState('');
-  const [editEmpresa, setEditEmpresa] = useState('');
-  const [editCargo, setEditCargo] = useState('');
   const [editLocal, setEditLocal] = useState('');
   const [editAlunoGanhador, setEditAlunoGanhador] = useState('');
   const [editStatusCliente, setEditStatusCliente] = useState<StatusClienteLead>('LEAD');
   const [editObservacoes, setEditObservacoes] = useState('');
   const [editErro, setEditErro] = useState<string | null>(null);
 
-  const getResumoFinanceiroLead = (lead: LeadEntity) => {
-    const crmDoLead = db.crm.filter(c => c.id_lead === lead.id_lead);
+  const resolveLeadDetails = (lead: LeadEntity) => {
+    const agendamentosLead = db.agendamentos
+      .filter(a => a.id_lead === lead.id_lead)
+      .sort((a, b) => {
+        const keyA = `${normalizarDataIso(a.data_agendamento) || ''} ${normalizarHoraHHMM(a.hora_inicio) || ''} ${a.criado_em || ''}`;
+        const keyB = `${normalizarDataIso(b.data_agendamento) || ''} ${normalizarHoraHHMM(b.hora_inicio) || ''} ${b.criado_em || ''}`;
+        return keyB.localeCompare(keyA);
+      });
+    const ultimoAgd = agendamentosLead[0];
+    const primeiroAgd = agendamentosLead[agendamentosLead.length - 1];
+    const agdIds = new Set(agendamentosLead.map(a => a.id_agendamento));
+
+    const resolvedEventoId =
+      lead.origem_primeiro_evento || primeiroAgd?.id_evento || ultimoAgd?.id_evento || '';
+    const eventoOrigem = resolvedEventoId
+      ? db.eventos.find(e => e.id_evento === resolvedEventoId)
+      : undefined;
+
+    const respostasLead = db.respostas.filter(
+      r => r.id_lead === lead.id_lead || (r.id_agendamento && agdIds.has(r.id_agendamento))
+    );
+
+    let localResolvido = (lead.local || '').trim();
+    let alunoGanhadorResolvido = (lead.aluno_ganhador || '').trim();
+
+    if (!localResolvido || !alunoGanhadorResolvido) {
+      for (const resp of respostasLead) {
+        const val = String(resp.valor || '').trim();
+        if (!val) continue;
+        const campo = db.campos_formulario.find(c => c.id_campo === resp.id_campo);
+        const refTxt = `${campo?.nome_campo || ''} ${campo?.label || ''}`
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+        const isAluno =
+          refTxt.includes('ganhador') ||
+          refTxt.includes('aluno') ||
+          refTxt.includes('estudante') ||
+          refTxt.includes('bolsista') ||
+          refTxt.includes('contemplado') ||
+          refTxt.includes('premiado');
+        const isLocal =
+          !isAluno &&
+          (refTxt.includes('local') ||
+            refTxt.includes('escola') ||
+            refTxt.includes('bairro') ||
+            refTxt.includes('colegio') ||
+            refTxt.includes('unidade'));
+        if (!alunoGanhadorResolvido && isAluno) alunoGanhadorResolvido = val;
+        if (!localResolvido && isLocal) localResolvido = val;
+      }
+    }
+
+    const totalAgendamentos =
+      agendamentosLead.length > 0 ? agendamentosLead.length : Number(lead.total_agendamentos) || 0;
+    const ultimaInteracao =
+      lead.data_ultimo_agendamento || ultimoAgd?.criado_em || ultimoAgd?.data_agendamento || lead.criado_em || '';
+
+    return {
+      agendamentosLead,
+      ultimoAgd,
+      primeiroAgd,
+      agdIds,
+      resolvedEventoId,
+      eventoOrigem,
+      respostasLead,
+      localResolvido,
+      alunoGanhadorResolvido,
+      totalAgendamentos,
+      ultimaInteracao
+    };
+  };
+
+  const getResumoFinanceiroLead = (lead: LeadEntity, detailsParam?: ReturnType<typeof resolveLeadDetails>) => {
+    const details = detailsParam || resolveLeadDetails(lead);
+    const crmDoLead = db.crm.filter(
+      c => c.id_lead === lead.id_lead || (c.id_agendamento_origem && details.agdIds.has(c.id_agendamento_origem))
+    );
     const comprasGanhas = crmDoLead.filter(c => c.estagio === 'GANHO');
     const totalInvestido = comprasGanhas.reduce(
       (acc, c) => acc + (Number(c.valor_fechado) || Number(c.valor_estimado) || 0),
@@ -146,7 +222,7 @@ export const LeadsView: React.FC = () => {
     );
 
     const cardRef = oportunidadesAbertas[0] || comprasGanhas[0] || crmDoLead[0];
-    const eventoOrigem = db.eventos.find(e => e.id_evento === lead.origem_primeiro_evento);
+    const eventoOrigem = details.eventoOrigem;
     const produtoNome = cardRef?.produto_nome || eventoOrigem?.produto_nome || eventoOrigem?.nome || '';
     const produtoValorMensal = cardRef?.produto_valor_mensal ?? eventoOrigem?.produto_valor_mensal ?? 0;
     const produtoParcelas = cardRef?.produto_parcelas ?? eventoOrigem?.produto_parcelas ?? 1;
@@ -176,19 +252,21 @@ export const LeadsView: React.FC = () => {
   const locaisDisponiveis = useMemo(() => {
     const setLocais = new Set<string>();
     baseLista.forEach((l) => {
-      if (l.local && l.local.trim()) {
-        setLocais.add(l.local.trim());
+      const det = resolveLeadDetails(l);
+      if (det.localResolvido) {
+        setLocais.add(det.localResolvido);
       }
     });
     return Array.from(setLocais).sort((a, b) => a.localeCompare(b));
-  }, [baseLista]);
+  }, [baseLista, db.agendamentos, db.respostas, db.campos_formulario]);
 
   const leadsFiltrados = useMemo(() => {
     return baseLista.filter((lead) => {
-      if (eventoFiltro !== 'todos' && lead.origem_primeiro_evento !== eventoFiltro) return false;
-      if (localFiltro !== 'todos' && (lead.local || '').trim() !== localFiltro) return false;
+      const det = resolveLeadDetails(lead);
+      if (eventoFiltro !== 'todos' && det.resolvedEventoId !== eventoFiltro) return false;
+      if (localFiltro !== 'todos' && det.localResolvido !== localFiltro) return false;
       if (statusFiltro !== 'todos') {
-        const resumo = getResumoFinanceiroLead(lead);
+        const resumo = getResumoFinanceiroLead(lead, det);
         if (resumo.statusComercial !== statusFiltro) return false;
       }
       if (!busca.trim()) return true;
@@ -197,13 +275,15 @@ export const LeadsView: React.FC = () => {
       return (
         lead.nome.toLowerCase().includes(termo) ||
         lead.whatsapp.includes(termo) ||
+        formatarTelefoneBR(lead.whatsapp).toLowerCase().includes(termo) ||
         (lead.email && lead.email.toLowerCase().includes(termo)) ||
-        (lead.empresa && lead.empresa.toLowerCase().includes(termo)) ||
-        (lead.local && lead.local.toLowerCase().includes(termo)) ||
-        (lead.aluno_ganhador && lead.aluno_ganhador.toLowerCase().includes(termo))
+        (det.localResolvido && det.localResolvido.toLowerCase().includes(termo)) ||
+        (det.alunoGanhadorResolvido && det.alunoGanhadorResolvido.toLowerCase().includes(termo)) ||
+        (det.eventoOrigem?.nome && det.eventoOrigem.nome.toLowerCase().includes(termo)) ||
+        (det.ultimoAgd?.protocolo && det.ultimoAgd.protocolo.toLowerCase().includes(termo))
       );
     });
-  }, [baseLista, busca, eventoFiltro, localFiltro, statusFiltro, db.crm, db.eventos]);
+  }, [baseLista, busca, eventoFiltro, localFiltro, statusFiltro, db.crm, db.eventos, db.agendamentos, db.respostas, db.campos_formulario]);
 
   const handleDeleteLeadPermanentFromActive = (lead: LeadEntity) => {
     storage.permanentlyDeleteLead(lead.id_lead);
@@ -261,15 +341,14 @@ export const LeadsView: React.FC = () => {
   };
 
   const handleOpenDetalhes = (lead: LeadEntity) => {
-    const resumo = getResumoFinanceiroLead(lead);
+    const details = resolveLeadDetails(lead);
+    const resumo = getResumoFinanceiroLead(lead, details);
     setLeadSelecionado(lead);
     setEditNome(lead.nome);
     setEditWhatsapp(aplicarMascaraTelefoneBR(lead.whatsapp));
     setEditEmail(lead.email);
-    setEditEmpresa(lead.empresa || '');
-    setEditCargo(lead.cargo || '');
-    setEditLocal(lead.local || '');
-    setEditAlunoGanhador(lead.aluno_ganhador || '');
+    setEditLocal(details.localResolvido || '');
+    setEditAlunoGanhador(details.alunoGanhadorResolvido || '');
     setEditStatusCliente(resumo.statusComercial);
     setEditObservacoes(lead.observacoes || '');
     setEditErro(null);
@@ -303,8 +382,6 @@ export const LeadsView: React.FC = () => {
       nome: editNome.trim(),
       whatsapp: editWhatsapp.replace(/\D/g, ''),
       email: editEmail.trim().toLowerCase(),
-      empresa: editEmpresa.trim(),
-      cargo: editCargo.trim(),
       local: editLocal.trim() || undefined,
       aluno_ganhador: editAlunoGanhador.trim() || undefined,
       status_cliente: editStatusCliente,
@@ -320,13 +397,22 @@ export const LeadsView: React.FC = () => {
 
   const agendamentosDoLead = useMemo(() => {
     if (!leadSelecionado) return [];
-    return db.agendamentos.filter(a => a.id_lead === leadSelecionado.id_lead);
-  }, [leadSelecionado, db.agendamentos]);
+    return db.agendamentos
+      .filter(a => a.id_lead === leadSelecionado.id_lead)
+      .sort((a, b) => {
+        const keyA = `${normalizarDataIso(a.data_agendamento)} ${normalizarHoraHHMM(a.hora_inicio)}`;
+        const keyB = `${normalizarDataIso(b.data_agendamento)} ${normalizarHoraHHMM(b.hora_inicio)}`;
+        return keyB.localeCompare(keyA);
+      });
+  }, [leadSelecionado, db.agendamentos, refreshKey]);
 
   const respostasDoLead = useMemo(() => {
     if (!leadSelecionado) return [];
-    return db.respostas.filter(r => r.id_lead === leadSelecionado.id_lead);
-  }, [leadSelecionado, db.respostas]);
+    const agdIds = new Set(agendamentosDoLead.map(a => a.id_agendamento));
+    return db.respostas.filter(
+      r => r.id_lead === leadSelecionado.id_lead || (r.id_agendamento && agdIds.has(r.id_agendamento))
+    );
+  }, [leadSelecionado, agendamentosDoLead, db.respostas]);
 
   const handleExportCsv = () => {
     const listaExportar = leadsFiltrados;
@@ -610,8 +696,8 @@ export const LeadsView: React.FC = () => {
             onChange={(e) => setBusca(e.target.value)}
             placeholder={
               abaAtiva === 'ATIVOS'
-                ? 'Buscar por nome, WhatsApp, e-mail, empresa ou local...'
-                : 'Buscar na lixeira por nome, WhatsApp, e-mail, empresa ou local...'
+                ? 'Buscar por nome, WhatsApp, e-mail, escola, aluno ou protocolo...'
+                : 'Buscar na lixeira por nome, WhatsApp, e-mail, escola ou aluno...'
             }
             className="w-full pl-9 pr-4 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white placeholder-neutral-400 focus:outline-none focus:border-orange-500"
           />
@@ -663,14 +749,14 @@ export const LeadsView: React.FC = () => {
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950/60 text-neutral-500 dark:text-neutral-400 font-semibold uppercase tracking-wider">
-                <th className="py-3 px-4">Nome / Empresa</th>
+                <th className="py-3 px-4">Participante / Origem</th>
                 <th className="py-3 px-4">Contato</th>
                 <th className="py-3 px-4">Status</th>
                 <th className="py-3 px-4">Produto / Valor</th>
                 <th className="py-3 px-4">Já Investido</th>
                 <th className="py-3 px-4 text-center">Agend.</th>
                 <th className="py-3 px-4">
-                  {abaAtiva === 'ATIVOS' ? 'Última Interação' : 'Excluído em'}
+                  {abaAtiva === 'ATIVOS' ? 'Agendamento / Interação' : 'Excluído em'}
                 </th>
                 <th className="py-3 px-4 text-right">Ações</th>
               </tr>
@@ -686,25 +772,41 @@ export const LeadsView: React.FC = () => {
                 </tr>
               ) : (
                 leadsFiltrados.map((lead) => {
-                  const resumo = getResumoFinanceiroLead(lead);
+                  const details = resolveLeadDetails(lead);
+                  const resumo = getResumoFinanceiroLead(lead, details);
+                  const agdData = details.ultimoAgd
+                    ? (normalizarDataIso(details.ultimoAgd.data_agendamento) || details.ultimoAgd.data_agendamento)
+                    : '';
+                  const agdHora = details.ultimoAgd
+                    ? (normalizarHoraHHMM(details.ultimoAgd.hora_inicio) || details.ultimoAgd.hora_inicio)
+                    : '';
                   return (
                   <tr
                     key={lead.id_lead}
                     className="hover:bg-neutral-50 dark:hover:bg-neutral-800/40 transition-colors"
                   >
                     <td className="py-3.5 px-4 font-medium text-neutral-900 dark:text-white">
-                      <div className="space-y-0.5">
+                      <div className="space-y-1">
                         <p className="font-semibold text-neutral-900 dark:text-neutral-100">{lead.nome}</p>
-                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                          {lead.empresa || lead.id_lead}
-                          {lead.cargo ? ` · ${lead.cargo}` : ''}
-                        </p>
-                        {lead.local && (
-                          <p className="inline-flex items-center gap-1 text-[10px] font-medium text-orange-700 dark:text-orange-300 bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-900/50 px-1.5 py-0.5 rounded mt-0.5">
-                            <MapPin className="w-2.5 h-2.5 shrink-0" />
-                            <span>{lead.local}</span>
+                        {details.eventoOrigem?.nome && (
+                          <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                            {details.eventoOrigem.nome}
                           </p>
                         )}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {details.alunoGanhadorResolvido && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/50 px-1.5 py-0.5 rounded">
+                              <Award className="w-2.5 h-2.5 shrink-0" />
+                              <span>{details.alunoGanhadorResolvido}</span>
+                            </span>
+                          )}
+                          {details.localResolvido && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-medium text-orange-700 dark:text-orange-300 bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-900/50 px-1.5 py-0.5 rounded">
+                              <MapPin className="w-2.5 h-2.5 shrink-0" />
+                              <span>{details.localResolvido}</span>
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </td>
 
@@ -766,13 +868,43 @@ export const LeadsView: React.FC = () => {
                     </td>
 
                     <td className="py-3.5 px-4 text-center font-mono tabular-nums font-bold text-orange-600 dark:text-orange-400">
-                      {lead.total_agendamentos}
+                      {details.totalAgendamentos}
                     </td>
 
-                    <td className="py-3.5 px-4 text-neutral-500 dark:text-neutral-400">
-                      {abaAtiva === 'ATIVOS'
-                        ? formatarDataBR(lead.data_ultimo_agendamento)
-                        : formatarDataHoraBR(lead.excluido_em)}
+                    <td className="py-3.5 px-4 text-neutral-600 dark:text-neutral-300">
+                      {abaAtiva === 'ATIVOS' ? (
+                        details.ultimoAgd ? (
+                          <div className="space-y-0.5">
+                            <p className="font-mono text-[11px] font-semibold text-neutral-800 dark:text-neutral-100 whitespace-nowrap">
+                              {agdData ? formatarDataBR(agdData) : '-'}
+                              {agdHora ? ` às ${agdHora}` : ''}
+                            </p>
+                            <span
+                              className={`inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                                details.ultimoAgd.status === 'CANCELADO'
+                                  ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                                  : details.ultimoAgd.status === 'REALIZADO'
+                                  ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                  : details.ultimoAgd.status === 'NO_SHOW'
+                                  ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                                  : 'bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800'
+                              }`}
+                            >
+                              {details.ultimoAgd.status === 'CONFIRMADO'
+                                ? 'Agendado'
+                                : details.ultimoAgd.status === 'REALIZADO'
+                                ? 'Realizado'
+                                : details.ultimoAgd.status === 'CANCELADO'
+                                ? 'Cancelado'
+                                : 'Não compareceu'}
+                            </span>
+                          </div>
+                        ) : (
+                          <span>{formatarDataBR(details.ultimaInteracao)}</span>
+                        )
+                      ) : (
+                        formatarDataHoraBR(lead.excluido_em)
+                      )}
                     </td>
 
                     <td className="py-3.5 px-4 text-right">
@@ -888,7 +1020,8 @@ export const LeadsView: React.FC = () => {
 
             {/* Conteúdo */}
             {(() => {
-              const resumoLead = getResumoFinanceiroLead(leadSelecionado);
+              const detailsLead = resolveLeadDetails(leadSelecionado);
+              const resumoLead = getResumoFinanceiroLead(leadSelecionado, detailsLead);
               return (
             <div className="p-6 space-y-6 flex-1 overflow-y-auto">
               <div className="p-4 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl flex flex-wrap items-start justify-between gap-4">
@@ -916,30 +1049,21 @@ export const LeadsView: React.FC = () => {
                       <Mail className="w-3.5 h-3.5 text-blue-500" />
                       {leadSelecionado.email || 'Sem e-mail'}
                     </span>
-                    {leadSelecionado.empresa && (
-                      <>
-                        <span>·</span>
-                        <span className="flex items-center gap-1">
-                          <Building className="w-3.5 h-3.5 text-neutral-400" />
-                          {leadSelecionado.empresa} {leadSelecionado.cargo ? `(${leadSelecionado.cargo})` : ''}
-                        </span>
-                      </>
-                    )}
-                    {leadSelecionado.local && (
+                    {detailsLead.localResolvido && (
                       <>
                         <span>·</span>
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-900/50 text-orange-800 dark:text-orange-300 font-medium">
                           <MapPin className="w-3 h-3 text-orange-500 shrink-0" />
-                          <span>Escola / Local: {leadSelecionado.local}</span>
+                          <span>Escola / Local: {detailsLead.localResolvido}</span>
                         </span>
                       </>
                     )}
-                    {leadSelecionado.aluno_ganhador && (
+                    {detailsLead.alunoGanhadorResolvido && (
                       <>
                         <span>·</span>
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/50 text-amber-800 dark:text-amber-300 font-medium">
                           <Award className="w-3 h-3 text-amber-500 shrink-0" />
-                          <span>Aluno ganhador: {leadSelecionado.aluno_ganhador}</span>
+                          <span>Aluno ganhador: {detailsLead.alunoGanhadorResolvido}</span>
                         </span>
                       </>
                     )}
@@ -1132,7 +1256,7 @@ export const LeadsView: React.FC = () => {
                           </div>
                           <div className="text-right space-y-1.5 shrink-0 flex flex-col items-end">
                             <p className="font-mono text-neutral-800 dark:text-neutral-200">
-                              {formatarDataBR(agd.data_agendamento)} às {agd.hora_inicio}
+                              {formatarDataBR(normalizarDataIso(agd.data_agendamento) || agd.data_agendamento)} às {normalizarHoraHHMM(agd.hora_inicio) || agd.hora_inicio || '-'}
                             </p>
                             <div className="flex flex-wrap items-center justify-end gap-1.5">
                               <select
@@ -1291,27 +1415,6 @@ export const LeadsView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-neutral-700 dark:text-neutral-300 mb-1">Empresa</label>
-                  <input
-                    type="text"
-                    value={editEmpresa}
-                    onChange={(e) => setEditEmpresa(e.target.value)}
-                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block font-medium text-neutral-700 dark:text-neutral-300 mb-1">Cargo</label>
-                  <input
-                    type="text"
-                    value={editCargo}
-                    onChange={(e) => setEditCargo(e.target.value)}
-                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white"
-                  />
-                </div>
-              </div>
-
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block font-medium text-neutral-700 dark:text-neutral-300 mb-1">
@@ -1419,7 +1522,7 @@ export const LeadsView: React.FC = () => {
                     1. Selecione seu arquivo .CSV
                   </p>
                   <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    Colunas aceitas: nome, whatsapp/telefone, email, empresa, cargo, local/escola, aluno_ganhador, status_cliente, observacoes e demais campos do sistema.
+                    Colunas aceitas: nome, whatsapp/telefone, email, local/escola, aluno_ganhador, status_cliente, observacoes e demais campos do sistema.
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">

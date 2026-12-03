@@ -13,7 +13,15 @@ import {
   TipoHistoricoCrm,
   UsuarioEntity
 } from '../../types/database';
-import { formatarMoedaBRL, formatarDataBR, formatarDataHoraBR, formatarTelefoneBR, gerarCodigoAleatorio } from '../../utils/formatters';
+import {
+  formatarMoedaBRL,
+  formatarDataBR,
+  formatarDataHoraBR,
+  formatarTelefoneBR,
+  gerarCodigoAleatorio,
+  normalizarDataIso,
+  normalizarHoraHHMM
+} from '../../utils/formatters';
 import {
   Plus,
   Search,
@@ -202,11 +210,26 @@ export const CrmKanbanView: React.FC = () => {
     return bestValue;
   };
 
+  const findAgendamentoForCard = (card: CrmOportunidadeEntity): AgendamentoEntity | undefined => {
+    if (card.id_agendamento_origem) {
+      const direct = agendamentosById.get(card.id_agendamento_origem);
+      if (direct) return direct;
+    }
+    const candidates = db.agendamentos.filter((a) => a.id_lead === card.id_lead);
+    if (candidates.length === 0) return undefined;
+    return [...candidates].sort((a, b) => {
+      const cancA = a.status === 'CANCELADO' ? 1 : 0;
+      const cancB = b.status === 'CANCELADO' ? 1 : 0;
+      if (cancA !== cancB) return cancA - cancB;
+      const keyA = `${normalizarDataIso(a.data_agendamento)} ${normalizarHoraHHMM(a.hora_inicio)}`;
+      const keyB = `${normalizarDataIso(b.data_agendamento)} ${normalizarHoraHHMM(b.hora_inicio)}`;
+      return keyB.localeCompare(keyA);
+    })[0];
+  };
+
   const getCardContext = (card: CrmOportunidadeEntity) => {
     const lead = leadsById.get(card.id_lead);
-    const agendamento = card.id_agendamento_origem
-      ? agendamentosById.get(card.id_agendamento_origem)
-      : undefined;
+    const agendamento = findAgendamentoForCard(card);
 
     let evento: EventoEntity | undefined = agendamento?.id_evento
       ? eventosById.get(agendamento.id_evento)
@@ -221,8 +244,9 @@ export const CrmKanbanView: React.FC = () => {
       evento = eventosById.get(lead.origem_primeiro_evento);
     }
 
-    const respostasAgendamento = card.id_agendamento_origem
-      ? db.respostas.filter((r) => r.id_agendamento === card.id_agendamento_origem)
+    const agdIdForResp = agendamento?.id_agendamento || card.id_agendamento_origem;
+    const respostasAgendamento = agdIdForResp
+      ? db.respostas.filter((r) => r.id_agendamento === agdIdForResp)
       : [];
     const respostasLead = lead
       ? db.respostas.filter((r) => r.id_lead === lead.id_lead)
@@ -392,13 +416,14 @@ export const CrmKanbanView: React.FC = () => {
   const datasDisponiveis = useMemo(() => {
     const set = new Set<string>();
     cardsBaseEventoBusca.forEach((card) => {
-      const agd = card.id_agendamento_origem ? agendamentosById.get(card.id_agendamento_origem) : undefined;
-      if (agd?.data_agendamento) {
-        set.add(agd.data_agendamento);
+      const agd = findAgendamentoForCard(card);
+      const dataIso = normalizarDataIso(agd?.data_agendamento);
+      if (dataIso) {
+        set.add(dataIso);
       }
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [cardsBaseEventoBusca, agendamentosById]);
+  }, [cardsBaseEventoBusca, agendamentosById, db.agendamentos]);
 
   // Lista de Horários da Agenda (combina slots configurados do Evento + horários com agendamentos no CRM)
   const horariosAgendaFiltro = useMemo(() => {
@@ -408,10 +433,12 @@ export const CrmKanbanView: React.FC = () => {
       db.horarios
         .filter((h) => h.id_evento === eventoFiltro && h.ativo)
         .forEach((h) => {
-          if (h.hora_inicio && !slotMap.has(h.hora_inicio)) {
-            slotMap.set(h.hora_inicio, {
-              hora_inicio: h.hora_inicio,
-              hora_fim: h.hora_fim || h.hora_inicio,
+          const hi = normalizarHoraHHMM(h.hora_inicio) || h.hora_inicio;
+          const hf = normalizarHoraHHMM(h.hora_fim) || h.hora_fim || hi;
+          if (hi && !slotMap.has(hi)) {
+            slotMap.set(hi, {
+              hora_inicio: hi,
+              hora_fim: hf,
               count: 0
             });
           }
@@ -420,10 +447,12 @@ export const CrmKanbanView: React.FC = () => {
       db.horarios
         .filter((h) => h.ativo)
         .forEach((h) => {
-          if (h.hora_inicio && !slotMap.has(h.hora_inicio)) {
-            slotMap.set(h.hora_inicio, {
-              hora_inicio: h.hora_inicio,
-              hora_fim: h.hora_fim || h.hora_inicio,
+          const hi = normalizarHoraHHMM(h.hora_inicio) || h.hora_inicio;
+          const hf = normalizarHoraHHMM(h.hora_fim) || h.hora_fim || hi;
+          if (hi && !slotMap.has(hi)) {
+            slotMap.set(hi, {
+              hora_inicio: hi,
+              hora_fim: hf,
               count: 0
             });
           }
@@ -431,17 +460,20 @@ export const CrmKanbanView: React.FC = () => {
     }
 
     cardsBaseEventoBusca.forEach((card) => {
-      const agd = card.id_agendamento_origem ? agendamentosById.get(card.id_agendamento_origem) : undefined;
-      if (!agd || !agd.hora_inicio) return;
-      if (dataFiltro !== 'todas' && agd.data_agendamento !== dataFiltro) return;
+      const agd = findAgendamentoForCard(card);
+      const hi = normalizarHoraHHMM(agd?.hora_inicio);
+      const hf = normalizarHoraHHMM(agd?.hora_fim) || hi;
+      const dataIso = normalizarDataIso(agd?.data_agendamento);
+      if (!agd || !hi) return;
+      if (dataFiltro !== 'todas' && dataIso !== dataFiltro) return;
 
-      const existing = slotMap.get(agd.hora_inicio);
+      const existing = slotMap.get(hi);
       if (existing) {
         existing.count += 1;
       } else {
-        slotMap.set(agd.hora_inicio, {
-          hora_inicio: agd.hora_inicio,
-          hora_fim: agd.hora_fim || agd.hora_inicio,
+        slotMap.set(hi, {
+          hora_inicio: hi,
+          hora_fim: hf,
           count: 1
         });
       }
@@ -450,19 +482,21 @@ export const CrmKanbanView: React.FC = () => {
     const list = Array.from(slotMap.values());
     // Quando nenhum evento específico estiver selecionado, prioriza horários configurados ou com leads
     return list.sort((a, b) => a.hora_inicio.localeCompare(b.hora_inicio));
-  }, [eventoFiltro, dataFiltro, db.horarios, cardsBaseEventoBusca, agendamentosById]);
+  }, [eventoFiltro, dataFiltro, db.horarios, cardsBaseEventoBusca, agendamentosById, db.agendamentos]);
 
   // Cards Filtrados finais (Evento + Data + Horário + Responsável + Busca)
   const cardsFiltrados = useMemo(() => {
     return cardsBaseEventoBusca.filter((card) => {
       if (dataFiltro === 'todas' && horarioFiltro === 'todos') return true;
-      const agd = card.id_agendamento_origem ? agendamentosById.get(card.id_agendamento_origem) : undefined;
+      const agd = findAgendamentoForCard(card);
       if (!agd) return false;
-      if (dataFiltro !== 'todas' && agd.data_agendamento !== dataFiltro) return false;
-      if (horarioFiltro !== 'todos' && agd.hora_inicio !== horarioFiltro) return false;
+      const dataIso = normalizarDataIso(agd.data_agendamento);
+      const hi = normalizarHoraHHMM(agd.hora_inicio);
+      if (dataFiltro !== 'todas' && dataIso !== dataFiltro) return false;
+      if (horarioFiltro !== 'todos' && hi !== horarioFiltro) return false;
       return true;
     });
-  }, [cardsBaseEventoBusca, dataFiltro, horarioFiltro, agendamentosById]);
+  }, [cardsBaseEventoBusca, dataFiltro, horarioFiltro, agendamentosById, db.agendamentos]);
 
   // Totalizador de Vendas Conquistadas (reflete o filtro ativo, ex: só o evento selecionado)
   const valorTotalGanho = useMemo(() => {
@@ -772,8 +806,8 @@ export const CrmKanbanView: React.FC = () => {
               >
                 Todos ({cardsBaseEventoBusca.filter(c => {
                   if (dataFiltro === 'todas') return true;
-                  const ag = c.id_agendamento_origem ? agendamentosById.get(c.id_agendamento_origem) : undefined;
-                  return ag?.data_agendamento === dataFiltro;
+                  const ag = findAgendamentoForCard(c);
+                  return normalizarDataIso(ag?.data_agendamento) === dataFiltro;
                 }).length})
               </button>
               {horariosAgendaFiltro.map((slot) => {
@@ -825,10 +859,12 @@ export const CrmKanbanView: React.FC = () => {
             const cardsDaColuna = cardsFiltrados
               .filter(c => isCardInColumn(c, coluna.id))
               .sort((a, b) => {
-                const agA = a.id_agendamento_origem ? agendamentosById.get(a.id_agendamento_origem) : undefined;
-                const agB = b.id_agendamento_origem ? agendamentosById.get(b.id_agendamento_origem) : undefined;
+                const agA = findAgendamentoForCard(a);
+                const agB = findAgendamentoForCard(b);
                 if (agA && agB) {
-                  return `${agA.data_agendamento} ${agA.hora_inicio}`.localeCompare(`${agB.data_agendamento} ${agB.hora_inicio}`);
+                  const kA = `${normalizarDataIso(agA.data_agendamento)} ${normalizarHoraHHMM(agA.hora_inicio)}`;
+                  const kB = `${normalizarDataIso(agB.data_agendamento)} ${normalizarHoraHHMM(agB.hora_inicio)}`;
+                  return kA.localeCompare(kB);
                 }
                 if (agA) return -1;
                 if (agB) return 1;
@@ -955,12 +991,48 @@ export const CrmKanbanView: React.FC = () => {
                             </div>
                           )}
 
-                          {/* 2. Evento agendado logo abaixo */}
-                          <div className="flex items-center gap-1.5 text-[10px] font-medium opacity-80">
-                            <Calendar className="w-3 h-3 text-orange-500 shrink-0" />
-                            <span className="truncate" title={evento?.nome || card.produto_nome || ''}>
-                              {evento ? evento.nome : (card.produto_nome || 'Evento não vinculado')}
-                            </span>
+                          {/* 2. Evento agendado + Data e Horário sempre visíveis no card */}
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-1.5 text-[10px] font-medium opacity-80">
+                              <Calendar className="w-3 h-3 text-orange-500 shrink-0" />
+                              <span className="truncate" title={evento?.nome || card.produto_nome || ''}>
+                                {evento ? evento.nome : (card.produto_nome || 'Evento não vinculado')}
+                              </span>
+                            </div>
+
+                            {agendamento ? (() => {
+                              const agdDataNorm = normalizarDataIso(agendamento.data_agendamento) || agendamento.data_agendamento;
+                              const agdHoraIniNorm = normalizarHoraHHMM(agendamento.hora_inicio) || agendamento.hora_inicio;
+                              const agdHoraFimNorm = normalizarHoraHHMM(agendamento.hora_fim) || agendamento.hora_fim;
+                              return (
+                                <div className="flex flex-wrap items-center justify-between gap-1 px-1.5 py-1 rounded bg-white/80 dark:bg-neutral-900/90 border border-neutral-200/80 dark:border-neutral-800 text-[10px] font-mono">
+                                  <span className="font-semibold text-neutral-800 dark:text-neutral-200">
+                                    {formatarDataBR(agdDataNorm)}
+                                  </span>
+                                  <span className="inline-flex items-center gap-1 font-bold text-orange-600 dark:text-orange-400">
+                                    <Clock className="w-2.5 h-2.5 shrink-0" />
+                                    <span>
+                                      {agdHoraIniNorm || 'Sem hora'}
+                                      {agdHoraFimNorm && agdHoraIniNorm && agdHoraFimNorm !== agdHoraIniNorm ? `–${agdHoraFimNorm}` : ''}
+                                    </span>
+                                  </span>
+                                  {agStatusInfo && (
+                                    <span className={`px-1 py-px rounded border text-[9px] font-sans font-semibold ${agStatusInfo.cls}`}>
+                                      {agStatusInfo.label}
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })() : (
+                              card.data_proximo_followup && (
+                                <div className="flex items-center gap-1 text-[10px] opacity-70 font-mono">
+                                  <Clock className="w-3 h-3 shrink-0" />
+                                  <span className="truncate">
+                                    Prev: {formatarDataBR(normalizarDataIso(card.data_proximo_followup) || card.data_proximo_followup)}
+                                  </span>
+                                </div>
+                              )
+                            )}
                           </div>
 
                           {/* 3. As duas primeiras perguntas do formulário criado + Seta de expandir */}
@@ -1012,44 +1084,14 @@ export const CrmKanbanView: React.FC = () => {
                             </button>
                           </div>
 
-                          {/* Bloco Expansível: Data/Hora do Agendamento, Produto, Valor e Responsável */}
+                          {/* Bloco Expansível: Protocolo, Local, Produto, Valor e Responsável */}
                           {isCardExpanded && (
                             <div className="space-y-1.5 pt-1">
-                              {agendamento ? (
-                                <div className="p-1.5 rounded-md bg-white/80 dark:bg-neutral-900/90 border border-neutral-200/90 dark:border-neutral-800 space-y-1">
-                                  <div className="flex items-center justify-between gap-1 text-[10px] font-mono font-semibold text-neutral-800 dark:text-neutral-200">
-                                    <span className="flex items-center gap-1 truncate">
-                                      <Calendar className="w-3 h-3 text-orange-500 shrink-0" />
-                                      <span>{formatarDataBR(agendamento.data_agendamento)}</span>
-                                    </span>
-                                    <span className="flex items-center gap-1 text-orange-600 dark:text-orange-400 shrink-0">
-                                      <Clock className="w-3 h-3 shrink-0" />
-                                      <span>
-                                        {agendamento.hora_inicio}
-                                        {agendamento.hora_fim && agendamento.hora_fim !== agendamento.hora_inicio
-                                          ? `–${agendamento.hora_fim}`
-                                          : ''}
-                                      </span>
-                                    </span>
-                                  </div>
-                                  {agStatusInfo && (
-                                    <div className="flex items-center justify-between gap-1">
-                                      <span className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold ${agStatusInfo.cls}`}>
-                                        {agStatusInfo.label}
-                                      </span>
-                                      <span className="text-[9px] font-mono opacity-60 truncate">
-                                        {agendamento.protocolo}
-                                      </span>
-                                    </div>
-                                  )}
+                              {agendamento && (
+                                <div className="px-1.5 py-1 rounded-md bg-white/80 dark:bg-neutral-900/90 border border-neutral-200/90 dark:border-neutral-800 flex items-center justify-between gap-1 text-[9.5px] font-mono opacity-80">
+                                  <span>Protocolo:</span>
+                                  <span className="truncate font-semibold">{agendamento.protocolo}</span>
                                 </div>
-                              ) : (
-                                card.data_proximo_followup && (
-                                  <div className="flex items-center gap-1 text-[10px] opacity-70 font-mono">
-                                    <Clock className="w-3 h-3 shrink-0" />
-                                    <span className="truncate">Prev: {formatarDataBR(card.data_proximo_followup)}</span>
-                                  </div>
-                                )
                               )}
 
                               {escolaLocal && (
@@ -1452,11 +1494,15 @@ export const CrmKanbanView: React.FC = () => {
                     <div className="flex flex-wrap items-center gap-3 text-xs">
                       <span className="inline-flex items-center gap-1.5 font-bold text-neutral-900 dark:text-white font-mono">
                         <Calendar className="w-4 h-4 text-orange-500" />
-                        {formatarDataBR(modalAgd.data_agendamento)}
+                        {formatarDataBR(normalizarDataIso(modalAgd.data_agendamento) || modalAgd.data_agendamento)}
                       </span>
                       <span className="inline-flex items-center gap-1.5 font-bold text-orange-600 dark:text-orange-400 font-mono">
                         <Clock className="w-4 h-4" />
-                        {modalAgd.hora_inicio}{modalAgd.hora_fim && modalAgd.hora_fim !== modalAgd.hora_inicio ? ` às ${modalAgd.hora_fim}` : ''}
+                        {(() => {
+                          const hi = normalizarHoraHHMM(modalAgd.hora_inicio) || modalAgd.hora_inicio;
+                          const hf = normalizarHoraHHMM(modalAgd.hora_fim) || modalAgd.hora_fim;
+                          return `${hi || 'Sem horário'}${hf && hi && hf !== hi ? ` às ${hf}` : ''}`;
+                        })()}
                       </span>
                       <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
                         {modalAgd.protocolo}

@@ -34,11 +34,14 @@ import {
   DIAS_SEMANA_MAP,
   formatarDataBR,
   gerarCodigoAleatorio,
+  normalizarDataIso,
+  normalizarHoraHHMM,
   normalizarWhatsApp,
   obterDiaSemanaAbrev
 } from '../utils/formatters';
 import { ParsedCsvLeadRow } from '../utils/leadCsv';
 import {
+  DriveSyncMeta,
   executeDriveRequest,
   fetchFromGoogleDrive,
   fetchPublicBookingFromGoogleDrive,
@@ -216,9 +219,53 @@ class StorageService {
   private activePushPromise: Promise<any> | null = null;
   private activePullPromise: Promise<SheetDatabase> | null = null;
   private pendingMutationId: number = 0;
+  private lastAutoRepairSignature: string = '';
+
+  // Rastreamento para merge seguro no servidor sem apagar agendamentos concorrentes nem ressuscitar exclusões
+  private forceReplaceNextPush: boolean = false;
+  private knownAgendamentoIds = new Set<string>();
+  private deletedAgendamentoIds = new Set<string>();
+  private knownLeadIds = new Set<string>();
+  private deletedLeadIds = new Set<string>();
+  private knownCrmIds = new Set<string>();
+  private deletedCrmIds = new Set<string>();
+  private deletedCrmAgendamentoOrigins = new Set<string>();
+
+  private isPublicRoutePath(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      (window.location.pathname === '/agendar' ||
+        window.location.pathname.startsWith('/agendar/') ||
+        window.location.pathname === '/obrigado' ||
+        window.location.pathname.endsWith('/obrigado'))
+    );
+  }
+
+  private captureKnownIds(dbObj: SheetDatabase) {
+    (dbObj.agendamentos || []).forEach(a => {
+      if (a?.id_agendamento) this.knownAgendamentoIds.add(a.id_agendamento);
+    });
+    (dbObj.leads || []).forEach(l => {
+      if (l?.id_lead) this.knownLeadIds.add(l.id_lead);
+    });
+    (dbObj.crm || []).forEach(c => {
+      if (c?.id_oportunidade) this.knownCrmIds.add(c.id_oportunidade);
+    });
+  }
+
+  private buildSyncMeta(): DriveSyncMeta {
+    return {
+      forceReplace: this.forceReplaceNextPush,
+      knownAgendamentoIds: Array.from(this.knownAgendamentoIds),
+      deletedAgendamentoIds: Array.from(this.deletedAgendamentoIds),
+      knownLeadIds: Array.from(this.knownLeadIds),
+      deletedLeadIds: Array.from(this.deletedLeadIds),
+      knownCrmIds: Array.from(this.knownCrmIds),
+      deletedCrmIds: Array.from(this.deletedCrmIds)
+    };
+  }
 
   private pushDbSerialized(): Promise<any> {
-    const cfg = getDriveConfig();
     if (!isCloudActive()) return Promise.resolve(null);
     if (this.autoSyncTimer) {
       clearTimeout(this.autoSyncTimer);
@@ -234,7 +281,18 @@ class StorageService {
         this.cloudState = { ...this.cloudState, syncing: true, lastError: null };
         this.notifyListeners();
         try {
-          const res = await pushToGoogleDrive(latestCfg.webappUrl || undefined, this.db, latestCfg.apiToken);
+          const syncMeta = this.buildSyncMeta();
+          const res = await pushToGoogleDrive(
+            latestCfg.webappUrl || undefined,
+            this.db,
+            latestCfg.apiToken,
+            syncMeta
+          );
+          this.forceReplaceNextPush = false;
+          this.deletedAgendamentoIds.clear();
+          this.deletedLeadIds.clear();
+          this.deletedCrmIds.clear();
+          this.captureKnownIds(this.db);
           this.cloudState = { ...this.cloudState, syncing: false, loadedFromCloud: true, lastError: null };
           this.notifyListeners();
           return res;
@@ -293,33 +351,473 @@ class StorageService {
     return this.db;
   }
 
-  private reconcileCrmAndAgendamentos(dbObj: SheetDatabase) {
-    if (!dbObj || !Array.isArray(dbObj.agendamentos) || !Array.isArray(dbObj.crm)) return;
-    const nowIso = new Date().toISOString();
-    const agdById = new Map(dbObj.agendamentos.map(a => [a.id_agendamento, a]));
-
-    for (const op of dbObj.crm) {
-      if (!op?.id_agendamento_origem) continue;
-      const agd = agdById.get(op.id_agendamento_origem);
-      if (!agd) continue;
-
-      if (op.estagio === 'CANCELADO' && agd.status !== 'CANCELADO') {
-        agd.status = 'CANCELADO';
-        agd.motivo_cancelamento = agd.motivo_cancelamento || 'Cancelado no CRM Kanban';
-        agd.cancelado_em = agd.cancelado_em || op.atualizado_em || nowIso;
-      } else if (
-        agd.status === 'CANCELADO' &&
-        op.estagio !== 'CANCELADO' &&
-        op.estagio !== 'GANHO' &&
-        op.estagio !== 'PERDIDO'
-      ) {
-        op.estagio = 'CANCELADO';
-        op.atualizado_em = agd.cancelado_em || op.atualizado_em || nowIso;
-      }
-    }
+  private addMinutesToHHMM(horaInicio: string, minutes: number): string {
+    const norm = normalizarHoraHHMM(horaInicio);
+    const m = norm.match(/^(\d{2}):(\d{2})$/);
+    if (!m || !minutes || minutes <= 0) return norm;
+    const total = Number(m[1]) * 60 + Number(m[2]) + minutes;
+    const clamped = ((total % 1440) + 1440) % 1440;
+    const hh = String(Math.floor(clamped / 60)).padStart(2, '0');
+    const mm = String(clamped % 60).padStart(2, '0');
+    return `${hh}:${mm}`;
   }
 
-  public replaceDatabase(newDb: SheetDatabase): SheetDatabase {
+  private extractDateFromBookingIdOrProtocol(val?: string): string {
+    if (!val) return '';
+    const m = String(val).match(/(?:AGD|PROT)-(\d{4})(\d{2})(\d{2})-/i);
+    if (!m) return '';
+    return `${m[1]}-${m[2]}-${m[3]}`;
+  }
+
+  private reconcileDatabaseIntegrity(
+    dbObj: SheetDatabase,
+    options?: { skipCrmBackfill?: boolean }
+  ): { repaired: boolean; repairSignature: string } {
+    if (!dbObj) return { repaired: false, repairSignature: '' };
+
+    let repaired = false;
+    const repairItems: string[] = [];
+    const nowIso = new Date().toISOString();
+    const todayIso = nowIso.slice(0, 10);
+
+    dbObj.eventos = Array.isArray(dbObj.eventos) ? dbObj.eventos : [];
+    dbObj.horarios = Array.isArray(dbObj.horarios) ? dbObj.horarios : [];
+    dbObj.bloqueios = Array.isArray(dbObj.bloqueios) ? dbObj.bloqueios : [];
+    dbObj.agendamentos = Array.isArray(dbObj.agendamentos) ? dbObj.agendamentos : [];
+    dbObj.leads = Array.isArray(dbObj.leads) ? dbObj.leads : [];
+    dbObj.respostas = Array.isArray(dbObj.respostas) ? dbObj.respostas : [];
+    dbObj.crm = Array.isArray(dbObj.crm) ? dbObj.crm : [];
+    dbObj.historico_crm = Array.isArray(dbObj.historico_crm) ? dbObj.historico_crm : [];
+    dbObj.logs = Array.isArray(dbObj.logs) ? dbObj.logs : [];
+
+    // 1. Normalizar datas dos eventos
+    for (const ev of dbObj.eventos) {
+      if (!ev) continue;
+      const normIni = normalizarDataIso(ev.data_inicio);
+      if (normIni && ev.data_inicio !== normIni) {
+        ev.data_inicio = normIni;
+        repaired = true;
+      }
+      const normFim = normalizarDataIso(ev.data_fim);
+      if (normFim && ev.data_fim !== normFim) {
+        ev.data_fim = normFim;
+        repaired = true;
+      }
+      if (Array.isArray(ev.datas_especificas)) {
+        const normList = ev.datas_especificas
+          .map((d) => normalizarDataIso(d))
+          .filter((d): d is string => Boolean(d));
+        if (JSON.stringify(normList) !== JSON.stringify(ev.datas_especificas)) {
+          ev.datas_especificas = normList;
+          repaired = true;
+        }
+      }
+    }
+
+    // 2. Normalizar horários dos slots (previne erro de célula 1899 do Google Sheets)
+    for (const h of dbObj.horarios) {
+      if (!h) continue;
+      const hi = normalizarHoraHHMM(h.hora_inicio);
+      if (hi && h.hora_inicio !== hi) {
+        h.hora_inicio = hi;
+        repaired = true;
+        repairItems.push(`H:${h.id_horario}`);
+      }
+      const hf = normalizarHoraHHMM(h.hora_fim);
+      if (hf && h.hora_fim !== hf) {
+        h.hora_fim = hf;
+        repaired = true;
+      }
+    }
+
+    // 3. Normalizar bloqueios
+    for (const b of dbObj.bloqueios) {
+      if (!b) continue;
+      const bData = normalizarDataIso(b.data);
+      if (bData && b.data !== bData) {
+        b.data = bData;
+        repaired = true;
+      }
+      const bHi = normalizarHoraHHMM(b.hora_inicio);
+      if (bHi && b.hora_inicio !== bHi) {
+        b.hora_inicio = bHi;
+        repaired = true;
+      }
+      const bHf = normalizarHoraHHMM(b.hora_fim);
+      if (bHf && b.hora_fim !== bHf) {
+        b.hora_fim = bHf;
+        repaired = true;
+      }
+    }
+
+    const eventosById = new Map(dbObj.eventos.map((e) => [e.id_evento, e]));
+
+    // 4. Normalizar datas e horários dos agendamentos
+    for (const agd of dbObj.agendamentos) {
+      if (!agd) continue;
+      let aData = normalizarDataIso(agd.data_agendamento);
+      if (!aData) {
+        aData =
+          this.extractDateFromBookingIdOrProtocol(agd.id_agendamento) ||
+          this.extractDateFromBookingIdOrProtocol(agd.protocolo) ||
+          normalizarDataIso(agd.criado_em);
+      }
+      if (aData && agd.data_agendamento !== aData) {
+        agd.data_agendamento = aData;
+        repaired = true;
+        repairItems.push(`AD:${agd.id_agendamento}`);
+      }
+
+      const aHi = normalizarHoraHHMM(agd.hora_inicio);
+      if (aHi && agd.hora_inicio !== aHi) {
+        agd.hora_inicio = aHi;
+        repaired = true;
+        repairItems.push(`AH:${agd.id_agendamento}`);
+      }
+
+      let aHf = normalizarHoraHHMM(agd.hora_fim);
+      if (!aHf && aHi) {
+        const slotMatch = dbObj.horarios.find(
+          (h) => h.id_evento === agd.id_evento && normalizarHoraHHMM(h.hora_inicio) === aHi
+        );
+        const ev = eventosById.get(agd.id_evento);
+        aHf =
+          (slotMatch ? normalizarHoraHHMM(slotMatch.hora_fim) : '') ||
+          (ev?.duracao_minutos ? this.addMinutesToHHMM(aHi, Number(ev.duracao_minutos)) : aHi);
+      }
+      if (aHf && agd.hora_fim !== aHf) {
+        agd.hora_fim = aHf;
+        repaired = true;
+      }
+    }
+
+    // 5. Normalizar datas dos cards do CRM
+    for (const op of dbObj.crm) {
+      if (!op) continue;
+      if (op.data_proximo_followup) {
+        const fIso = normalizarDataIso(op.data_proximo_followup);
+        if (fIso && op.data_proximo_followup !== fIso) {
+          op.data_proximo_followup = fIso;
+          repaired = true;
+        }
+      }
+      if (op.data_fechamento) {
+        const fcIso = normalizarDataIso(op.data_fechamento);
+        if (fcIso && op.data_fechamento !== fcIso) {
+          op.data_fechamento = fcIso;
+          repaired = true;
+        }
+      }
+    }
+
+    // 6. Sincronização & Backfill automático Agendamentos <-> Leads <-> CRM Kanban
+    if (!options?.skipCrmBackfill) {
+      // Identificar agendamentos cujo card CRM foi explicitamente excluído no histórico de logs
+      const deletedAgdOriginsFromLogs = new Set<string>(this.deletedCrmAgendamentoOrigins);
+      for (const lg of dbObj.logs) {
+        if (lg?.acao === 'CRM_CARD_DELETED' && lg.detalhes) {
+          const matchAgd = lg.detalhes.match(/\[AGD:([^\]]+)\]/);
+          if (matchAgd && matchAgd[1]) {
+            deletedAgdOriginsFromLogs.add(matchAgd[1]);
+          }
+        }
+      }
+
+      const agdById = new Map(dbObj.agendamentos.map((a) => [a.id_agendamento, a]));
+      const leadsById = new Map(dbObj.leads.map((l) => [l.id_lead, l]));
+      const camposById = new Map(dbObj.campos_formulario.map((c) => [c.id_campo, c]));
+      const existingCrmIds = new Set(dbObj.crm.map((c) => c.id_oportunidade));
+      const claimedCrmIds = new Set<string>();
+      const agendamentosComCrm = new Set<string>();
+
+      // Passo 0: Vincular respostas sem id_lead usando id_agendamento -> agd.id_lead
+      for (const rsp of dbObj.respostas) {
+        if (!rsp || rsp.id_lead || !rsp.id_agendamento) continue;
+        const linkedAgd = agdById.get(rsp.id_agendamento);
+        if (linkedAgd?.id_lead) {
+          rsp.id_lead = linkedAgd.id_lead;
+          repaired = true;
+        }
+      }
+
+      // Passo A: reconciliar pares já vinculados por id_agendamento_origem
+      for (const op of dbObj.crm) {
+        if (!op?.id_agendamento_origem) continue;
+        const agd = agdById.get(op.id_agendamento_origem);
+        if (!agd) continue;
+
+        agendamentosComCrm.add(agd.id_agendamento);
+        claimedCrmIds.add(op.id_oportunidade);
+
+        if (!op.data_proximo_followup && agd.data_agendamento) {
+          op.data_proximo_followup = agd.data_agendamento;
+          repaired = true;
+        }
+
+        if (op.estagio === 'CANCELADO' && agd.status !== 'CANCELADO') {
+          agd.status = 'CANCELADO';
+          agd.motivo_cancelamento = agd.motivo_cancelamento || 'Cancelado no CRM Kanban';
+          agd.cancelado_em = agd.cancelado_em || op.atualizado_em || nowIso;
+          repaired = true;
+        } else if (
+          agd.status === 'CANCELADO' &&
+          op.estagio !== 'CANCELADO' &&
+          op.estagio !== 'GANHO' &&
+          op.estagio !== 'PERDIDO'
+        ) {
+          op.estagio = 'CANCELADO';
+          op.atualizado_em = agd.cancelado_em || op.atualizado_em || nowIso;
+          repaired = true;
+        }
+      }
+
+      // Passo B: Garantir Lead existente + Vincular cards soltos ou criar cards CRM faltantes
+      for (const agd of dbObj.agendamentos) {
+        if (!agd || !agd.id_agendamento) continue;
+        if (this.deletedAgendamentoIds.has(agd.id_agendamento)) continue;
+
+        let lead = leadsById.get(agd.id_lead);
+        if (lead?.excluido) continue;
+
+        const evento = eventosById.get(agd.id_evento);
+
+        if (!lead && agd.id_lead && !this.deletedLeadIds.has(agd.id_lead)) {
+          const recoveredLead: LeadEntity = {
+            id_lead: agd.id_lead,
+            nome: `Participante ${agd.protocolo || agd.id_lead}`,
+            whatsapp: '',
+            email: '',
+            status_cliente: 'LEAD',
+            origem_primeiro_evento: agd.id_evento || '',
+            total_agendamentos: 1,
+            data_ultimo_agendamento: agd.criado_em || nowIso,
+            responsavel_id: evento?.responsavel_id || 'USR-001',
+            observacoes: 'Lead reconstruído automaticamente a partir de agendamento existente.',
+            criado_em: agd.criado_em || nowIso,
+            atualizado_em: nowIso
+          };
+          dbObj.leads.unshift(recoveredLead);
+          leadsById.set(recoveredLead.id_lead, recoveredLead);
+          lead = recoveredLead;
+          repaired = true;
+          repairItems.push(`LD:${agd.id_lead}`);
+        }
+
+        if (agendamentosComCrm.has(agd.id_agendamento)) continue;
+        if (deletedAgdOriginsFromLogs.has(agd.id_agendamento)) continue;
+
+        // Tenta vincular um card existente do mesmo lead que ainda esteja sem id_agendamento_origem
+        const unlinkedCard = dbObj.crm.find(
+          (c) =>
+            c.id_lead === agd.id_lead &&
+            !c.id_agendamento_origem &&
+            !claimedCrmIds.has(c.id_oportunidade)
+        );
+
+        if (unlinkedCard) {
+          unlinkedCard.id_agendamento_origem = agd.id_agendamento;
+          unlinkedCard.data_proximo_followup = unlinkedCard.data_proximo_followup || agd.data_agendamento || todayIso;
+          if (
+            agd.status === 'CANCELADO' &&
+            unlinkedCard.estagio !== 'CANCELADO' &&
+            unlinkedCard.estagio !== 'GANHO' &&
+            unlinkedCard.estagio !== 'PERDIDO'
+          ) {
+            unlinkedCard.estagio = 'CANCELADO';
+          }
+          claimedCrmIds.add(unlinkedCard.id_oportunidade);
+          agendamentosComCrm.add(agd.id_agendamento);
+          repaired = true;
+          repairItems.push(`CL:${unlinkedCard.id_oportunidade}->${agd.id_agendamento}`);
+          continue;
+        }
+
+        // Nenhum card existente -> Cria automaticamente o card correspondente no CRM Kanban
+        let newCrmId = `CRM-${gerarCodigoAleatorio(6)}`;
+        while (existingCrmIds.has(newCrmId)) {
+          newCrmId = `CRM-${gerarCodigoAleatorio(6)}`;
+        }
+        existingCrmIds.add(newCrmId);
+
+        const valorMensal = Number(evento?.produto_valor_mensal) || 0;
+        const parcelas = Math.max(1, Number(evento?.produto_parcelas) || 1);
+        const valorProduto = Number(evento?.produto_valor) || (valorMensal > 0 ? valorMensal * parcelas : 0);
+        const nomeProduto = (evento?.produto_nome || '').trim();
+        const estagioInicial: EstagioCrm =
+          agd.status === 'CANCELADO'
+            ? 'CANCELADO'
+            : agd.status === 'REALIZADO'
+            ? 'REUNIAO'
+            : 'ENTRADA';
+
+        const novoCard: CrmOportunidadeEntity = {
+          id_oportunidade: newCrmId,
+          id_lead: agd.id_lead,
+          id_agendamento_origem: agd.id_agendamento,
+          titulo: lead?.nome?.trim() || `Agendamento ${agd.protocolo || agd.id_agendamento}`,
+          produto_nome: nomeProduto || undefined,
+          produto_valor_mensal: valorMensal > 0 ? valorMensal : undefined,
+          produto_parcelas: valorMensal > 0 ? parcelas : undefined,
+          estagio: estagioInicial,
+          sub_status: 'FOLLOW',
+          valor_estimado: valorProduto,
+          valor_fechado: 0,
+          responsavel_id: evento?.responsavel_id || lead?.responsavel_id || 'USR-001',
+          data_proximo_followup: agd.data_agendamento || agd.criado_em?.slice(0, 10) || todayIso,
+          ordem_coluna: 1,
+          criado_em: agd.criado_em || nowIso,
+          atualizado_em: nowIso
+        };
+
+        dbObj.crm.unshift(novoCard);
+        claimedCrmIds.add(newCrmId);
+        agendamentosComCrm.add(agd.id_agendamento);
+
+        dbObj.historico_crm.unshift({
+          id_historico: `HCRM-${gerarCodigoAleatorio(6)}`,
+          id_oportunidade: newCrmId,
+          tipo: 'MUDANCA_ESTAGIO',
+          estagio_novo: estagioInicial,
+          descricao: `Oportunidade sincronizada automaticamente a partir do agendamento ${agd.protocolo || agd.id_agendamento} (${agd.data_agendamento ? formatarDataBR(agd.data_agendamento) : ''}${agd.hora_inicio ? ` às ${agd.hora_inicio}` : ''}).`,
+          usuario_id: 'SISTEMA',
+          criado_em: nowIso
+        });
+
+        repaired = true;
+        repairItems.push(`CR:${agd.id_agendamento}`);
+      }
+
+      // Passo C: Reconciliar metadados completos de todos os Leads a partir dos agendamentos, eventos e respostas
+      const agdsByLead = new Map<string, AgendamentoEntity[]>();
+      for (const agd of dbObj.agendamentos) {
+        if (!agd || !agd.id_lead) continue;
+        const arr = agdsByLead.get(agd.id_lead) || [];
+        arr.push(agd);
+        agdsByLead.set(agd.id_lead, arr);
+      }
+
+      const rspByLead = new Map<string, RespostaEntity[]>();
+      for (const rsp of dbObj.respostas) {
+        if (!rsp) continue;
+        const targetLeadId = rsp.id_lead || (rsp.id_agendamento ? agdById.get(rsp.id_agendamento)?.id_lead : undefined);
+        if (!targetLeadId) continue;
+        const arr = rspByLead.get(targetLeadId) || [];
+        arr.push(rsp);
+        rspByLead.set(targetLeadId, arr);
+      }
+
+      for (const lead of dbObj.leads) {
+        if (!lead) continue;
+
+        if (lead.whatsapp && !/e\+/i.test(lead.whatsapp)) {
+          const digits = lead.whatsapp.replace(/\D/g, '');
+          if (digits.length >= 10 && digits.length <= 13) {
+            const normZap = normalizarWhatsApp(digits);
+            if (normZap && normZap !== lead.whatsapp) {
+              lead.whatsapp = normZap;
+              repaired = true;
+            }
+          }
+        }
+
+        const leadAgds = (agdsByLead.get(lead.id_lead) || []).slice().sort((a, b) => {
+          const ka = `${normalizarDataIso(a.data_agendamento) || ''} ${normalizarHoraHHMM(a.hora_inicio) || ''} ${a.criado_em || ''}`;
+          const kb = `${normalizarDataIso(b.data_agendamento) || ''} ${normalizarHoraHHMM(b.hora_inicio) || ''} ${b.criado_em || ''}`;
+          return ka.localeCompare(kb);
+        });
+
+        const firstAgd = leadAgds[0];
+        const lastAgd = leadAgds[leadAgds.length - 1];
+
+        if (leadAgds.length > 0) {
+          if (Number(lead.total_agendamentos) !== leadAgds.length) {
+            lead.total_agendamentos = leadAgds.length;
+            repaired = true;
+            repairItems.push(`LT:${lead.id_lead}`);
+          }
+          if ((!lead.origem_primeiro_evento || !eventosById.has(lead.origem_primeiro_evento)) && firstAgd?.id_evento) {
+            lead.origem_primeiro_evento = firstAgd.id_evento;
+            repaired = true;
+            repairItems.push(`LE:${lead.id_lead}`);
+          }
+          if (!lead.data_ultimo_agendamento && lastAgd) {
+            lead.data_ultimo_agendamento =
+              lastAgd.criado_em ||
+              (lastAgd.data_agendamento ? `${lastAgd.data_agendamento}T12:00:00.000Z` : nowIso);
+            repaired = true;
+          }
+        }
+
+        const evOrigem = lead.origem_primeiro_evento ? eventosById.get(lead.origem_primeiro_evento) : undefined;
+        if (!lead.responsavel_id && evOrigem?.responsavel_id) {
+          lead.responsavel_id = evOrigem.responsavel_id;
+          repaired = true;
+        } else if (!lead.responsavel_id && leadAgds.length > 0) {
+          lead.responsavel_id = 'USR-001';
+          repaired = true;
+        }
+
+        if (!lead.observacoes && evOrigem?.nome) {
+          lead.observacoes = `Lead captado automaticamente pelo evento ${evOrigem.nome}`;
+          repaired = true;
+        }
+
+        if (!lead.criado_em && (firstAgd?.criado_em || firstAgd?.data_agendamento)) {
+          lead.criado_em = firstAgd.criado_em || `${firstAgd.data_agendamento}T12:00:00.000Z`;
+          repaired = true;
+        }
+        if (!lead.atualizado_em && (lastAgd?.criado_em || lead.criado_em)) {
+          lead.atualizado_em = lastAgd?.criado_em || lead.criado_em || nowIso;
+          repaired = true;
+        }
+
+        if (!lead.local || !lead.aluno_ganhador) {
+          const leadRespostas = rspByLead.get(lead.id_lead) || [];
+          for (const rsp of leadRespostas) {
+            const val = String(rsp.valor || '').trim();
+            if (!val) continue;
+            const campo = camposById.get(rsp.id_campo);
+            const refTxt = `${campo?.nome_campo || ''} ${campo?.label || ''}`
+              .toLowerCase()
+              .normalize('NFD')
+              .replace(/[\u0300-\u036f]/g, '');
+            const isCampoAluno =
+              refTxt.includes('ganhador') ||
+              refTxt.includes('aluno') ||
+              refTxt.includes('estudante') ||
+              refTxt.includes('bolsista') ||
+              refTxt.includes('contemplado') ||
+              refTxt.includes('premiado');
+            const isCampoLocal =
+              !isCampoAluno &&
+              (refTxt.includes('local') ||
+                refTxt.includes('escola') ||
+                refTxt.includes('bairro') ||
+                refTxt.includes('colegio') ||
+                refTxt.includes('unidade'));
+            if (!lead.aluno_ganhador && isCampoAluno) {
+              lead.aluno_ganhador = val;
+              repaired = true;
+            }
+            if (!lead.local && isCampoLocal) {
+              lead.local = val;
+              repaired = true;
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      repaired,
+      repairSignature: repairItems.sort().join('|')
+    };
+  }
+
+  public replaceDatabase(
+    newDb: SheetDatabase,
+    options?: { skipCrmBackfill?: boolean }
+  ): SheetDatabase {
     const base = createCleanDatabase();
     const rawUsers: UsuarioEntity[] = Array.isArray(newDb.usuarios) && newDb.usuarios.length > 0 ? newDb.usuarios : base.usuarios;
     const normalizedUsers: UsuarioEntity[] = rawUsers.map(u => {
@@ -352,8 +850,23 @@ class StorageService {
       notificacoes: Array.isArray(newDb.notificacoes) ? newDb.notificacoes : [],
       metas: Array.isArray(newDb.metas) ? newDb.metas : []
     };
-    this.reconcileCrmAndAgendamentos(merged);
+
+    const { repaired, repairSignature } = this.reconcileDatabaseIntegrity(merged, options);
+    this.captureKnownIds(merged);
     this.salvar(merged, true);
+
+    // Se houve reparo/backfill no painel administrativo, sobe automaticamente para Drive + Sheets
+    if (
+      repaired &&
+      !options?.skipCrmBackfill &&
+      !this.isPublicRoutePath() &&
+      isCloudActive() &&
+      (!repairSignature || repairSignature !== this.lastAutoRepairSignature)
+    ) {
+      this.lastAutoRepairSignature = repairSignature || String(Date.now());
+      this.pushDbSerialized().catch(() => {});
+    }
+
     return this.db;
   }
 
@@ -368,7 +881,7 @@ class StorageService {
         const runtimePromise = hydrateRuntimeConfig().then(() => {
           notifyEngsegListeners();
         });
-        await Promise.all([this.pullFromCloud(false), runtimePromise]);
+        await Promise.all([this.pullFromCloud(true), runtimePromise]);
       } else {
         await hydrateRuntimeConfig();
         notifyEngsegListeners();
@@ -379,7 +892,7 @@ class StorageService {
           return false;
         }
 
-        await this.pullFromCloud(false);
+        await this.pullFromCloud(true);
       }
 
       this.cloudState = { ...this.cloudState, bootstrapping: false, loadedFromCloud: true, lastError: null };
@@ -428,9 +941,7 @@ class StorageService {
       this.cloudState = { ...this.cloudState, syncing: true, lastError: null };
       this.notifyListeners();
       try {
-        const isPublicRoute =
-          typeof window !== 'undefined' &&
-          (window.location.pathname.startsWith('/agendar') || window.location.pathname.startsWith('/obrigado'));
+        const isPublicRoute = this.isPublicRoutePath();
         const res = isPublicRoute
           ? await fetchPublicBookingFromGoogleDrive(cfg.webappUrl || undefined, cfg.apiToken, nocache)
           : await fetchFromGoogleDrive(cfg.webappUrl || undefined, cfg.apiToken, nocache);
@@ -455,14 +966,18 @@ class StorageService {
             Array.isArray(cloudDb.agendamentos) ||
             Array.isArray(cloudDb.config))
         ) {
-          const updated = this.replaceDatabase(cloudDb as SheetDatabase);
+          const updated = this.replaceDatabase(cloudDb as SheetDatabase, {
+            skipCrmBackfill: isPublicRoute
+          });
           this.cloudState = { ...this.cloudState, syncing: false, loadedFromCloud: true, lastError: null };
           this.notifyListeners();
           return updated;
         }
 
         // Planilha nova/vazia conectada com sucesso: inicia limpa com dados da nuvem
-        const emptyClean = this.replaceDatabase(createEmptyCloudDatabase());
+        const emptyClean = this.replaceDatabase(createEmptyCloudDatabase(), {
+          skipCrmBackfill: isPublicRoute
+        });
         this.cloudState = { ...this.cloudState, syncing: false, loadedFromCloud: true, lastError: null };
         this.notifyListeners();
         return emptyClean;
@@ -484,6 +999,14 @@ class StorageService {
 
   public resetSystemToZero(skipAutoSync: boolean = false): SheetDatabase {
     const clean = createCleanDatabase();
+    this.forceReplaceNextPush = true;
+    this.knownAgendamentoIds.clear();
+    this.deletedAgendamentoIds.clear();
+    this.knownLeadIds.clear();
+    this.deletedLeadIds.clear();
+    this.knownCrmIds.clear();
+    this.deletedCrmIds.clear();
+    this.deletedCrmAgendamentoOrigins.clear();
     if (typeof window !== 'undefined') {
       try {
         localStorage.setItem(SYSTEM_ZERO_FLAG_KEY, '1');
@@ -511,6 +1034,8 @@ class StorageService {
     if (selected.size === 0 || selected.has('todos')) {
       return this.resetSystemToZero(skipAutoSync);
     }
+
+    this.forceReplaceNextPush = true;
 
     const nextDb: SheetDatabase = {
       ...this.db,
@@ -658,19 +1183,24 @@ class StorageService {
       return h.dias_aplicaveis.includes(diaSemanaAbrev);
     });
 
+    const dataNorm = normalizarDataIso(data) || data;
+
     return slotsDoEvento.map(slot => {
+      const slotHi = normalizarHoraHHMM(slot.hora_inicio);
+      const slotHf = normalizarHoraHHMM(slot.hora_fim) || slotHi;
+
       // Bloqueios administrativos
       const bloqueio = this.db.bloqueios.find(
         b => (b.id_evento === '*' || b.id_evento === idEvento) &&
-             b.data === data &&
-             (b.hora_inicio === 'ALL_DAY' || b.hora_inicio === slot.hora_inicio)
+             normalizarDataIso(b.data) === dataNorm &&
+             (normalizarHoraHHMM(b.hora_inicio) === 'ALL_DAY' || normalizarHoraHHMM(b.hora_inicio) === slotHi)
       );
 
       // Agendamentos confirmados
       const confirmados = this.db.agendamentos.filter(
         a => a.id_evento === idEvento &&
-             a.data_agendamento === data &&
-             a.hora_inicio === slot.hora_inicio &&
+             normalizarDataIso(a.data_agendamento) === dataNorm &&
+             normalizarHoraHHMM(a.hora_inicio) === slotHi &&
              a.status === 'CONFIRMADO'
       ).length;
 
@@ -681,9 +1211,9 @@ class StorageService {
 
       return {
         id_horario: slot.id_horario,
-        data,
-        hora_inicio: slot.hora_inicio,
-        hora_fim: slot.hora_fim,
+        data: dataNorm,
+        hora_inicio: slotHi,
+        hora_fim: slotHf,
         capacidade_total: capacidade,
         agendamentos_confirmados: confirmados,
         bloqueado: isBloqueado,
@@ -1007,26 +1537,30 @@ class StorageService {
       );
     }
 
+    const dataNorm = normalizarDataIso(payload.data) || payload.data;
+    const horaIniNorm = normalizarHoraHHMM(payload.hora_inicio) || payload.hora_inicio;
+
     // Identificar capacidade do slot respeitando o dia da semana selecionado
-    const diaAbrev = obterDiaSemanaAbrev(payload.data);
+    const diaAbrev = obterDiaSemanaAbrev(dataNorm);
     const slot =
       this.db.horarios.find(
         h =>
           h.id_evento === evento.id_evento &&
-          h.hora_inicio === payload.hora_inicio &&
+          normalizarHoraHHMM(h.hora_inicio) === horaIniNorm &&
           h.ativo &&
           (!Array.isArray(h.dias_aplicaveis) || h.dias_aplicaveis.includes(diaAbrev))
       ) ||
       this.db.horarios.find(
-        h => h.id_evento === evento.id_evento && h.hora_inicio === payload.hora_inicio && h.ativo
+        h => h.id_evento === evento.id_evento && normalizarHoraHHMM(h.hora_inicio) === horaIniNorm && h.ativo
       );
     const capacidadeSlot = slot ? slot.capacidade : (evento.capacidade_padrao || 1);
+    const horaFimNorm = normalizarHoraHHMM(payload.hora_fim) || (slot ? normalizarHoraHHMM(slot.hora_fim) : '') || horaIniNorm;
 
     // Verificar bloqueios
     const bloqueio = this.db.bloqueios.find(
       b => (b.id_evento === '*' || b.id_evento === evento.id_evento) &&
-           b.data === payload.data &&
-           (b.hora_inicio === 'ALL_DAY' || b.hora_inicio === payload.hora_inicio)
+           normalizarDataIso(b.data) === dataNorm &&
+           (normalizarHoraHHMM(b.hora_inicio) === 'ALL_DAY' || normalizarHoraHHMM(b.hora_inicio) === horaIniNorm)
     );
     if (bloqueio) {
       throw new Error(`Este horário foi bloqueado administrativamente: ${bloqueio.motivo || 'Indisponível'}`);
@@ -1035,13 +1569,13 @@ class StorageService {
     // CONTAGEM RÍGIDA DE AGENDAMENTOS EXISTENTES
     const confirmados = this.db.agendamentos.filter(
       a => a.id_evento === evento.id_evento &&
-           a.data_agendamento === payload.data &&
-           a.hora_inicio === payload.hora_inicio &&
+           normalizarDataIso(a.data_agendamento) === dataNorm &&
+           normalizarHoraHHMM(a.hora_inicio) === horaIniNorm &&
            a.status === 'CONFIRMADO'
     ).length;
 
     if (confirmados >= capacidadeSlot) {
-      this.log('WARN', 'OVERBOOKING_PREVENTED', `Tentativa bloqueada no evento ${evento.nome} em ${payload.data} às ${payload.hora_inicio}`);
+      this.log('WARN', 'OVERBOOKING_PREVENTED', `Tentativa bloqueada no evento ${evento.nome} em ${dataNorm} às ${horaIniNorm}`);
       throw new Error(`Vagas esgotadas para este horário (${confirmados}/${capacidadeSlot} vagas preenchidas). Por favor, selecione outro horário disponível.`);
     }
 
@@ -1089,7 +1623,6 @@ class StorageService {
     if (lead) {
       idLead = lead.id_lead;
       lead.nome = payload.nome || lead.nome;
-      if (payload.empresa) lead.empresa = payload.empresa;
       if (localNorm) lead.local = localNorm;
       if (alunoGanhadorNorm) lead.aluno_ganhador = alunoGanhadorNorm;
       lead.total_agendamentos += 1;
@@ -1102,7 +1635,6 @@ class StorageService {
         nome: payload.nome,
         whatsapp: whatsappNorm,
         email: emailNorm,
-        empresa: payload.empresa || '',
         local: localNorm || undefined,
         aluno_ganhador: alunoGanhadorNorm || undefined,
         status_cliente: 'LEAD',
@@ -1118,7 +1650,7 @@ class StorageService {
     }
 
     // Gravar Agendamento
-    const dataFmt = payload.data.replace(/-/g, '');
+    const dataFmt = dataNorm.replace(/-/g, '');
     const protocolo = `PROT-${dataFmt}-${gerarCodigoAleatorio(4)}`;
     const idAgendamento = `AGD-${dataFmt}-${gerarCodigoAleatorio(6)}`;
 
@@ -1127,9 +1659,9 @@ class StorageService {
       protocolo,
       id_evento: evento.id_evento,
       id_lead: idLead,
-      data_agendamento: payload.data,
-      hora_inicio: payload.hora_inicio,
-      hora_fim: payload.hora_fim || payload.hora_inicio,
+      data_agendamento: dataNorm,
+      hora_inicio: horaIniNorm,
+      hora_fim: horaFimNorm,
       status: 'CONFIRMADO',
       criado_em: nowIso
     };
@@ -1169,7 +1701,7 @@ class StorageService {
       valor_estimado: valorProduto,
       valor_fechado: 0,
       responsavel_id: evento.responsavel_id || 'USR-001',
-      data_proximo_followup: payload.data,
+      data_proximo_followup: dataNorm,
       ordem_coluna: 1,
       criado_em: nowIso,
       atualizado_em: nowIso
@@ -1179,7 +1711,7 @@ class StorageService {
     this.adicionarNotificacao(
       'AGENDAMENTO',
       'Novo Agendamento Confirmado',
-      `${payload.nome} agendou "${evento.nome}" para ${payload.data} às ${payload.hora_inicio} (Protocolo: ${protocolo})`
+      `${payload.nome} agendou "${evento.nome}" para ${dataNorm} às ${horaIniNorm} (Protocolo: ${protocolo})`
     );
 
     // Histórico de CRM
@@ -1208,9 +1740,9 @@ class StorageService {
       id_lead: idLead,
       id_oportunidade_crm: idOportunidade,
       evento_nome: evento.nome,
-      data: payload.data,
-      hora_inicio: payload.hora_inicio,
-      hora_fim: payload.hora_fim || payload.hora_inicio,
+      data: dataNorm,
+      hora_inicio: horaIniNorm,
+      hora_fim: horaFimNorm,
       mensagem_confirmacao: evento.mensagem_confirmacao || 'Seu agendamento foi confirmado com sucesso!'
     };
   }
@@ -1394,6 +1926,8 @@ class StorageService {
     const agd = this.db.agendamentos.find(a => a.id_agendamento === idAgendamento);
     if (!agd) return false;
 
+    this.deletedAgendamentoIds.add(idAgendamento);
+
     const lead = this.db.leads.find(l => l.id_lead === agd.id_lead);
     if (lead) {
       lead.total_agendamentos = Math.max(0, (Number(lead.total_agendamentos) || 0) - 1);
@@ -1485,8 +2019,10 @@ class StorageService {
       };
     }
 
-    if (data && horaInicio) {
-      const targetMs = new Date(`${data}T${horaInicio}:00`).getTime();
+    const dataNorm = normalizarDataIso(data);
+    const horaNorm = normalizarHoraHHMM(horaInicio);
+    if (dataNorm && horaNorm && horaNorm !== 'ALL_DAY') {
+      const targetMs = new Date(`${dataNorm}T${horaNorm}:00`).getTime();
       if (!Number.isNaN(targetMs)) {
         const diffHours = (targetMs - Date.now()) / (1000 * 60 * 60);
         if (diffHours < 0) {
@@ -1604,6 +2140,10 @@ class StorageService {
     novaHoraInicio: string,
     novaHoraFim: string
   ): Promise<AgendamentoEntity> {
+    const novaDataNorm = normalizarDataIso(novaData) || novaData;
+    const novaHoraInicioNorm = normalizarHoraHHMM(novaHoraInicio) || novaHoraInicio;
+    const novaHoraFimNorm = normalizarHoraHHMM(novaHoraFim) || novaHoraFim || novaHoraInicioNorm;
+
     const { agendamento, evento } = this.findBookingByProtocol(protocolo, contatoVerificacao);
     if (agendamento.status === 'CANCELADO') {
       throw new Error('Não é possível remarcar um agendamento cancelado.');
@@ -1618,9 +2158,9 @@ class StorageService {
         data: {
           protocolo,
           contato: contatoVerificacao,
-          nova_data: novaData,
-          nova_hora_inicio: novaHoraInicio,
-          nova_hora_fim: novaHoraFim
+          nova_data: novaDataNorm,
+          nova_hora_inicio: novaHoraInicioNorm,
+          nova_hora_fim: novaHoraFimNorm
         },
         apiToken: cfg.apiToken
       });
@@ -1630,19 +2170,19 @@ class StorageService {
       return res.data;
     }
 
-    const slots = this.getDisponibilidade(evento.id_evento, novaData);
-    const targetSlot = slots.find(s => s.hora_inicio === novaHoraInicio);
+    const slots = this.getDisponibilidade(evento.id_evento, novaDataNorm);
+    const targetSlot = slots.find(s => s.hora_inicio === novaHoraInicioNorm);
     if (!targetSlot || !targetSlot.disponivel) {
       throw new Error('O novo horário selecionado não possui mais vagas disponíveis.');
     }
 
     const oldDate = `${agendamento.data_agendamento} ${agendamento.hora_inicio}`;
-    agendamento.data_agendamento = novaData;
-    agendamento.hora_inicio = novaHoraInicio;
-    agendamento.hora_fim = novaHoraFim;
+    agendamento.data_agendamento = novaDataNorm;
+    agendamento.hora_inicio = novaHoraInicioNorm;
+    agendamento.hora_fim = novaHoraFimNorm;
     agendamento.status = 'CONFIRMADO';
 
-    this.log('INFO', 'BOOKING_RESCHEDULED', `Protocolo ${agendamento.protocolo} remarcado de ${oldDate} para ${novaData} ${novaHoraInicio}.`);
+    this.log('INFO', 'BOOKING_RESCHEDULED', `Protocolo ${agendamento.protocolo} remarcado de ${oldDate} para ${novaDataNorm} ${novaHoraInicioNorm}.`);
     this.salvar(this.db);
     return agendamento;
   }
@@ -1938,27 +2478,30 @@ class StorageService {
 
   // --- Operações de Bloqueio ---
   public toggleSlotBlock(idEvento: string, data: string, horaInicio: string, motivo?: string) {
+    const dataNorm = normalizarDataIso(data) || data;
+    const horaNorm = horaInicio === 'ALL_DAY' ? 'ALL_DAY' : (normalizarHoraHHMM(horaInicio) || horaInicio);
+
     const existingIndex = this.db.bloqueios.findIndex(
       b => (b.id_evento === idEvento || b.id_evento === '*') &&
-           b.data === data &&
-           b.hora_inicio === horaInicio
+           (normalizarDataIso(b.data) || b.data) === dataNorm &&
+           (b.hora_inicio === 'ALL_DAY' ? 'ALL_DAY' : (normalizarHoraHHMM(b.hora_inicio) || b.hora_inicio)) === horaNorm
     );
 
     if (existingIndex >= 0) {
       this.db.bloqueios.splice(existingIndex, 1);
-      this.log('INFO', 'BLOCK_REMOVED', `Bloqueio removido para ${data} às ${horaInicio}`);
+      this.log('INFO', 'BLOCK_REMOVED', `Bloqueio removido para ${dataNorm} às ${horaNorm}`);
     } else {
       this.db.bloqueios.push({
         id_bloqueio: `BLK-${gerarCodigoAleatorio(6)}`,
         id_evento: idEvento,
-        data,
-        hora_inicio: horaInicio,
-        hora_fim: horaInicio,
+        data: dataNorm,
+        hora_inicio: horaNorm,
+        hora_fim: horaNorm,
         motivo: motivo || 'Bloqueio administrativo',
         criado_por: 'USR-001',
         criado_em: new Date().toISOString()
       });
-      this.log('INFO', 'BLOCK_ADDED', `Bloqueio adicionado para ${data} às ${horaInicio}`);
+      this.log('INFO', 'BLOCK_ADDED', `Bloqueio adicionado para ${dataNorm} às ${horaNorm}`);
     }
     this.salvar(this.db);
   }
@@ -2126,10 +2669,15 @@ class StorageService {
   public deleteCrmOpportunity(idOportunidade: string): boolean {
     const card = this.db.crm.find(c => c.id_oportunidade === idOportunidade);
     if (!card) return false;
+    this.deletedCrmIds.add(idOportunidade);
+    if (card.id_agendamento_origem) {
+      this.deletedCrmAgendamentoOrigins.add(card.id_agendamento_origem);
+    }
     this.db.crm = this.db.crm.filter(c => c.id_oportunidade !== idOportunidade);
     this.db.historico_crm = this.db.historico_crm.filter(h => h.id_oportunidade !== idOportunidade);
     this.db.tarefas = this.db.tarefas.filter(t => t.id_oportunidade !== idOportunidade);
-    this.log('AUDIT', 'CRM_CARD_DELETED', `Card ${card.titulo} (${idOportunidade}) excluído da linha de atendimento CRM.`);
+    const agdTag = card.id_agendamento_origem ? ` [AGD:${card.id_agendamento_origem}]` : '';
+    this.log('AUDIT', 'CRM_CARD_DELETED', `Card ${card.titulo} (${idOportunidade}) excluído da linha de atendimento CRM.${agdTag}`);
     this.salvarAndFlush(this.db);
     return true;
   }
@@ -2156,12 +2704,15 @@ class StorageService {
 
   private purgeLeadsByIds(idsToPurge: Set<string>) {
     if (idsToPurge.size === 0) return;
+    idsToPurge.forEach((id) => this.deletedLeadIds.add(id));
     const crmIdsToPurge = new Set(
       this.db.crm.filter(c => idsToPurge.has(c.id_lead)).map(c => c.id_oportunidade)
     );
     const agendamentoIdsToPurge = new Set(
       this.db.agendamentos.filter(a => idsToPurge.has(a.id_lead)).map(a => a.id_agendamento)
     );
+    crmIdsToPurge.forEach((id) => this.deletedCrmIds.add(id));
+    agendamentoIdsToPurge.forEach((id) => this.deletedAgendamentoIds.add(id));
     this.db.leads = this.db.leads.filter(l => !idsToPurge.has(l.id_lead));
     this.db.agendamentos = this.db.agendamentos.filter(a => !idsToPurge.has(a.id_lead));
     this.db.respostas = this.db.respostas.filter(
@@ -2268,8 +2819,6 @@ class StorageService {
         if (row.nome) existing.nome = row.nome;
         if (rowZap) existing.whatsapp = rowZap;
         if (rowEmail) existing.email = rowEmail;
-        if (row.empresa !== undefined) existing.empresa = row.empresa;
-        if (row.cargo !== undefined) existing.cargo = row.cargo;
         if (row.local !== undefined) existing.local = row.local;
         if (row.aluno_ganhador !== undefined) existing.aluno_ganhador = row.aluno_ganhador;
         if (row.status_cliente) existing.status_cliente = row.status_cliente;
@@ -2307,8 +2856,6 @@ class StorageService {
           nome: row.nome,
           whatsapp: rowZap,
           email: rowEmail,
-          empresa: row.empresa || undefined,
-          cargo: row.cargo || undefined,
           local: row.local || undefined,
           aluno_ganhador: row.aluno_ganhador || undefined,
           status_cliente: row.status_cliente || 'LEAD',

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { storage } from '../../services/storageService';
-import { formatarDataBR } from '../../utils/formatters';
+import { formatarDataBR, normalizarDataIso, normalizarHoraHHMM } from '../../utils/formatters';
 import {
   Calendar,
   Clock,
@@ -41,10 +41,19 @@ export const AvailabilityManagerView: React.FC<AvailabilityManagerProps> = ({ in
 
   const eventoAtual = eventos.find(e => e.id_evento === eventoSelecionado);
   const slots = eventoAtual ? storage.getDisponibilidade(eventoAtual.id_evento, dataSelecionada) : [];
+  const dataSelecionadaNorm = normalizarDataIso(dataSelecionada) || dataSelecionada;
   const agendamentosDoDia = eventoAtual
-    ? db.agendamentos.filter(
-        (a) => a.id_evento === eventoAtual.id_evento && a.data_agendamento === dataSelecionada
-      )
+    ? db.agendamentos
+        .filter(
+          (a) =>
+            a.id_evento === eventoAtual.id_evento &&
+            (normalizarDataIso(a.data_agendamento) || a.data_agendamento) === dataSelecionadaNorm
+        )
+        .sort((a, b) =>
+          (normalizarHoraHHMM(a.hora_inicio) || a.hora_inicio).localeCompare(
+            normalizarHoraHHMM(b.hora_inicio) || b.hora_inicio
+          )
+        )
     : [];
 
   const handleToggleBlock = (horaInicio: string) => {
@@ -337,7 +346,7 @@ export const AvailabilityManagerView: React.FC<AvailabilityManagerProps> = ({ in
                         <div className="space-y-0.5 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-mono font-bold text-orange-600 dark:text-orange-400">
-                              {agd.hora_inicio}
+                              {normalizarHoraHHMM(agd.hora_inicio) || agd.hora_inicio || '-'}
                             </span>
                             <span className="font-semibold text-neutral-900 dark:text-white truncate">
                               {lead?.nome || agd.id_lead}

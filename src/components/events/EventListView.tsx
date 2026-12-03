@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { EventoEntity, StatusAgendamento } from '../../types/database';
 import { storage } from '../../services/storageService';
 import { buildPublicEventPath } from '../../services/driveSyncService';
-import { formatarDataBR, formatarMoedaBRL, formatarTelefoneBR } from '../../utils/formatters';
+import { formatarDataBR, formatarMoedaBRL, formatarTelefoneBR, normalizarDataIso, normalizarHoraHHMM } from '../../utils/formatters';
 import { EventModal, EventModalTab } from './EventModal';
 import {
   Calendar,
@@ -60,17 +60,22 @@ export const EventListView: React.FC<EventListViewProps> = ({
         if (lead?.excluido) return false;
         return true;
       })
-      .sort((a, b) =>
-        `${a.data_agendamento} ${a.hora_inicio}`.localeCompare(`${b.data_agendamento} ${b.hora_inicio}`)
-      )
+      .sort((a, b) => {
+        const keyA = `${normalizarDataIso(a.data_agendamento)} ${normalizarHoraHHMM(a.hora_inicio)}`;
+        const keyB = `${normalizarDataIso(b.data_agendamento)} ${normalizarHoraHHMM(b.hora_inicio)}`;
+        return keyA.localeCompare(keyB);
+      })
       .map(agd => {
         const lead = leadsMap.get(agd.id_lead);
+        const dataIso = normalizarDataIso(agd.data_agendamento) || agd.data_agendamento;
+        const hi = normalizarHoraHHMM(agd.hora_inicio) || agd.hora_inicio;
+        const hf = normalizarHoraHHMM(agd.hora_fim) || agd.hora_fim;
         return {
           id_agendamento: agd.id_agendamento,
           nome: lead?.nome?.trim() || 'Não informado',
           telefone: lead?.whatsapp ? formatarTelefoneBR(lead.whatsapp) : '-',
-          dia: formatarDataBR(agd.data_agendamento),
-          hora: agd.hora_inicio || '-',
+          dia: formatarDataBR(dataIso),
+          hora: hi ? `${hi}${hf && hf !== hi ? `–${hf}` : ''}` : '-',
           status: agd.status
         };
       });

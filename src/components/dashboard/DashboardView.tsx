@@ -1,6 +1,12 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { storage } from '../../services/storageService';
-import { formatarDataBR, formatarMoedaBRL, obterDiaSemanaAbrev } from '../../utils/formatters';
+import {
+  formatarDataBR,
+  formatarMoedaBRL,
+  normalizarDataIso,
+  normalizarHoraHHMM,
+  obterDiaSemanaAbrev
+} from '../../utils/formatters';
 import {
   Calendar,
   Users,
@@ -107,8 +113,9 @@ export const DashboardView: React.FC = () => {
       }
 
       if (periodo !== 'todos') {
+        const agdData = normalizarDataIso(agd.data_agendamento) || agd.data_agendamento;
         const cancelDate = agd.status === 'CANCELADO' ? isoTimestampToBrazilDate(agd.cancelado_em) : '';
-        if (!matchesPeriodo(agd.data_agendamento) && !(cancelDate && matchesPeriodo(cancelDate))) {
+        if (!matchesPeriodo(agdData) && !(cancelDate && matchesPeriodo(cancelDate))) {
           return false;
         }
       }
@@ -140,7 +147,7 @@ export const DashboardView: React.FC = () => {
 
       if (periodo !== 'todos') {
         const refDate =
-          agdOrigem?.data_agendamento ||
+          normalizarDataIso(agdOrigem?.data_agendamento) ||
           isoTimestampToBrazilDate(c.atualizado_em || c.criado_em);
         const cancelDate =
           agdOrigem?.status === 'CANCELADO'
@@ -207,13 +214,15 @@ export const DashboardView: React.FC = () => {
       const datasAgendadasEv = new Set<string>(
         agendamentosFiltrados
           .filter((a) => a.id_evento === ev.id_evento && a.status !== 'CANCELADO')
-          .map((a) => a.data_agendamento)
+          .map((a) => normalizarDataIso(a.data_agendamento) || a.data_agendamento)
+          .filter(Boolean)
       );
 
       if (ev.modo_datas === 'DATAS_ESPECIFICAS' && Array.isArray(ev.datas_especificas)) {
         for (const d of ev.datas_especificas) {
-          if (periodo === 'todos' || matchesPeriodo(d)) {
-            datasAgendadasEv.add(d);
+          const dNorm = normalizarDataIso(d) || d;
+          if (dNorm && (periodo === 'todos' || matchesPeriodo(dNorm))) {
+            datasAgendadasEv.add(dNorm);
           }
         }
       }
@@ -228,15 +237,17 @@ export const DashboardView: React.FC = () => {
                 : ev.dias_semana || [];
             if (diasSlot.length > 0 && !diasSlot.includes(diaAbr)) continue;
             const cap = Math.max(1, Number(slot.capacidade) || ev.capacidade_padrao || 1);
+            const horaKey = normalizarHoraHHMM(slot.hora_inicio) || slot.hora_inicio;
             totalCap += cap;
-            capHoraMap.set(slot.hora_inicio, (capHoraMap.get(slot.hora_inicio) || 0) + cap);
+            capHoraMap.set(horaKey, (capHoraMap.get(horaKey) || 0) + cap);
           }
         }
       } else {
         for (const slot of slotsEv) {
           const cap = Math.max(1, Number(slot.capacidade) || ev.capacidade_padrao || 1);
+          const horaKey = normalizarHoraHHMM(slot.hora_inicio) || slot.hora_inicio;
           totalCap += cap;
-          capHoraMap.set(slot.hora_inicio, (capHoraMap.get(slot.hora_inicio) || 0) + cap);
+          capHoraMap.set(horaKey, (capHoraMap.get(horaKey) || 0) + cap);
         }
       }
     }
@@ -302,13 +313,14 @@ export const DashboardView: React.FC = () => {
   const agendamentosPorDia = useMemo(() => {
     const map: Record<string, { ativos: number; cancelados: number }> = {};
     agendamentosFiltrados.forEach((a) => {
-      if (!map[a.data_agendamento]) {
-        map[a.data_agendamento] = { ativos: 0, cancelados: 0 };
+      const dataKey = normalizarDataIso(a.data_agendamento) || a.data_agendamento || 'Sem data';
+      if (!map[dataKey]) {
+        map[dataKey] = { ativos: 0, cancelados: 0 };
       }
       if (a.status === 'CANCELADO') {
-        map[a.data_agendamento].cancelados += 1;
+        map[dataKey].cancelados += 1;
       } else {
-        map[a.data_agendamento].ativos += 1;
+        map[dataKey].ativos += 1;
       }
     });
     return Object.entries(map).sort(([a], [b]) => a.localeCompare(b));
@@ -318,13 +330,14 @@ export const DashboardView: React.FC = () => {
   const agendamentosPorHorario = useMemo(() => {
     const map: Record<string, { ativos: number; cancelados: number }> = {};
     agendamentosFiltrados.forEach((a) => {
-      if (!map[a.hora_inicio]) {
-        map[a.hora_inicio] = { ativos: 0, cancelados: 0 };
+      const horaKey = normalizarHoraHHMM(a.hora_inicio) || a.hora_inicio || 'Sem horário';
+      if (!map[horaKey]) {
+        map[horaKey] = { ativos: 0, cancelados: 0 };
       }
       if (a.status === 'CANCELADO') {
-        map[a.hora_inicio].cancelados += 1;
+        map[horaKey].cancelados += 1;
       } else {
-        map[a.hora_inicio].ativos += 1;
+        map[horaKey].ativos += 1;
       }
     });
     return Object.entries(map).sort(([a], [b]) => a.localeCompare(b));

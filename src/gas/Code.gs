@@ -103,7 +103,7 @@ var SHEETS_SCHEMA = {
     "motivo_cancelamento", "cancelado_em", "criado_em"
   ],
   LEADS: [
-    "id_lead", "nome", "whatsapp", "email", "empresa", "cargo", "local", "aluno_ganhador", "status_cliente",
+    "id_lead", "nome", "whatsapp", "email", "local", "aluno_ganhador", "status_cliente",
     "origem_primeiro_evento", "total_agendamentos", "data_ultimo_agendamento",
     "responsavel_id", "observacoes", "excluido", "excluido_em", "criado_em", "atualizado_em"
   ],
@@ -521,9 +521,15 @@ function doPost(e) {
 
     // 5. SALVAR / SINCRONIZAR BANCO GERAL (save)
     var incomingData = payload.data || payload.payload || payload;
+    var syncMeta = (payload && payload.syncMeta) || null;
+    if (incomingData && typeof incomingData === "object" && incomingData.__syncMeta) {
+      if (!syncMeta) syncMeta = incomingData.__syncMeta;
+      delete incomingData.__syncMeta;
+    }
     var existingData = loadAuthoritativeDatabaseFast(folder, true);
-    var mergedData = mergeDatabaseObjects(existingData, incomingData);
+    var mergedData = mergeDatabaseObjects(existingData, incomingData, syncMeta);
     ensureNativeUuids(mergedData);
+    reconcileDatabaseIntegrityOnServer_(mergedData);
     trimLogsInDb(mergedData);
 
     var serializedMerged = JSON.stringify(mergedData);
@@ -740,12 +746,18 @@ function executeAtomicBookingOnDb(db, bookingData) {
     }
   }
 
-  var diaAbrev = getDiaSemanaAbrev_(bookingData.data);
+  var tzBook = Session.getScriptTimeZone() || "America/Sao_Paulo";
+  var bookingDataNorm = formatSheetDate_(bookingData.data, tzBook) || String(bookingData.data || "").trim();
+  var bookingHoraIniNorm = formatSheetTime_(bookingData.hora_inicio, tzBook) || String(bookingData.hora_inicio || "").trim();
+  var bookingHoraFimNorm = formatSheetTime_(bookingData.hora_fim, tzBook) || String(bookingData.hora_fim || "").trim() || bookingHoraIniNorm;
+
+  var diaAbrev = getDiaSemanaAbrev_(bookingDataNorm);
   var capacidadeSlot = Number(evento.capacidade_padrao) || 1;
   var foundSlotMatch = false;
   for (var h = 0; h < db.horarios.length; h++) {
     var slot = db.horarios[h];
-    if (slot.id_evento === evento.id_evento && slot.hora_inicio === bookingData.hora_inicio && slotAppliesToWeekday_(slot, diaAbrev)) {
+    var slotHoraIni = formatSheetTime_(slot.hora_inicio, tzBook) || slot.hora_inicio;
+    if (slot.id_evento === evento.id_evento && slotHoraIni === bookingHoraIniNorm && slotAppliesToWeekday_(slot, diaAbrev)) {
       capacidadeSlot = Number(slot.capacidade) || capacidadeSlot;
       foundSlotMatch = true;
       break;
@@ -754,7 +766,8 @@ function executeAtomicBookingOnDb(db, bookingData) {
   if (!foundSlotMatch) {
     for (var h2 = 0; h2 < db.horarios.length; h2++) {
       var slot2 = db.horarios[h2];
-      if (slot2.id_evento === evento.id_evento && slot2.hora_inicio === bookingData.hora_inicio && slot2.ativo !== false) {
+      var slot2HoraIni = formatSheetTime_(slot2.hora_inicio, tzBook) || slot2.hora_inicio;
+      if (slot2.id_evento === evento.id_evento && slot2HoraIni === bookingHoraIniNorm && slot2.ativo !== false) {
         capacidadeSlot = Number(slot2.capacidade) || capacidadeSlot;
         break;
       }
@@ -763,8 +776,10 @@ function executeAtomicBookingOnDb(db, bookingData) {
 
   for (var b = 0; b < db.bloqueios.length; b++) {
     var blk = db.bloqueios[b];
-    if ((blk.id_evento === "*" || blk.id_evento === evento.id_evento) && blk.data === bookingData.data) {
-      if (blk.hora_inicio === "ALL_DAY" || blk.hora_inicio === bookingData.hora_inicio) {
+    var blkData = formatSheetDate_(blk.data, tzBook) || blk.data;
+    var blkHora = blk.hora_inicio === "ALL_DAY" ? "ALL_DAY" : (formatSheetTime_(blk.hora_inicio, tzBook) || blk.hora_inicio);
+    if ((blk.id_evento === "*" || blk.id_evento === evento.id_evento) && blkData === bookingDataNorm) {
+      if (blkHora === "ALL_DAY" || blkHora === bookingHoraIniNorm) {
         return { success: false, error: "Este horário foi bloqueado administrativamente: " + (blk.motivo || "Indisponível") };
       }
     }
@@ -773,9 +788,11 @@ function executeAtomicBookingOnDb(db, bookingData) {
   var confirmados = 0;
   for (var a = 0; a < db.agendamentos.length; a++) {
     var agd = db.agendamentos[a];
+    var agdDataCmp = formatSheetDate_(agd.data_agendamento, tzBook) || agd.data_agendamento;
+    var agdHoraCmp = formatSheetTime_(agd.hora_inicio, tzBook) || agd.hora_inicio;
     if (agd.id_evento === evento.id_evento &&
-        agd.data_agendamento === bookingData.data &&
-        agd.hora_inicio === bookingData.hora_inicio &&
+        agdDataCmp === bookingDataNorm &&
+        agdHoraCmp === bookingHoraIniNorm &&
         agd.status === "CONFIRMADO") {
       confirmados++;
     }
@@ -834,7 +851,6 @@ function executeAtomicBookingOnDb(db, bookingData) {
   if (leadEncontrado) {
     idLead = leadEncontrado.id_lead;
     leadEncontrado.nome = bookingData.nome || leadEncontrado.nome;
-    if (bookingData.empresa) leadEncontrado.empresa = bookingData.empresa;
     if (localNorm) leadEncontrado.local = localNorm;
     if (alunoGanhadorNorm) leadEncontrado.aluno_ganhador = alunoGanhadorNorm;
     leadEncontrado.total_agendamentos = (Number(leadEncontrado.total_agendamentos) || 0) + 1;
@@ -849,8 +865,6 @@ function executeAtomicBookingOnDb(db, bookingData) {
       nome: bookingData.nome,
       whatsapp: whatsappNorm,
       email: emailNorm,
-      empresa: bookingData.empresa || "",
-      cargo: "",
       local: localNorm,
       aluno_ganhador: alunoGanhadorNorm,
       status_cliente: "LEAD",
@@ -865,7 +879,7 @@ function executeAtomicBookingOnDb(db, bookingData) {
     db.leads.unshift(leadRef);
   }
 
-  var dataFmt = String(bookingData.data || "").replace(/-/g, "");
+  var dataFmt = String(bookingDataNorm || "").replace(/-/g, "");
   var rand4 = Utilities.getUuid().slice(0, 4).toUpperCase();
   var protocolo = "PROT-" + dataFmt + "-" + rand4;
   var idAgendamento = "AGD-" + dataFmt + "-" + Utilities.getUuid().slice(0, 6).toUpperCase();
@@ -875,9 +889,9 @@ function executeAtomicBookingOnDb(db, bookingData) {
     protocolo: protocolo,
     id_evento: evento.id_evento,
     id_lead: idLead,
-    data_agendamento: bookingData.data,
-    hora_inicio: bookingData.hora_inicio,
-    hora_fim: bookingData.hora_fim || bookingData.hora_inicio,
+    data_agendamento: bookingDataNorm,
+    hora_inicio: bookingHoraIniNorm,
+    hora_fim: bookingHoraFimNorm,
     status: "CONFIRMADO",
     motivo_cancelamento: "",
     cancelado_em: "",
@@ -922,7 +936,7 @@ function executeAtomicBookingOnDb(db, bookingData) {
     valor_estimado: valorProduto,
     valor_fechado: 0,
     responsavel_id: evento.responsavel_id || "USR-001",
-    data_proximo_followup: bookingData.data,
+    data_proximo_followup: bookingDataNorm,
     motivo_perda: "",
     data_fechamento: "",
     ordem_coluna: 1,
@@ -966,9 +980,9 @@ function executeAtomicBookingOnDb(db, bookingData) {
       id_lead: idLead,
       id_oportunidade_crm: idOportunidade,
       evento_nome: evento.nome,
-      data: bookingData.data,
-      hora_inicio: bookingData.hora_inicio,
-      hora_fim: bookingData.hora_fim || bookingData.hora_inicio,
+      data: bookingDataNorm,
+      hora_inicio: bookingHoraIniNorm,
+      hora_fim: bookingHoraFimNorm,
       mensagem_confirmacao: evento.mensagem_confirmacao || "Seu agendamento foi confirmado com sucesso!"
     },
     touched: {
@@ -1102,12 +1116,13 @@ function executeAtomicRescheduleOnDb(db, input) {
   db.leads = Array.isArray(db.leads) ? db.leads : [];
   db.logs = Array.isArray(db.logs) ? db.logs : [];
 
+  var tzResch = Session.getScriptTimeZone() || "America/Sao_Paulo";
   var protocolo = String(input.protocolo || "").trim().toUpperCase();
   var contato = String(input.contato || "").trim().toLowerCase();
   var contatoDigits = contato.replace(/\D/g, "");
-  var novaData = String(input.nova_data || "").trim();
-  var novaHoraInicio = String(input.nova_hora_inicio || "").trim();
-  var novaHoraFim = String(input.nova_hora_fim || novaHoraInicio).trim();
+  var novaData = formatSheetDate_(input.nova_data, tzResch) || String(input.nova_data || "").trim();
+  var novaHoraInicio = formatSheetTime_(input.nova_hora_inicio, tzResch) || String(input.nova_hora_inicio || "").trim();
+  var novaHoraFim = formatSheetTime_(input.nova_hora_fim, tzResch) || String(input.nova_hora_fim || "").trim() || novaHoraInicio;
 
   if (!novaData || !novaHoraInicio) {
     return { success: false, error: "Informe a nova data e horário desejados." };
@@ -1169,8 +1184,10 @@ function executeAtomicRescheduleOnDb(db, input) {
 
   for (var b = 0; b < db.bloqueios.length; b++) {
     var blk = db.bloqueios[b];
-    if ((blk.id_evento === "*" || blk.id_evento === evento.id_evento) && blk.data === novaData) {
-      if (blk.hora_inicio === "ALL_DAY" || blk.hora_inicio === novaHoraInicio) {
+    var blkDataR = formatSheetDate_(blk.data, tzResch) || blk.data;
+    var blkHoraR = blk.hora_inicio === "ALL_DAY" ? "ALL_DAY" : (formatSheetTime_(blk.hora_inicio, tzResch) || blk.hora_inicio);
+    if ((blk.id_evento === "*" || blk.id_evento === evento.id_evento) && blkDataR === novaData) {
+      if (blkHoraR === "ALL_DAY" || blkHoraR === novaHoraInicio) {
         return { success: false, error: "O novo horário selecionado está bloqueado." };
       }
     }
@@ -1181,7 +1198,8 @@ function executeAtomicRescheduleOnDb(db, input) {
   var foundRemSlot = false;
   for (var h = 0; h < db.horarios.length; h++) {
     var slot = db.horarios[h];
-    if (slot.id_evento === evento.id_evento && slot.hora_inicio === novaHoraInicio && slotAppliesToWeekday_(slot, diaAbrevRemarcar)) {
+    var slotHoraR = formatSheetTime_(slot.hora_inicio, tzResch) || slot.hora_inicio;
+    if (slot.id_evento === evento.id_evento && slotHoraR === novaHoraInicio && slotAppliesToWeekday_(slot, diaAbrevRemarcar)) {
       capacidadeSlot = Number(slot.capacidade) || capacidadeSlot;
       foundRemSlot = true;
       break;
@@ -1190,7 +1208,8 @@ function executeAtomicRescheduleOnDb(db, input) {
   if (!foundRemSlot) {
     for (var h2 = 0; h2 < db.horarios.length; h2++) {
       var slot2 = db.horarios[h2];
-      if (slot2.id_evento === evento.id_evento && slot2.hora_inicio === novaHoraInicio && slot2.ativo !== false) {
+      var slot2HoraR = formatSheetTime_(slot2.hora_inicio, tzResch) || slot2.hora_inicio;
+      if (slot2.id_evento === evento.id_evento && slot2HoraR === novaHoraInicio && slot2.ativo !== false) {
         capacidadeSlot = Number(slot2.capacidade) || capacidadeSlot;
         break;
       }
@@ -1200,10 +1219,12 @@ function executeAtomicRescheduleOnDb(db, input) {
   var confirmados = 0;
   for (var a = 0; a < db.agendamentos.length; a++) {
     var item = db.agendamentos[a];
+    var itemDataR = formatSheetDate_(item.data_agendamento, tzResch) || item.data_agendamento;
+    var itemHoraR = formatSheetTime_(item.hora_inicio, tzResch) || item.hora_inicio;
     if (item.id_agendamento !== agd.id_agendamento &&
         item.id_evento === evento.id_evento &&
-        item.data_agendamento === novaData &&
-        item.hora_inicio === novaHoraInicio &&
+        itemDataR === novaData &&
+        itemHoraR === novaHoraInicio &&
         item.status === "CONFIRMADO") {
       confirmados++;
     }
@@ -1294,8 +1315,6 @@ function executeAtomicWaitlistOnDb(db, waitInput) {
       nome: nome,
       whatsapp: whatsappNorm,
       email: emailNorm,
-      empresa: "",
-      cargo: "",
       local: localNorm,
       aluno_ganhador: alunoNorm,
       status_cliente: "LEAD",
@@ -1447,7 +1466,7 @@ function syncDataToGoogleSheets(ss, data) {
   mirrorArrayToSheet(ss, "LEADS", SHEETS_SCHEMA.LEADS, data.leads, function(l) {
     return [
       l.id_lead || Utilities.getUuid(), l.nome || "", l.whatsapp || "", l.email || "",
-      l.empresa || "", l.cargo || "", l.local || "", l.aluno_ganhador || "", l.status_cliente || "LEAD", l.origem_primeiro_evento || "",
+      l.local || "", l.aluno_ganhador || "", l.status_cliente || "LEAD", l.origem_primeiro_evento || "",
       Number(l.total_agendamentos) || 0, l.data_ultimo_agendamento || "",
       l.responsavel_id || "", l.observacoes || "", Boolean(l.excluido), l.excluido_em || "",
       l.criado_em || "", l.atualizado_em || ""
@@ -1504,20 +1523,45 @@ function syncDataToGoogleSheets(ss, data) {
   });
 }
 
+// Colunas 1-indexadas que devem permanecer como Texto Simples ("@") no Google Sheets
+// para impedir que o Sheets converta "09:00" em 1899-12-30 ou datas em Date serial.
+var SHEET_TEXT_COLS = {
+  EVENTOS: [16, 17, 18],        // datas_especificas, data_inicio, data_fim
+  HORARIOS: [3, 4],             // hora_inicio, hora_fim
+  BLOQUEIOS: [3, 4, 5],         // data, hora_inicio, hora_fim
+  AGENDAMENTOS: [5, 6, 7],      // data_agendamento, hora_inicio, hora_fim
+  LEADS: [3, 10],               // whatsapp, data_ultimo_agendamento
+  CRM: [13, 15],                // data_proximo_followup, data_fechamento
+  TAREFAS: [6]                  // data_vencimento
+};
+
+function applyTextFormatToRange_(sheet, startRow, numRows, textCols) {
+  if (!sheet || numRows <= 0 || !Array.isArray(textCols) || textCols.length === 0) return;
+  for (var i = 0; i < textCols.length; i++) {
+    var colIdx = Number(textCols[i]);
+    if (colIdx >= 1) {
+      try {
+        sheet.getRange(startRow, colIdx, numRows, 1).setNumberFormat("@");
+      } catch (eFmt) {}
+    }
+  }
+}
+
 function mirrorArrayToSheet(ss, sheetName, headers, list, mapperFn) {
   var sheet = getOrCreateSheet(ss, sheetName, headers);
   if (!Array.isArray(list)) return;
   var rows = list.map(mapperFn);
-  writeRowsToSheet(sheet, rows, headers.length);
+  writeRowsToSheet(sheet, rows, headers.length, SHEET_TEXT_COLS[sheetName]);
 }
 
-function writeRowsToSheet(sheet, rows, colCount) {
+function writeRowsToSheet(sheet, rows, colCount, textCols) {
   var lastRow = sheet.getLastRow();
   var lastCol = Math.max(sheet.getLastColumn() || 1, colCount || 1);
   if (lastRow > 1 && lastCol > 0) {
     sheet.getRange(2, 1, lastRow - 1, lastCol).clearContent();
   }
   if (rows && rows.length > 0 && rows[0] && rows[0].length > 0) {
+    applyTextFormatToRange_(sheet, 2, rows.length, textCols);
     sheet.getRange(2, 1, rows.length, rows[0].length).setValues(rows);
   }
 }
@@ -1526,6 +1570,7 @@ function appendRowsToSheetFast(ss, sheetName, headers, rows) {
   if (!rows || rows.length === 0) return;
   var sheet = getOrCreateSheet(ss, sheetName, headers);
   var startRow = Math.max(2, sheet.getLastRow() + 1);
+  applyTextFormatToRange_(sheet, startRow, rows.length, SHEET_TEXT_COLS[sheetName]);
   sheet.getRange(startRow, 1, rows.length, rows[0].length).setValues(rows);
 }
 
@@ -1537,31 +1582,40 @@ function upsertLeadRowFast(ss, leadRow) {
     var ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
     for (var i = 0; i < ids.length; i++) {
       if (String(ids[i][0] || "") === leadId) {
-        sheet.getRange(i + 2, 1, 1, leadRow.length).setValues([leadRow]);
+        var rowNum = i + 2;
+        applyTextFormatToRange_(sheet, rowNum, 1, SHEET_TEXT_COLS.LEADS);
+        sheet.getRange(rowNum, 1, 1, leadRow.length).setValues([leadRow]);
         return;
       }
     }
   }
-  sheet.getRange(Math.max(2, lastRow + 1), 1, 1, leadRow.length).setValues([leadRow]);
+  var appendRowNum = Math.max(2, lastRow + 1);
+  applyTextFormatToRange_(sheet, appendRowNum, 1, SHEET_TEXT_COLS.LEADS);
+  sheet.getRange(appendRowNum, 1, 1, leadRow.length).setValues([leadRow]);
 }
 
 function syncBookingDeltaToSheets(ss, touched) {
   if (!touched) return;
-  try {
-    if (touched.agendamento) {
+
+  if (touched.agendamento) {
+    try {
       var a = touched.agendamento;
       appendRowsToSheetFast(ss, "AGENDAMENTOS", SHEETS_SCHEMA.AGENDAMENTOS, [[
         a.id_agendamento || Utilities.getUuid(), a.protocolo || "", a.id_evento || "", a.id_lead || "",
         a.data_agendamento || "", a.hora_inicio || "", a.hora_fim || "", a.status || "CONFIRMADO",
         a.motivo_cancelamento || "", a.cancelado_em || "", a.criado_em || ""
       ]]);
+    } catch (eAgd) {
+      Logger.log("Erro delta AGENDAMENTOS: " + eAgd);
     }
+  }
 
-    if (touched.lead) {
+  if (touched.lead) {
+    try {
       var l = touched.lead;
       var leadRow = [
         l.id_lead || Utilities.getUuid(), l.nome || "", l.whatsapp || "", l.email || "",
-        l.empresa || "", l.cargo || "", l.local || "", l.aluno_ganhador || "", l.status_cliente || "LEAD", l.origem_primeiro_evento || "",
+        l.local || "", l.aluno_ganhador || "", l.status_cliente || "LEAD", l.origem_primeiro_evento || "",
         Number(l.total_agendamentos) || 0, l.data_ultimo_agendamento || "",
         l.responsavel_id || "", l.observacoes || "", Boolean(l.excluido), l.excluido_em || "",
         l.criado_em || "", l.atualizado_em || ""
@@ -1571,9 +1625,13 @@ function syncBookingDeltaToSheets(ss, touched) {
       } else {
         upsertLeadRowFast(ss, leadRow);
       }
+    } catch (eLead) {
+      Logger.log("Erro delta LEADS: " + eLead);
     }
+  }
 
-    if (Array.isArray(touched.respostas) && touched.respostas.length > 0) {
+  if (Array.isArray(touched.respostas) && touched.respostas.length > 0) {
+    try {
       var rspRows = touched.respostas.map(function(r) {
         return [
           r.id_resposta || Utilities.getUuid(), r.id_agendamento || "", r.id_lead || "",
@@ -1581,9 +1639,13 @@ function syncBookingDeltaToSheets(ss, touched) {
         ];
       });
       appendRowsToSheetFast(ss, "RESPOSTAS", SHEETS_SCHEMA.RESPOSTAS, rspRows);
+    } catch (eRsp) {
+      Logger.log("Erro delta RESPOSTAS: " + eRsp);
     }
+  }
 
-    if (touched.crm) {
+  if (touched.crm) {
+    try {
       var c = touched.crm;
       appendRowsToSheetFast(ss, "CRM", SHEETS_SCHEMA.CRM, [[
         c.id_oportunidade || Utilities.getUuid(), c.id_lead || "", c.id_agendamento_origem || "",
@@ -1593,25 +1655,35 @@ function syncBookingDeltaToSheets(ss, touched) {
         c.data_proximo_followup || "", c.motivo_perda || "", c.data_fechamento || "",
         Number(c.ordem_coluna) || 1, c.criado_em || "", c.atualizado_em || ""
       ]]);
+    } catch (eCrm) {
+      Logger.log("Erro delta CRM: " + eCrm);
     }
+  }
 
-    if (touched.historico) {
+  if (touched.historico) {
+    try {
       var hc = touched.historico;
       appendRowsToSheetFast(ss, "HISTORICO_CRM", SHEETS_SCHEMA.HISTORICO_CRM, [[
         hc.id_historico || Utilities.getUuid(), hc.id_oportunidade || "", hc.tipo || "NOTA",
         hc.estagio_anterior || "", hc.estagio_novo || "", hc.descricao || "",
         hc.usuario_id || "", hc.criado_em || ""
       ]]);
+    } catch (eHist) {
+      Logger.log("Erro delta HISTORICO_CRM: " + eHist);
     }
+  }
 
-    if (touched.log) {
+  if (touched.log) {
+    try {
       var lg = touched.log;
       appendRowsToSheetFast(ss, "LOGS", SHEETS_SCHEMA.LOGS, [[
         lg.id_log || Utilities.getUuid(), lg.nivel || "INFO", lg.origem || "",
         lg.acao || "", lg.detalhes || "", lg.ip_ou_user_agent || "", lg.timestamp || ""
       ]]);
+    } catch (eLog) {
+      Logger.log("Erro delta LOGS: " + eLog);
     }
-  } catch (eDelta) {}
+  }
 }
 
 function syncBookingStatusDeltaToSheets(ss, data) {
@@ -1651,6 +1723,98 @@ function syncBookingStatusDeltaToSheets(ss, data) {
 // =========================================================================
 // HELPERS DRIVE JSON, CACHE CHUNKED, UUID, SEGURANÇA E BACKUP
 // =========================================================================
+function pad2_(n) {
+  return n < 10 ? "0" + n : String(n);
+}
+
+function formatSheetDate_(val, tz) {
+  if (val === undefined || val === null || val === "") return "";
+  var safeTz = tz || Session.getScriptTimeZone() || "America/Sao_Paulo";
+  if (val instanceof Date) {
+    if (isNaN(val.getTime())) return "";
+    if (val.getFullYear() < 1970) return "";
+    try {
+      return Utilities.formatDate(val, safeTz, "yyyy-MM-dd");
+    } catch (eFmtD) {
+      return val.getFullYear() + "-" + pad2_(val.getMonth() + 1) + "-" + pad2_(val.getDate());
+    }
+  }
+  var str = String(val).trim();
+  if (!str) return "";
+  var isoMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(str);
+  if (isoMatch) {
+    if (Number(isoMatch[1]) < 1970) return "";
+    return isoMatch[1] + "-" + isoMatch[2] + "-" + isoMatch[3];
+  }
+  var brMatch = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(str);
+  if (brMatch) {
+    return brMatch[3] + "-" + brMatch[2] + "-" + brMatch[1];
+  }
+  if (/GMT/i.test(str) || /T\d{2}:\d{2}/.test(str)) {
+    var parsed = new Date(str);
+    if (!isNaN(parsed.getTime()) && parsed.getFullYear() >= 1970) {
+      try {
+        return Utilities.formatDate(parsed, safeTz, "yyyy-MM-dd");
+      } catch (eFmtD2) {}
+    }
+    return "";
+  }
+  return str;
+}
+
+function formatSheetTime_(val, tz) {
+  if (val === undefined || val === null || val === "") return "";
+  var safeTz = tz || Session.getScriptTimeZone() || "America/Sao_Paulo";
+  if (val instanceof Date) {
+    if (isNaN(val.getTime())) return "";
+    try {
+      return Utilities.formatDate(val, safeTz, "HH:mm");
+    } catch (eFmtT) {
+      return pad2_(val.getHours()) + ":" + pad2_(val.getMinutes());
+    }
+  }
+  var str = String(val).trim();
+  if (!str) return "";
+  if (str.toUpperCase() === "ALL_DAY") return "ALL_DAY";
+  var hhmmMatch = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(str);
+  if (hhmmMatch) {
+    var h = Number(hhmmMatch[1]);
+    var m = Number(hhmmMatch[2]);
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      return pad2_(h) + ":" + pad2_(m);
+    }
+  }
+  var hMatch = /^(\d{1,2})h(\d{2})?$/i.exec(str);
+  if (hMatch) {
+    var hh = Number(hMatch[1]);
+    var mm = Number(hMatch[2] || "0");
+    if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+      return pad2_(hh) + ":" + pad2_(mm);
+    }
+  }
+  var gmtTimeMatch = /\b(\d{2}):(\d{2}):\d{2}\s+GMT[+-]\d+/i.exec(str);
+  if (gmtTimeMatch) {
+    return gmtTimeMatch[1] + ":" + gmtTimeMatch[2];
+  }
+  if (/GMT/i.test(str) || /T\d{2}:\d{2}/.test(str)) {
+    var parsedT = new Date(str);
+    if (!isNaN(parsedT.getTime())) {
+      try {
+        return Utilities.formatDate(parsedT, safeTz, "HH:mm");
+      } catch (eFmtT2) {}
+    }
+  }
+  return str;
+}
+
+function extractDateFromBookingKey_(agd) {
+  if (!agd) return "";
+  var ref = String(agd.id_agendamento || "") + " " + String(agd.protocolo || "");
+  var m = /(?:AGD|PROT)-(\d{4})(\d{2})(\d{2})-/i.exec(ref);
+  if (m) return m[1] + "-" + m[2] + "-" + m[3];
+  return "";
+}
+
 function parseJsonCell(val, fallback) {
   if (val === undefined || val === null || val === "") return fallback;
   if (typeof val !== "string") return val;
@@ -1687,6 +1851,7 @@ function readDatabaseFromSheets(folder) {
     var files = folder.getFilesByName(SPREADSHEET_BASE_NAME);
     if (!files.hasNext()) return null;
     var ss = SpreadsheetApp.openById(files.next().getId());
+    var ssTz = ss.getSpreadsheetTimeZone() || Session.getScriptTimeZone() || "America/Sao_Paulo";
 
     var eventosRaw = readSheetObjects(ss, "EVENTOS");
     var horariosRaw = readSheetObjects(ss, "HORARIOS");
@@ -1739,6 +1904,10 @@ function readDatabaseFromSheets(folder) {
         };
       }),
       eventos: eventosRaw.map(function(ev) {
+        var datasEsp = parseJsonCell(ev.datas_especificas, []);
+        var datasEspNorm = Array.isArray(datasEsp)
+          ? datasEsp.map(function(d) { return formatSheetDate_(d, ssTz) || String(d || ""); }).filter(Boolean)
+          : [];
         return {
           id_evento: String(ev.id_evento || ""),
           slug: String(ev.slug || ""),
@@ -1755,9 +1924,9 @@ function readDatabaseFromSheets(folder) {
           local_opcoes: parseJsonCell(ev.local_opcoes, []),
           modo_datas: ev.modo_datas ? String(ev.modo_datas) : undefined,
           recorrencia_ativa: ev.recorrencia_ativa === true || String(ev.recorrencia_ativa).toLowerCase() === "true",
-          datas_especificas: parseJsonCell(ev.datas_especificas, []),
-          data_inicio: String(ev.data_inicio || ""),
-          data_fim: String(ev.data_fim || ""),
+          datas_especificas: datasEspNorm,
+          data_inicio: formatSheetDate_(ev.data_inicio, ssTz),
+          data_fim: formatSheetDate_(ev.data_fim, ssTz),
           dias_semana: parseJsonCell(ev.dias_semana, []),
           duracao_minutos: Number(ev.duracao_minutos) || 60,
           intervalo_minutos: Number(ev.intervalo_minutos) || 0,
@@ -1780,8 +1949,8 @@ function readDatabaseFromSheets(folder) {
         return {
           id_horario: String(h.id_horario || ""),
           id_evento: String(h.id_evento || ""),
-          hora_inicio: String(h.hora_inicio || ""),
-          hora_fim: String(h.hora_fim || ""),
+          hora_inicio: formatSheetTime_(h.hora_inicio, ssTz),
+          hora_fim: formatSheetTime_(h.hora_fim, ssTz),
           capacidade: Number(h.capacidade) || 1,
           dias_aplicaveis: parseJsonCell(h.dias_aplicaveis, []),
           ativo: h.ativo !== false && String(h.ativo).toLowerCase() !== "false"
@@ -1791,23 +1960,24 @@ function readDatabaseFromSheets(folder) {
         return {
           id_bloqueio: String(b.id_bloqueio || ""),
           id_evento: String(b.id_evento || "*"),
-          data: String(b.data || ""),
-          hora_inicio: String(b.hora_inicio || ""),
-          hora_fim: String(b.hora_fim || ""),
+          data: formatSheetDate_(b.data, ssTz),
+          hora_inicio: formatSheetTime_(b.hora_inicio, ssTz),
+          hora_fim: formatSheetTime_(b.hora_fim, ssTz),
           motivo: String(b.motivo || ""),
           criado_por: String(b.criado_por || ""),
           criado_em: String(b.criado_em || "")
         };
       }),
       agendamentos: agendamentosRaw.map(function(a) {
+        var dAgd = formatSheetDate_(a.data_agendamento, ssTz) || extractDateFromBookingKey_(a);
         return {
           id_agendamento: String(a.id_agendamento || ""),
           protocolo: String(a.protocolo || ""),
           id_evento: String(a.id_evento || ""),
           id_lead: String(a.id_lead || ""),
-          data_agendamento: String(a.data_agendamento || ""),
-          hora_inicio: String(a.hora_inicio || ""),
-          hora_fim: String(a.hora_fim || ""),
+          data_agendamento: dAgd,
+          hora_inicio: formatSheetTime_(a.hora_inicio, ssTz),
+          hora_fim: formatSheetTime_(a.hora_fim, ssTz),
           status: String(a.status || "CONFIRMADO"),
           motivo_cancelamento: a.motivo_cancelamento ? String(a.motivo_cancelamento) : undefined,
           cancelado_em: a.cancelado_em ? String(a.cancelado_em) : undefined,
@@ -1815,20 +1985,20 @@ function readDatabaseFromSheets(folder) {
         };
       }),
       leads: leadsRaw.map(function(l) {
+        var rawZap = String(l.whatsapp || "");
+        var normZap = rawZap && !/e\+/i.test(rawZap) ? (normalizePhoneBrForCompare_(rawZap) || rawZap) : rawZap;
         return {
           id_lead: String(l.id_lead || ""),
           nome: String(l.nome || ""),
-          whatsapp: String(l.whatsapp || ""),
+          whatsapp: normZap,
           email: String(l.email || ""),
-          empresa: l.empresa ? String(l.empresa) : "",
-          cargo: l.cargo ? String(l.cargo) : "",
           local: l.local ? String(l.local) : undefined,
           aluno_ganhador: l.aluno_ganhador ? String(l.aluno_ganhador) : undefined,
           status_cliente: String(l.status_cliente || "LEAD"),
           origem_primeiro_evento: String(l.origem_primeiro_evento || ""),
           total_agendamentos: Number(l.total_agendamentos) || 0,
           data_ultimo_agendamento: String(l.data_ultimo_agendamento || ""),
-          responsavel_id: String(l.responsavel_id || "USR-001"),
+          responsavel_id: String(l.responsavel_id || ""),
           observacoes: l.observacoes ? String(l.observacoes) : "",
           excluido: l.excluido === true || String(l.excluido).toLowerCase() === "true",
           excluido_em: l.excluido_em ? String(l.excluido_em) : undefined,
@@ -1874,9 +2044,9 @@ function readDatabaseFromSheets(folder) {
           valor_estimado: Number(c.valor_estimado) || 0,
           valor_fechado: Number(c.valor_fechado) || 0,
           responsavel_id: String(c.responsavel_id || "USR-001"),
-          data_proximo_followup: c.data_proximo_followup ? String(c.data_proximo_followup) : undefined,
+          data_proximo_followup: c.data_proximo_followup ? formatSheetDate_(c.data_proximo_followup, ssTz) : undefined,
           motivo_perda: c.motivo_perda ? String(c.motivo_perda) : undefined,
-          data_fechamento: c.data_fechamento ? String(c.data_fechamento) : undefined,
+          data_fechamento: c.data_fechamento ? formatSheetDate_(c.data_fechamento, ssTz) : undefined,
           ordem_coluna: Number(c.ordem_coluna) || 1,
           criado_em: String(c.criado_em || ""),
           atualizado_em: String(c.atualizado_em || "")
@@ -1901,7 +2071,7 @@ function readDatabaseFromSheets(folder) {
           id_lead: t.id_lead ? String(t.id_lead) : undefined,
           titulo: String(t.titulo || ""),
           descricao: t.descricao ? String(t.descricao) : undefined,
-          data_vencimento: String(t.data_vencimento || ""),
+          data_vencimento: formatSheetDate_(t.data_vencimento, ssTz),
           concluida: t.concluida === true || String(t.concluida).toLowerCase() === "true",
           responsavel_id: String(t.responsavel_id || "USR-001"),
           criada_em: String(t.criada_em || ""),
@@ -1923,6 +2093,281 @@ function readDatabaseFromSheets(folder) {
   } catch (eSheet) {
     return null;
   }
+}
+
+function addMinutesToTimeStr_(hhmm, minutesToAdd) {
+  var m = /^(\d{2}):(\d{2})$/.exec(String(hhmm || ""));
+  if (!m) return hhmm;
+  var total = (Number(m[1]) * 60 + Number(m[2]) + (Number(minutesToAdd) || 0)) % (24 * 60);
+  if (total < 0) total += 24 * 60;
+  return pad2_(Math.floor(total / 60)) + ":" + pad2_(total % 60);
+}
+
+function reconcileDatabaseIntegrityOnServer_(db) {
+  if (!db || typeof db !== "object") return false;
+  var tz = Session.getScriptTimeZone() || "America/Sao_Paulo";
+  var mutated = false;
+
+  db.eventos = Array.isArray(db.eventos) ? db.eventos : [];
+  db.horarios = Array.isArray(db.horarios) ? db.horarios : [];
+  db.bloqueios = Array.isArray(db.bloqueios) ? db.bloqueios : [];
+  db.agendamentos = Array.isArray(db.agendamentos) ? db.agendamentos : [];
+  db.leads = Array.isArray(db.leads) ? db.leads : [];
+  db.crm = Array.isArray(db.crm) ? db.crm : [];
+  db.historico_crm = Array.isArray(db.historico_crm) ? db.historico_crm : [];
+  db.tarefas = Array.isArray(db.tarefas) ? db.tarefas : [];
+  db.logs = Array.isArray(db.logs) ? db.logs : [];
+
+  var eventoById = {};
+  for (var e = 0; e < db.eventos.length; e++) {
+    var ev = db.eventos[e];
+    if (!ev) continue;
+    var di = formatSheetDate_(ev.data_inicio, tz);
+    var df = formatSheetDate_(ev.data_fim, tz);
+    if (di && di !== ev.data_inicio) { ev.data_inicio = di; mutated = true; }
+    if (df && df !== ev.data_fim) { ev.data_fim = df; mutated = true; }
+    if (Array.isArray(ev.datas_especificas)) {
+      for (var de = 0; de < ev.datas_especificas.length; de++) {
+        var dn = formatSheetDate_(ev.datas_especificas[de], tz);
+        if (dn && dn !== ev.datas_especificas[de]) {
+          ev.datas_especificas[de] = dn;
+          mutated = true;
+        }
+      }
+    }
+    eventoById[ev.id_evento] = ev;
+  }
+
+  for (var h = 0; h < db.horarios.length; h++) {
+    var hr = db.horarios[h];
+    if (!hr) continue;
+    var hiN = formatSheetTime_(hr.hora_inicio, tz);
+    var hfN = formatSheetTime_(hr.hora_fim, tz);
+    if (hiN && hiN !== hr.hora_inicio) { hr.hora_inicio = hiN; mutated = true; }
+    if (hfN && hfN !== hr.hora_fim) { hr.hora_fim = hfN; mutated = true; }
+  }
+
+  for (var b = 0; b < db.bloqueios.length; b++) {
+    var bl = db.bloqueios[b];
+    if (!bl) continue;
+    var bdN = formatSheetDate_(bl.data, tz);
+    var bhiN = formatSheetTime_(bl.hora_inicio, tz);
+    var bhfN = formatSheetTime_(bl.hora_fim, tz);
+    if (bdN && bdN !== bl.data) { bl.data = bdN; mutated = true; }
+    if (bhiN && bhiN !== bl.hora_inicio) { bl.hora_inicio = bhiN; mutated = true; }
+    if (bhfN && bhfN !== bl.hora_fim) { bl.hora_fim = bhfN; mutated = true; }
+  }
+
+  var deletedOrigins = {};
+  for (var lgIdx = 0; lgIdx < db.logs.length; lgIdx++) {
+    var lgItem = db.logs[lgIdx];
+    if (lgItem && lgItem.acao === "CRM_CARD_DELETED" && lgItem.detalhes) {
+      var mDel = /\[AGD:([^\]]+)\]/.exec(String(lgItem.detalhes));
+      if (mDel) deletedOrigins[mDel[1]] = true;
+    }
+  }
+
+  db.campos_formulario = Array.isArray(db.campos_formulario) ? db.campos_formulario : [];
+  db.respostas = Array.isArray(db.respostas) ? db.respostas : [];
+
+  var leadById = {};
+  var agdById = {};
+  var agdsByLead = {};
+  for (var ld = 0; ld < db.leads.length; ld++) {
+    if (db.leads[ld]) leadById[db.leads[ld].id_lead] = db.leads[ld];
+  }
+
+  for (var a = 0; a < db.agendamentos.length; a++) {
+    var agd = db.agendamentos[a];
+    if (!agd) continue;
+    var agdD = formatSheetDate_(agd.data_agendamento, tz) || extractDateFromBookingKey_(agd);
+    var agdHi = formatSheetTime_(agd.hora_inicio, tz);
+    var agdHf = formatSheetTime_(agd.hora_fim, tz);
+    if (agdD && agdD !== agd.data_agendamento) { agd.data_agendamento = agdD; mutated = true; }
+    if (agdHi && agdHi !== agd.hora_inicio) { agd.hora_inicio = agdHi; mutated = true; }
+    if (!agdHf && agd.hora_inicio) {
+      var evObj = eventoById[agd.id_evento];
+      agdHf = addMinutesToTimeStr_(agd.hora_inicio, (evObj && Number(evObj.duracao_minutos)) || 30);
+    }
+    if (agdHf && agdHf !== agd.hora_fim) { agd.hora_fim = agdHf; mutated = true; }
+    if (agd.id_agendamento) agdById[agd.id_agendamento] = agd;
+    if (agd.id_lead) {
+      if (!agdsByLead[agd.id_lead]) agdsByLead[agd.id_lead] = [];
+      agdsByLead[agd.id_lead].push(agd);
+    }
+  }
+
+  var campoById = {};
+  for (var cf = 0; cf < db.campos_formulario.length; cf++) {
+    if (db.campos_formulario[cf]) campoById[db.campos_formulario[cf].id_campo] = db.campos_formulario[cf];
+  }
+
+  var rspByLead = {};
+  for (var ri = 0; ri < db.respostas.length; ri++) {
+    var rsp = db.respostas[ri];
+    if (!rsp) continue;
+    if (!rsp.id_lead && rsp.id_agendamento && agdById[rsp.id_agendamento]) {
+      rsp.id_lead = agdById[rsp.id_agendamento].id_lead;
+      mutated = true;
+    }
+    var tgtLead = rsp.id_lead || (rsp.id_agendamento && agdById[rsp.id_agendamento] ? agdById[rsp.id_agendamento].id_lead : "");
+    if (tgtLead) {
+      if (!rspByLead[tgtLead]) rspByLead[tgtLead] = [];
+      rspByLead[tgtLead].push(rsp);
+    }
+  }
+
+  for (var lUpd = 0; lUpd < db.leads.length; lUpd++) {
+    var lEnt = db.leads[lUpd];
+    if (!lEnt) continue;
+    var leadAgds = (agdsByLead[lEnt.id_lead] || []).slice().sort(function(x, y) {
+      var kx = String(x.data_agendamento || "") + " " + String(x.hora_inicio || "") + " " + String(x.criado_em || "");
+      var ky = String(y.data_agendamento || "") + " " + String(y.hora_inicio || "") + " " + String(y.criado_em || "");
+      return kx < ky ? -1 : (kx > ky ? 1 : 0);
+    });
+    if (lEnt.whatsapp && !/e\+/i.test(String(lEnt.whatsapp))) {
+      var wNorm = normalizePhoneBrForCompare_(lEnt.whatsapp);
+      if (wNorm && wNorm !== lEnt.whatsapp) { lEnt.whatsapp = wNorm; mutated = true; }
+    }
+    if (leadAgds.length > 0) {
+      var firstAgd = leadAgds[0];
+      var lastAgd = leadAgds[leadAgds.length - 1];
+      if (Number(lEnt.total_agendamentos) !== leadAgds.length) {
+        lEnt.total_agendamentos = leadAgds.length;
+        mutated = true;
+      }
+      if ((!lEnt.origem_primeiro_evento || !eventoById[lEnt.origem_primeiro_evento]) && firstAgd.id_evento) {
+        lEnt.origem_primeiro_evento = firstAgd.id_evento;
+        mutated = true;
+      }
+      if (!lEnt.data_ultimo_agendamento) {
+        lEnt.data_ultimo_agendamento = lastAgd.criado_em || (lastAgd.data_agendamento ? lastAgd.data_agendamento + "T12:00:00.000Z" : "");
+        mutated = true;
+      }
+      if (!lEnt.criado_em) {
+        lEnt.criado_em = firstAgd.criado_em || (firstAgd.data_agendamento ? firstAgd.data_agendamento + "T12:00:00.000Z" : "");
+        mutated = true;
+      }
+      if (!lEnt.atualizado_em) {
+        lEnt.atualizado_em = lastAgd.criado_em || lEnt.criado_em || new Date().toISOString();
+        mutated = true;
+      }
+    }
+    var evOr = lEnt.origem_primeiro_evento ? eventoById[lEnt.origem_primeiro_evento] : null;
+    if (!lEnt.responsavel_id) {
+      lEnt.responsavel_id = (evOr && evOr.responsavel_id) ? evOr.responsavel_id : "USR-001";
+      mutated = true;
+    }
+    if (!lEnt.observacoes && evOr && evOr.nome) {
+      lEnt.observacoes = "Lead captado automaticamente pelo evento " + evOr.nome;
+      mutated = true;
+    }
+    if (!lEnt.local || !lEnt.aluno_ganhador) {
+      var lRsps = rspByLead[lEnt.id_lead] || [];
+      for (var lr = 0; lr < lRsps.length; lr++) {
+        var rVal = String(lRsps[lr].valor || "").trim();
+        if (!rVal) continue;
+        var cmp = campoById[lRsps[lr].id_campo];
+        var refT = ((cmp ? (cmp.nome_campo + " " + cmp.label) : "") || "").toLowerCase();
+        var isAl = refT.indexOf("ganhador") >= 0 || refT.indexOf("aluno") >= 0 || refT.indexOf("estudante") >= 0 || refT.indexOf("bolsista") >= 0 || refT.indexOf("contemplado") >= 0 || refT.indexOf("premiado") >= 0;
+        var isLoc = !isAl && (refT.indexOf("local") >= 0 || refT.indexOf("escola") >= 0 || refT.indexOf("bairro") >= 0 || refT.indexOf("colegio") >= 0 || refT.indexOf("colégio") >= 0 || refT.indexOf("unidade") >= 0);
+        if (!lEnt.aluno_ganhador && isAl) { lEnt.aluno_ganhador = rVal; mutated = true; }
+        if (!lEnt.local && isLoc) { lEnt.local = rVal; mutated = true; }
+      }
+    }
+  }
+
+  var crmByOrigem = {};
+  var unlinkedCrmByLead = {};
+  for (var c = 0; c < db.crm.length; c++) {
+    var card = db.crm[c];
+    if (!card) continue;
+    if (card.data_proximo_followup) {
+      var fp = formatSheetDate_(card.data_proximo_followup, tz);
+      if (fp && fp !== card.data_proximo_followup) { card.data_proximo_followup = fp; mutated = true; }
+    }
+    if (card.data_fechamento) {
+      var fc = formatSheetDate_(card.data_fechamento, tz);
+      if (fc && fc !== card.data_fechamento) { card.data_fechamento = fc; mutated = true; }
+    }
+    if (card.id_agendamento_origem) {
+      crmByOrigem[card.id_agendamento_origem] = card;
+    } else if (card.id_lead && !unlinkedCrmByLead[card.id_lead]) {
+      unlinkedCrmByLead[card.id_lead] = card;
+    }
+  }
+
+  for (var ab = 0; ab < db.agendamentos.length; ab++) {
+    var agdItem = db.agendamentos[ab];
+    if (!agdItem || deletedOrigins[agdItem.id_agendamento]) continue;
+    var leadItem = leadById[agdItem.id_lead];
+    if (leadItem && leadItem.excluido === true) continue;
+
+    var existingCard = crmByOrigem[agdItem.id_agendamento];
+    if (!existingCard && unlinkedCrmByLead[agdItem.id_lead]) {
+      existingCard = unlinkedCrmByLead[agdItem.id_lead];
+      delete unlinkedCrmByLead[agdItem.id_lead];
+      existingCard.id_agendamento_origem = agdItem.id_agendamento;
+      crmByOrigem[agdItem.id_agendamento] = existingCard;
+      if (!existingCard.data_proximo_followup && agdItem.data_agendamento) {
+        existingCard.data_proximo_followup = agdItem.data_agendamento;
+      }
+      mutated = true;
+    }
+
+    if (existingCard) {
+      if (agdItem.status === "CANCELADO" && existingCard.estagio !== "CANCELADO") {
+        existingCard.estagio = "CANCELADO";
+        existingCard.atualizado_em = new Date().toISOString();
+        mutated = true;
+      }
+      continue;
+    }
+
+    var evRef = eventoById[agdItem.id_evento];
+    var vMensal = evRef ? (Number(evRef.produto_valor_mensal) || 0) : 0;
+    var parc = evRef ? Math.max(1, Number(evRef.produto_parcelas) || 1) : 1;
+    var vEst = evRef ? (Number(evRef.produto_valor) || (vMensal > 0 ? vMensal * parc : 0)) : 0;
+    var nowIsoBackfill = agdItem.criado_em || new Date().toISOString();
+    var newOpId = "CRM-" + Utilities.getUuid().slice(0, 8).toUpperCase();
+    var estagioInicial = agdItem.status === "CANCELADO" ? "CANCELADO" : "ENTRADA";
+
+    var createdCard = {
+      id_oportunidade: newOpId,
+      id_lead: agdItem.id_lead,
+      id_agendamento_origem: agdItem.id_agendamento,
+      titulo: (leadItem && leadItem.nome) ? leadItem.nome : ("Atendimento " + (agdItem.protocolo || agdItem.id_agendamento)),
+      produto_nome: (evRef && (evRef.produto_nome || evRef.nome)) ? (evRef.produto_nome || evRef.nome) : "",
+      produto_valor_mensal: vMensal,
+      produto_parcelas: vMensal > 0 ? parc : 1,
+      estagio: estagioInicial,
+      sub_status: "FOLLOW",
+      valor_estimado: vEst,
+      valor_fechado: 0,
+      responsavel_id: (leadItem && leadItem.responsavel_id) || (evRef && evRef.responsavel_id) || "USR-001",
+      data_proximo_followup: agdItem.data_agendamento || "",
+      motivo_perda: "",
+      data_fechamento: "",
+      ordem_coluna: 1,
+      criado_em: nowIsoBackfill,
+      atualizado_em: new Date().toISOString()
+    };
+    db.crm.unshift(createdCard);
+    crmByOrigem[agdItem.id_agendamento] = createdCard;
+    db.historico_crm.unshift({
+      id_historico: "HCRM-" + Utilities.getUuid().slice(0, 8).toUpperCase(),
+      id_oportunidade: newOpId,
+      tipo: "MUDANCA_ESTAGIO",
+      estagio_anterior: "",
+      estagio_novo: estagioInicial,
+      descricao: "Agendamento " + (agdItem.protocolo || agdItem.id_agendamento) + " (" + (agdItem.data_agendamento || "sem data") + " às " + (agdItem.hora_inicio || "sem horário") + ") sincronizado automaticamente no CRM.",
+      usuario_id: "SISTEMA",
+      criado_em: nowIsoBackfill
+    });
+    mutated = true;
+  }
+
+  return mutated;
 }
 
 function getRootJsonFileFast(folder) {
@@ -1949,7 +2394,10 @@ function loadAuthoritativeDatabaseFast(folder, bypassCache) {
     if (cached) {
       try {
         var parsedCache = JSON.parse(cached);
-        if (parsedCache && Array.isArray(parsedCache.eventos)) return parsedCache;
+        if (parsedCache && Array.isArray(parsedCache.eventos)) {
+          reconcileDatabaseIntegrityOnServer_(parsedCache);
+          return parsedCache;
+        }
       } catch (eC) {}
     }
   }
@@ -1958,13 +2406,26 @@ function loadAuthoritativeDatabaseFast(folder, bypassCache) {
     try {
       var parsedFile = JSON.parse(rootFile.getBlob().getDataAsString("UTF-8"));
       if (parsedFile && typeof parsedFile === "object" && Array.isArray(parsedFile.eventos)) {
+        var fileRepaired = reconcileDatabaseIntegrityOnServer_(parsedFile);
+        if (fileRepaired) {
+          try {
+            var repairedStr = JSON.stringify(parsedFile);
+            upsertRootJsonFileFast(folder, repairedStr);
+            putToCache(CACHE_KEY_ROOT, repairedStr, CACHE_TTL_SECONDS);
+          } catch (eFixFile) {}
+        }
         return parsedFile;
       }
     } catch (eDb) {}
   }
   var fromSheets = readDatabaseFromSheets(folder);
   if (fromSheets) {
-    try { upsertRootJsonFileFast(folder, JSON.stringify(fromSheets)); } catch (eUp) {}
+    reconcileDatabaseIntegrityOnServer_(fromSheets);
+    try {
+      var sheetsStr = JSON.stringify(fromSheets);
+      upsertRootJsonFileFast(folder, sheetsStr);
+      putToCache(CACHE_KEY_ROOT, sheetsStr, CACHE_TTL_SECONDS);
+    } catch (eUp) {}
     return fromSheets;
   }
   return {};
@@ -2138,7 +2599,12 @@ function getOrCreateSheet(ss, sheetName, headers) {
       try { ss.deleteSheet(def); } catch (e) {}
     }
   }
-  if (headers && (sheet.getLastRow() === 0 || sheet.getLastColumn() < headers.length)) {
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  if (headers && (lastRow === 0 || lastCol !== headers.length)) {
+    if (lastCol > headers.length) {
+      sheet.getRange(1, headers.length + 1, Math.max(1, lastRow), lastCol - headers.length).clearContent();
+    }
     sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
     sheet.getRange(1, 1, 1, headers.length).setFontWeight("bold").setBackground("#0F172A").setFontColor("#FFFFFF");
     sheet.setFrozenRows(1);
@@ -2146,13 +2612,58 @@ function getOrCreateSheet(ss, sheetName, headers) {
   return sheet;
 }
 
-function mergeDatabaseObjects(existing, incoming) {
+function toIdLookupMap_(arr) {
+  var map = {};
+  if (!Array.isArray(arr)) return map;
+  for (var i = 0; i < arr.length; i++) {
+    if (arr[i] !== undefined && arr[i] !== null) map[String(arr[i])] = true;
+  }
+  return map;
+}
+
+function mergeArrayPreservingConcurrent_(existingArr, incomingArr, idKey, knownSet, deletedSet) {
+  var result = Array.isArray(incomingArr) ? incomingArr.slice() : [];
+  if (!Array.isArray(existingArr) || existingArr.length === 0) return result;
+  var incomingIds = {};
+  for (var i = 0; i < result.length; i++) {
+    if (result[i] && result[i][idKey]) incomingIds[String(result[i][idKey])] = true;
+  }
+  for (var j = 0; j < existingArr.length; j++) {
+    var item = existingArr[j];
+    if (!item || !item[idKey]) continue;
+    var itemId = String(item[idKey]);
+    if (incomingIds[itemId]) continue;
+    if (knownSet[itemId] || deletedSet[itemId]) continue;
+    result.push(item);
+    incomingIds[itemId] = true;
+  }
+  return result;
+}
+
+function mergeDatabaseObjects(existing, incoming, syncMeta) {
   if (!existing) return incoming;
   if (!incoming) return existing;
   var result = Object.assign({}, incoming);
   for (var key in existing) {
     if (incoming[key] === undefined) result[key] = existing[key];
   }
+  if (syncMeta && syncMeta.forceReplace === true) {
+    return result;
+  }
+  var meta = syncMeta || {};
+  var knownAgd = toIdLookupMap_(meta.knownAgendamentoIds);
+  var deletedAgd = toIdLookupMap_(meta.deletedAgendamentoIds);
+  var knownLeads = toIdLookupMap_(meta.knownLeadIds);
+  var deletedLeads = toIdLookupMap_(meta.deletedLeadIds);
+  var knownCrm = toIdLookupMap_(meta.knownCrmIds);
+  var deletedCrm = toIdLookupMap_(meta.deletedCrmIds);
+  var knownRsp = toIdLookupMap_(meta.knownRespostaIds);
+
+  result.agendamentos = mergeArrayPreservingConcurrent_(existing.agendamentos, result.agendamentos, "id_agendamento", knownAgd, deletedAgd);
+  result.leads = mergeArrayPreservingConcurrent_(existing.leads, result.leads, "id_lead", knownLeads, deletedLeads);
+  result.crm = mergeArrayPreservingConcurrent_(existing.crm, result.crm, "id_oportunidade", knownCrm, deletedCrm);
+  result.respostas = mergeArrayPreservingConcurrent_(existing.respostas, result.respostas, "id_resposta", knownRsp, {});
+  result.historico_crm = mergeArrayPreservingConcurrent_(existing.historico_crm, result.historico_crm, "id_historico", {}, {});
   return result;
 }
 

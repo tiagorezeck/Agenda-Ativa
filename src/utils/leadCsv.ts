@@ -8,7 +8,13 @@ import {
   StatusClienteLead,
   UsuarioEntity
 } from '../types/database';
-import { normalizarWhatsApp } from './formatters';
+import {
+  formatarDataBR,
+  formatarTelefoneBR,
+  normalizarDataIso,
+  normalizarHoraHHMM,
+  normalizarWhatsApp
+} from './formatters';
 
 export interface LeadExportContext {
   leads: LeadEntity[];
@@ -60,8 +66,6 @@ export const LEAD_CSV_HEADERS = [
   'nome',
   'whatsapp',
   'email',
-  'empresa',
-  'cargo',
   'local',
   'aluno_ganhador',
   'status_cliente',
@@ -109,13 +113,22 @@ export function buildLeadsCsvContent(ctx: LeadExportContext, delimiter: string =
   const lines: string[] = [LEAD_CSV_HEADERS.join(delimiter)];
 
   for (const lead of ctx.leads) {
-    const eventoOrigem = lead.origem_primeiro_evento
-      ? eventoById.get(lead.origem_primeiro_evento)
-      : undefined;
-    const responsavel = lead.responsavel_id ? usuarioById.get(lead.responsavel_id) : undefined;
+    const agendamentosDoLead = ctx.agendamentos
+      .filter(a => a.id_lead === lead.id_lead)
+      .sort((a, b) => {
+        const ka = `${normalizarDataIso(a.data_agendamento) || ''} ${normalizarHoraHHMM(a.hora_inicio) || ''} ${a.criado_em || ''}`;
+        const kb = `${normalizarDataIso(b.data_agendamento) || ''} ${normalizarHoraHHMM(b.hora_inicio) || ''} ${b.criado_em || ''}`;
+        return kb.localeCompare(ka);
+      });
+    const ultimoAgd = agendamentosDoLead[0];
+    const primeiroAgd = agendamentosDoLead[agendamentosDoLead.length - 1];
+    const agendamentoIds = new Set(agendamentosDoLead.map(a => a.id_agendamento));
+
+    const resolvedEventoId = lead.origem_primeiro_evento || primeiroAgd?.id_evento || ultimoAgd?.id_evento || '';
+    const eventoOrigem = resolvedEventoId ? eventoById.get(resolvedEventoId) : undefined;
 
     const crmDoLead = ctx.crm
-      .filter(c => c.id_lead === lead.id_lead)
+      .filter(c => c.id_lead === lead.id_lead || (c.id_agendamento_origem && agendamentoIds.has(c.id_agendamento_origem)))
       .sort((a, b) => (b.atualizado_em || b.criado_em || '').localeCompare(a.atualizado_em || a.criado_em || ''));
     const comprasGanhas = crmDoLead.filter(c => c.estagio === 'GANHO');
     const totalInvestido = comprasGanhas.reduce(
@@ -123,18 +136,18 @@ export function buildLeadsCsvContent(ctx: LeadExportContext, delimiter: string =
       0
     );
     const cardRef = crmDoLead[0];
+
+    const resolvedResponsavelId =
+      lead.responsavel_id || eventoOrigem?.responsavel_id || cardRef?.responsavel_id || (agendamentosDoLead.length > 0 ? 'USR-001' : '');
+    const responsavel = resolvedResponsavelId ? usuarioById.get(resolvedResponsavelId) : undefined;
+
     const produtoInteresse =
       cardRef?.produto_nome || eventoOrigem?.produto_nome || eventoOrigem?.nome || '';
     const isCliente = lead.status_cliente === 'CLIENTE' || comprasGanhas.length > 0;
 
-    const agendamentosDoLead = ctx.agendamentos
-      .filter(a => a.id_lead === lead.id_lead)
-      .sort((a, b) =>
-        `${b.data_agendamento} ${b.hora_inicio}`.localeCompare(`${a.data_agendamento} ${a.hora_inicio}`)
-      );
-    const ultimoAgd = agendamentosDoLead[0];
-
-    const respostasDoLead = ctx.respostas.filter(r => r.id_lead === lead.id_lead);
+    const respostasDoLead = ctx.respostas.filter(
+      r => r.id_lead === lead.id_lead || (r.id_agendamento && agendamentoIds.has(r.id_agendamento))
+    );
     const respostasTexto = respostasDoLead
       .map(r => {
         const campo = campoById.get(r.id_campo);
@@ -143,35 +156,74 @@ export function buildLeadsCsvContent(ctx: LeadExportContext, delimiter: string =
       })
       .join(' | ');
 
+    let localResolvido = (lead.local || '').trim();
+    let alunoGanhadorResolvido = (lead.aluno_ganhador || '').trim();
+    if (!localResolvido || !alunoGanhadorResolvido) {
+      for (const r of respostasDoLead) {
+        const val = String(r.valor || '').trim();
+        if (!val) continue;
+        const campo = campoById.get(r.id_campo);
+        const refTxt = `${campo?.nome_campo || ''} ${campo?.label || ''}`
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+        const isAluno =
+          refTxt.includes('ganhador') ||
+          refTxt.includes('aluno') ||
+          refTxt.includes('estudante') ||
+          refTxt.includes('bolsista') ||
+          refTxt.includes('contemplado') ||
+          refTxt.includes('premiado');
+        const isLocal =
+          !isAluno &&
+          (refTxt.includes('local') ||
+            refTxt.includes('escola') ||
+            refTxt.includes('bairro') ||
+            refTxt.includes('colegio') ||
+            refTxt.includes('unidade'));
+        if (!alunoGanhadorResolvido && isAluno) alunoGanhadorResolvido = val;
+        if (!localResolvido && isLocal) localResolvido = val;
+      }
+    }
+
+    const totalAgendamentosReal =
+      agendamentosDoLead.length > 0 ? agendamentosDoLead.length : Number(lead.total_agendamentos) || 0;
+    const rawUltimaInteracao =
+      lead.data_ultimo_agendamento || ultimoAgd?.criado_em || ultimoAgd?.data_agendamento || '';
+    const ultimoAgdDataIso = ultimoAgd ? (normalizarDataIso(ultimoAgd.data_agendamento) || ultimoAgd.data_agendamento) : '';
+    const ultimoAgdHoraNorm = ultimoAgd ? (normalizarHoraHHMM(ultimoAgd.hora_inicio) || ultimoAgd.hora_inicio) : '';
+    const estagioCrmAtual =
+      cardRef?.estagio || (ultimoAgd ? (ultimoAgd.status === 'CANCELADO' ? 'CANCELADO' : 'ENTRADA') : '');
+
+    const zapFormatado = lead.whatsapp ? (formatarTelefoneBR(lead.whatsapp) || lead.whatsapp) : '';
+
     const rowValues: Record<(typeof LEAD_CSV_HEADERS)[number], unknown> = {
       id_lead: lead.id_lead,
       nome: lead.nome,
-      whatsapp: lead.whatsapp,
+      whatsapp: zapFormatado,
       email: lead.email,
-      empresa: lead.empresa || '',
-      cargo: lead.cargo || '',
-      local: lead.local || '',
-      aluno_ganhador: lead.aluno_ganhador || '',
+      local: localResolvido,
+      aluno_ganhador: alunoGanhadorResolvido,
       status_cliente: isCliente ? 'CLIENTE' : 'LEAD',
-      origem_primeiro_evento: lead.origem_primeiro_evento || '',
+      origem_primeiro_evento: resolvedEventoId,
       evento_origem_nome: eventoOrigem?.nome || '',
-      total_agendamentos: Number(lead.total_agendamentos) || 0,
-      data_ultimo_agendamento: lead.data_ultimo_agendamento || '',
-      responsavel_id: lead.responsavel_id || '',
+      total_agendamentos: totalAgendamentosReal,
+      data_ultimo_agendamento: rawUltimaInteracao ? formatarDataBR(rawUltimaInteracao) : '',
+      responsavel_id: resolvedResponsavelId,
       responsavel_nome: responsavel?.nome || '',
       produto_interesse: produtoInteresse,
       total_investido: totalInvestido > 0 ? totalInvestido.toFixed(2).replace('.', ',') : '0,00',
-      estagio_crm_atual: cardRef?.estagio || '',
+      estagio_crm_atual: estagioCrmAtual,
       ultimo_agendamento_protocolo: ultimoAgd?.protocolo || '',
-      ultimo_agendamento_data: ultimoAgd?.data_agendamento || '',
-      ultimo_agendamento_hora: ultimoAgd?.hora_inicio || '',
+      ultimo_agendamento_data: ultimoAgdDataIso ? formatarDataBR(ultimoAgdDataIso) : '',
+      ultimo_agendamento_hora: ultimoAgdHoraNorm,
       ultimo_agendamento_status: ultimoAgd?.status || '',
       respostas_formulario: respostasTexto,
-      observacoes: lead.observacoes || '',
+      observacoes: lead.observacoes || (eventoOrigem?.nome ? `Lead captado automaticamente pelo evento ${eventoOrigem.nome}` : ''),
       excluido: lead.excluido ? 'SIM' : 'NAO',
       excluido_em: lead.excluido_em || '',
-      criado_em: lead.criado_em || '',
-      atualizado_em: lead.atualizado_em || ''
+      criado_em: lead.criado_em || primeiroAgd?.criado_em || (primeiroAgd?.data_agendamento ? normalizarDataIso(primeiroAgd.data_agendamento) : ''),
+      atualizado_em: lead.atualizado_em || ultimoAgd?.criado_em || ''
     };
 
     const row = LEAD_CSV_HEADERS.map(key => escapeCsvCell(rowValues[key], delimiter));
@@ -198,8 +250,6 @@ export function buildLeadsCsvTemplate(delimiter: string = ';'): string {
     'nome',
     'whatsapp',
     'email',
-    'empresa',
-    'cargo',
     'local',
     'aluno_ganhador',
     'status_cliente',
@@ -207,10 +257,8 @@ export function buildLeadsCsvTemplate(delimiter: string = ';'): string {
   ];
   const example = [
     'Maria Oliveira Silva',
-    '5511999998888',
+    '(11) 99999-8888',
     'maria.silva@exemplo.com',
-    'Empresa Exemplo',
-    'Diretora',
     'Escola Estadual Centro',
     'João Pedro Silva',
     'LEAD',
@@ -338,14 +386,14 @@ const HEADER_ALIAS_MAP: Record<string, string> = {
   e_mail: 'email',
   mail: 'email',
 
-  empresa: 'empresa',
-  company: 'empresa',
-  organizacao: 'empresa',
+  empresa: '__ignore__',
+  company: '__ignore__',
+  organizacao: '__ignore__',
 
-  cargo: 'cargo',
-  funcao: 'cargo',
-  role: 'cargo',
-  job_title: 'cargo',
+  cargo: '__ignore__',
+  funcao: '__ignore__',
+  role: '__ignore__',
+  job_title: '__ignore__',
 
   local: 'local',
   escola: 'local',

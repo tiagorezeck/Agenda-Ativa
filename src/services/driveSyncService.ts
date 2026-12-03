@@ -584,6 +584,16 @@ export function subscribeDriveConfig(listener: (cfg: DriveConfig) => void): () =
   return () => listeners.delete(listener);
 }
 
+export interface DriveSyncMeta {
+  forceReplace?: boolean;
+  knownAgendamentoIds?: string[];
+  deletedAgendamentoIds?: string[];
+  knownLeadIds?: string[];
+  deletedLeadIds?: string[];
+  knownCrmIds?: string[];
+  deletedCrmIds?: string[];
+}
+
 export const executeDriveRequest = async <T = any>(payload: {
   targetUrl?: string;
   action: string;
@@ -592,6 +602,7 @@ export const executeDriveRequest = async <T = any>(payload: {
   fileName?: string;
   slug?: string;
   nocache?: boolean;
+  syncMeta?: DriveSyncMeta;
 }): Promise<T> => {
   const resolvedTarget = (payload.targetUrl || inMemoryDriveConfig.webappUrl || initialGlobalUrl || '').trim();
   const resolvedToken = (payload.apiToken ?? inMemoryDriveConfig.apiToken ?? initialGlobalToken ?? '').trim();
@@ -666,14 +677,20 @@ export const testDriveConnection = async (url?: string, token?: string) => {
 /**
  * Sincronizar / Salvar no Google Drive + Batch Sheets
  */
-export const pushToGoogleDrive = async (url: string | undefined, dbData: any, token?: string) => {
+export const pushToGoogleDrive = async (
+  url: string | undefined,
+  dbData: any,
+  token?: string,
+  syncMeta?: DriveSyncMeta
+) => {
   saveDriveConfig({ syncStatus: 'syncing' });
   try {
     const res = await executeDriveRequest({
       targetUrl: url || undefined,
       action: 'save',
       data: dbData,
-      apiToken: token
+      apiToken: token,
+      ...(syncMeta ? { syncMeta } : {})
     });
     saveDriveConfig({
       syncStatus: 'synced',
