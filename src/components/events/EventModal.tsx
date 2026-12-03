@@ -514,7 +514,9 @@ export const EventModal: React.FC<EventModalProps> = ({
       return;
     }
 
-    const nomeCampo = novoCampoLabel
+    const trimmedLabel = novoCampoLabel.trim();
+    const nomeCampo = trimmedLabel
+      .replace(/\s*\*+\s*$/, '')
       .toLowerCase()
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
@@ -537,13 +539,15 @@ export const EventModal: React.FC<EventModalProps> = ({
       return;
     }
 
+    const marcarObrigatorio = novoCampoObrigatorio || /\*\s*$/.test(trimmedLabel);
+
     const novoCampo: CampoFormularioEntity = {
       id_campo: `FLD-${gerarCodigoAleatorio(4)}`,
       id_evento: eventoParaEditar?.id_evento || '',
       nome_campo: nomeCampo || `campo_${camposFormulario.length + 1}`,
-      label: novoCampoLabel.trim(),
+      label: trimmedLabel,
       tipo: novoCampoTipo,
-      obrigatorio: novoCampoObrigatorio,
+      obrigatorio: marcarObrigatorio,
       placeholder: novoCampoPlaceholder.trim() || undefined,
       opcoes: opcoesArr,
       ordem: camposFormulario.length + 1,
@@ -577,7 +581,12 @@ export const EventModal: React.FC<EventModalProps> = ({
 
   const handleToggleCampoObrigatorio = (idCampo: string) => {
     setCamposFormulario((prev) =>
-      prev.map((c) => (c.id_campo === idCampo ? { ...c, obrigatorio: !c.obrigatorio } : c))
+      prev.map((c) => {
+        if (c.id_campo !== idCampo) return c;
+        const nextObrigatorio = !c.obrigatorio;
+        const cleanLabel = !nextObrigatorio ? c.label.replace(/\s*\*+\s*$/, '').trim() : c.label;
+        return { ...c, label: cleanLabel, obrigatorio: nextObrigatorio };
+      })
     );
   };
 
@@ -726,6 +735,7 @@ export const EventModal: React.FC<EventModalProps> = ({
 
     const camposFinais: CampoFormularioEntity[] = camposFormulario.map((c, idx) => ({
       ...c,
+      obrigatorio: Boolean(c.obrigatorio) || /\*\s*$/.test(String(c.label || '').trim()),
       id_evento: idEvento,
       ordem: idx + 1
     }));

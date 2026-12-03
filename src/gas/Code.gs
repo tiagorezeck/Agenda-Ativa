@@ -402,7 +402,8 @@ function doPost(e) {
       var bookingInput = payload.data || payload.payload || payload;
       var bookingOutcome = executeAtomicBookingOnDb(currentDb, bookingInput);
       if (!bookingOutcome.success) {
-        return jsonResponse({ status: "error", statusCode: 409, message: bookingOutcome.error }, 409);
+        var errStatusCode = bookingOutcome.code === "MISSING_REQUIRED_FIELDS" ? 400 : 409;
+        return jsonResponse({ status: "error", statusCode: errStatusCode, message: bookingOutcome.error }, errStatusCode);
       }
 
       trimLogsInDb(currentDb);
@@ -678,6 +679,35 @@ function slotAppliesToWeekday_(slot, diaAbrev) {
   return dias.indexOf(diaAbrev) !== -1;
 }
 
+function trimAsterisk_(txt) {
+  return String(txt || "").replace(/[\s*]+$/g, "").trim();
+}
+
+function isRequiredCustomField_(campo) {
+  if (!campo) return false;
+  if (campo.obrigatorio === true) return true;
+  var rawBool = String(campo.obrigatorio || "").trim().toLowerCase();
+  if (rawBool === "true" || rawBool === "verdadeiro" || rawBool === "sim" || rawBool === "1") return true;
+  if (/\*\s*$/.test(String(campo.label || ""))) return true;
+  if (/\*\s*$/.test(String(campo.nome_campo || ""))) return true;
+  return false;
+}
+
+function formatBrDateFromIso_(isoDate) {
+  var str = String(isoDate || "").trim();
+  var parts = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str);
+  return parts ? (parts[3] + "/" + parts[2] + "/" + parts[1]) : str;
+}
+
+function pushUniqueNotification_(db, notifObj) {
+  if (!db || !notifObj) return;
+  db.notificacoes = Array.isArray(db.notificacoes) ? db.notificacoes : [];
+  db.notificacoes.unshift(notifObj);
+  if (db.notificacoes.length > 50) {
+    db.notificacoes = db.notificacoes.slice(0, 50);
+  }
+}
+
 // =========================================================================
 // AGENDAMENTO ATÔMICO NO DOCUMENTO MESTRE (ANTI-OVERBOOKING & ANTI-DUPLICIDADE)
 // =========================================================================
@@ -687,9 +717,11 @@ function executeAtomicBookingOnDb(db, bookingData) {
   db.bloqueios = Array.isArray(db.bloqueios) ? db.bloqueios : [];
   db.agendamentos = Array.isArray(db.agendamentos) ? db.agendamentos : [];
   db.leads = Array.isArray(db.leads) ? db.leads : [];
+  db.campos_formulario = Array.isArray(db.campos_formulario) ? db.campos_formulario : [];
   db.respostas = Array.isArray(db.respostas) ? db.respostas : [];
   db.crm = Array.isArray(db.crm) ? db.crm : [];
   db.historico_crm = Array.isArray(db.historico_crm) ? db.historico_crm : [];
+  db.notificacoes = Array.isArray(db.notificacoes) ? db.notificacoes : [];
   db.logs = Array.isArray(db.logs) ? db.logs : [];
 
   var evento = null;
@@ -705,8 +737,47 @@ function executeAtomicBookingOnDb(db, bookingData) {
     return { success: false, error: evento.mensagem_indisponivel || "Este evento não está aberto para agendamentos." };
   }
 
+  var nomeTrim = String(bookingData.nome || "").trim();
+  var whatsappRawDigits = String(bookingData.whatsapp || "").replace(/\D/g, "");
   var whatsappNorm = normalizePhoneBrForCompare_(bookingData.whatsapp);
   var emailNorm = String(bookingData.email || "").trim().toLowerCase();
+  var localCheckTrim = String(bookingData.local || "").trim();
+  var respostasCustomMap = (bookingData.respostas_customizadas && typeof bookingData.respostas_customizadas === "object")
+    ? bookingData.respostas_customizadas
+    : {};
+
+  var missingRequired = [];
+  if (nomeTrim.length < 2) missingRequired.push("Nome Completo");
+  if (whatsappRawDigits.length < 10) missingRequired.push("WhatsApp com DDD");
+  if (emailNorm && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailNorm)) {
+    return {
+      success: false,
+      code: "MISSING_REQUIRED_FIELDS",
+      error: "Informe um endereço de e-mail válido."
+    };
+  }
+  if (evento.solicitar_local !== false && !localCheckTrim) {
+    missingRequired.push(trimAsterisk_(evento.label_local) || "Local / Unidade");
+  }
+  for (var reqCf = 0; reqCf < db.campos_formulario.length; reqCf++) {
+    var cfRule = db.campos_formulario[reqCf];
+    if (!cfRule || cfRule.id_evento !== evento.id_evento || cfRule.ativo === false) continue;
+    if (!isRequiredCustomField_(cfRule)) continue;
+    var cfVal = respostasCustomMap[cfRule.id_campo];
+    var cfStr = Array.isArray(cfVal)
+      ? cfVal.map(function (v) { return String(v || "").trim(); }).filter(Boolean).join(", ")
+      : String(cfVal !== undefined && cfVal !== null ? cfVal : "").trim();
+    if (!cfStr) {
+      missingRequired.push(trimAsterisk_(cfRule.label || cfRule.nome_campo) || "Campo obrigatório");
+    }
+  }
+  if (missingRequired.length > 0) {
+    return {
+      success: false,
+      code: "MISSING_REQUIRED_FIELDS",
+      error: "Preencha todos os campos obrigatórios (*): " + missingRequired.join(", ")
+    };
+  }
 
   var matchingLeadIds = {};
   var matchedContactInfo = {};
@@ -812,11 +883,11 @@ function executeAtomicBookingOnDb(db, bookingData) {
   }
 
   var nowIso = new Date().toISOString();
-  var localNorm = String(bookingData.local || "").trim();
+  var localNorm = localCheckTrim;
   var alunoGanhadorNorm = String(bookingData.aluno_ganhador || "").trim();
-  if (bookingData.respostas_customizadas && Array.isArray(db.campos_formulario)) {
-    for (var cidKey in bookingData.respostas_customizadas) {
-      var valCustom = bookingData.respostas_customizadas[cidKey];
+  if (respostasCustomMap && Array.isArray(db.campos_formulario)) {
+    for (var cidKey in respostasCustomMap) {
+      var valCustom = respostasCustomMap[cidKey];
       if (!valCustom || !String(valCustom).trim()) continue;
       var campoObj = null;
       for (var cfIdx = 0; cfIdx < db.campos_formulario.length; cfIdx++) {
@@ -826,7 +897,7 @@ function executeAtomicBookingOnDb(db, bookingData) {
         }
       }
       var refLabel = ((campoObj ? (campoObj.nome_campo + " " + campoObj.label) : "") || "").toLowerCase();
-      var isAlunoField = refLabel.indexOf("ganhador") >= 0 || refLabel.indexOf("aluno") >= 0 || refLabel.indexOf("estudante") >= 0 || refLabel.indexOf("bolsista") >= 0 || refLabel.indexOf("contemplado") >= 0;
+      var isAlunoField = refLabel.indexOf("ganhador") >= 0 || refLabel.indexOf("aluno") >= 0 || refLabel.indexOf("estudante") >= 0 || refLabel.indexOf("bolsista") >= 0 || refLabel.indexOf("contemplado") >= 0 || refLabel.indexOf("premiado") >= 0;
       if (!alunoGanhadorNorm && isAlunoField) {
         alunoGanhadorNorm = String(valCustom).trim();
       }
@@ -850,7 +921,7 @@ function executeAtomicBookingOnDb(db, bookingData) {
   var idLead = "";
   if (leadEncontrado) {
     idLead = leadEncontrado.id_lead;
-    leadEncontrado.nome = bookingData.nome || leadEncontrado.nome;
+    leadEncontrado.nome = nomeTrim || leadEncontrado.nome;
     if (localNorm) leadEncontrado.local = localNorm;
     if (alunoGanhadorNorm) leadEncontrado.aluno_ganhador = alunoGanhadorNorm;
     leadEncontrado.total_agendamentos = (Number(leadEncontrado.total_agendamentos) || 0) + 1;
@@ -862,7 +933,7 @@ function executeAtomicBookingOnDb(db, bookingData) {
     idLead = "LED-" + Utilities.getUuid().slice(0, 8).toUpperCase();
     leadRef = {
       id_lead: idLead,
-      nome: bookingData.nome,
+      nome: nomeTrim,
       whatsapp: whatsappNorm,
       email: emailNorm,
       local: localNorm,
@@ -900,16 +971,17 @@ function executeAtomicBookingOnDb(db, bookingData) {
   db.agendamentos.unshift(newAgendamento);
 
   var newRespostas = [];
-  if (bookingData.respostas_customizadas) {
-    for (var campoId in bookingData.respostas_customizadas) {
-      var val = bookingData.respostas_customizadas[campoId];
-      if (val !== undefined && val !== null && val !== "") {
+  if (respostasCustomMap) {
+    for (var campoId in respostasCustomMap) {
+      var val = respostasCustomMap[campoId];
+      var valTrim = val !== undefined && val !== null ? String(val).trim() : "";
+      if (valTrim !== "") {
         var rspObj = {
           id_resposta: "RSP-" + Utilities.getUuid().slice(0, 8).toUpperCase(),
           id_agendamento: idAgendamento,
           id_lead: idLead,
           id_campo: campoId,
-          valor: String(val),
+          valor: valTrim,
           criado_em: nowIso
         };
         db.respostas.push(rspObj);
@@ -927,7 +999,7 @@ function executeAtomicBookingOnDb(db, bookingData) {
     id_oportunidade: idOportunidade,
     id_lead: idLead,
     id_agendamento_origem: idAgendamento,
-    titulo: bookingData.nome,
+    titulo: nomeTrim,
     produto_nome: nomeProduto,
     produto_valor_mensal: valorMensal > 0 ? valorMensal : 0,
     produto_parcelas: valorMensal > 0 ? parcelas : 1,
@@ -961,6 +1033,17 @@ function executeAtomicBookingOnDb(db, bookingData) {
   };
   db.historico_crm.unshift(newHist);
 
+  var dataBrNotif = formatBrDateFromIso_(bookingDataNorm);
+  var newNotif = {
+    id_notificacao: "NTF-" + Utilities.getUuid().slice(0, 8).toUpperCase(),
+    tipo: "AGENDAMENTO",
+    titulo: "Novo Agendamento Confirmado",
+    mensagem: nomeTrim + " agendou \"" + evento.nome + "\" para " + dataBrNotif + " às " + bookingHoraIniNorm + " · Protocolo " + protocolo,
+    lida: false,
+    criado_em: nowIso
+  };
+  pushUniqueNotification_(db, newNotif);
+
   var newLog = {
     id_log: "LOG-" + Utilities.getUuid().slice(0, 8).toUpperCase(),
     nivel: "INFO",
@@ -992,6 +1075,7 @@ function executeAtomicBookingOnDb(db, bookingData) {
       respostas: newRespostas,
       crm: newCrm,
       historico: newHist,
+      notificacao: newNotif,
       log: newLog
     }
   };
@@ -1003,6 +1087,7 @@ function executeAtomicCancelOnDb(db, input) {
   db.leads = Array.isArray(db.leads) ? db.leads : [];
   db.crm = Array.isArray(db.crm) ? db.crm : [];
   db.historico_crm = Array.isArray(db.historico_crm) ? db.historico_crm : [];
+  db.notificacoes = Array.isArray(db.notificacoes) ? db.notificacoes : [];
   db.logs = Array.isArray(db.logs) ? db.logs : [];
 
   var protocolo = String(input.protocolo || "").trim().toUpperCase();
@@ -1095,6 +1180,18 @@ function executeAtomicCancelOnDb(db, input) {
     }
   }
 
+  var leadNomeCancel = (lead && lead.nome) ? lead.nome : agd.protocolo;
+  var eventoNomeCancel = (evento && evento.nome) ? evento.nome : "Evento";
+  var dataBrCancel = formatBrDateFromIso_(agd.data_agendamento);
+  pushUniqueNotification_(db, {
+    id_notificacao: "NTF-" + Utilities.getUuid().slice(0, 8).toUpperCase(),
+    tipo: "AGENDAMENTO",
+    titulo: isAdminCancel ? "Agendamento Cancelado (Admin)" : "Agendamento Cancelado pelo Cliente",
+    mensagem: leadNomeCancel + " cancelou \"" + eventoNomeCancel + "\" (" + dataBrCancel + " às " + (agd.hora_inicio || "") + ") · Protocolo " + agd.protocolo,
+    lida: false,
+    criado_em: nowIso
+  });
+
   db.logs.unshift({
     id_log: "LOG-" + Utilities.getUuid().slice(0, 8).toUpperCase(),
     nivel: "INFO",
@@ -1114,6 +1211,7 @@ function executeAtomicRescheduleOnDb(db, input) {
   db.horarios = Array.isArray(db.horarios) ? db.horarios : [];
   db.bloqueios = Array.isArray(db.bloqueios) ? db.bloqueios : [];
   db.leads = Array.isArray(db.leads) ? db.leads : [];
+  db.notificacoes = Array.isArray(db.notificacoes) ? db.notificacoes : [];
   db.logs = Array.isArray(db.logs) ? db.logs : [];
 
   var tzResch = Session.getScriptTimeZone() || "America/Sao_Paulo";
@@ -1240,6 +1338,18 @@ function executeAtomicRescheduleOnDb(db, input) {
   agd.hora_fim = novaHoraFim;
   agd.status = "CONFIRMADO";
 
+  var nowReschedIso = new Date().toISOString();
+  var leadNomeResched = (lead && lead.nome) ? lead.nome : agd.protocolo;
+  var dataBrResched = formatBrDateFromIso_(novaData);
+  pushUniqueNotification_(db, {
+    id_notificacao: "NTF-" + Utilities.getUuid().slice(0, 8).toUpperCase(),
+    tipo: "AGENDAMENTO",
+    titulo: "Agendamento Remarcado pelo Cliente",
+    mensagem: leadNomeResched + " remarcou \"" + evento.nome + "\" para " + dataBrResched + " às " + novaHoraInicio + " · Protocolo " + agd.protocolo,
+    lida: false,
+    criado_em: nowReschedIso
+  });
+
   db.logs.unshift({
     id_log: "LOG-" + Utilities.getUuid().slice(0, 8).toUpperCase(),
     nivel: "INFO",
@@ -1247,7 +1357,7 @@ function executeAtomicRescheduleOnDb(db, input) {
     acao: "BOOKING_RESCHEDULED",
     detalhes: "Protocolo " + protocolo + " remarcado de " + oldInfo + " para " + novaData + " " + novaHoraInicio,
     ip_ou_user_agent: "",
-    timestamp: new Date().toISOString()
+    timestamp: nowReschedIso
   });
 
   return { success: true, data: agd };
@@ -2013,7 +2123,7 @@ function readDatabaseFromSheets(folder) {
           nome_campo: String(f.nome_campo || ""),
           label: String(f.label || ""),
           tipo: String(f.tipo || "TEXTO_CURTO"),
-          obrigatorio: f.obrigatorio === true || String(f.obrigatorio).toLowerCase() === "true",
+          obrigatorio: isRequiredCustomField_(f),
           placeholder: f.placeholder ? String(f.placeholder) : undefined,
           opcoes: parseJsonCell(f.opcoes, undefined),
           ordem: Number(f.ordem) || 1,
@@ -2116,6 +2226,7 @@ function reconcileDatabaseIntegrityOnServer_(db) {
   db.crm = Array.isArray(db.crm) ? db.crm : [];
   db.historico_crm = Array.isArray(db.historico_crm) ? db.historico_crm : [];
   db.tarefas = Array.isArray(db.tarefas) ? db.tarefas : [];
+  db.notificacoes = Array.isArray(db.notificacoes) ? db.notificacoes : [];
   db.logs = Array.isArray(db.logs) ? db.logs : [];
 
   var eventoById = {};
@@ -2199,7 +2310,13 @@ function reconcileDatabaseIntegrityOnServer_(db) {
 
   var campoById = {};
   for (var cf = 0; cf < db.campos_formulario.length; cf++) {
-    if (db.campos_formulario[cf]) campoById[db.campos_formulario[cf].id_campo] = db.campos_formulario[cf];
+    var cfItem = db.campos_formulario[cf];
+    if (!cfItem) continue;
+    if (isRequiredCustomField_(cfItem) && cfItem.obrigatorio !== true) {
+      cfItem.obrigatorio = true;
+      mutated = true;
+    }
+    campoById[cfItem.id_campo] = cfItem;
   }
 
   var rspByLead = {};
@@ -2367,6 +2484,59 @@ function reconcileDatabaseIntegrityOnServer_(db) {
     mutated = true;
   }
 
+  // Passo extra: garantir notificações no sininho para agendamentos ativos existentes
+  var notifTextBlob = "";
+  var existingNotifIds = {};
+  for (var nIdx = 0; nIdx < db.notificacoes.length; nIdx++) {
+    var nObj = db.notificacoes[nIdx];
+    if (!nObj) continue;
+    if (nObj.id_notificacao) existingNotifIds[String(nObj.id_notificacao)] = true;
+    notifTextBlob += " " + String(nObj.titulo || "") + " " + String(nObj.mensagem || "");
+  }
+  var activeBookingsForNotif = db.agendamentos.filter(function(item) {
+    return item && item.status !== "CANCELADO";
+  }).sort(function(x, y) {
+    var tx = String(x.criado_em || x.data_agendamento || "");
+    var ty = String(y.criado_em || y.data_agendamento || "");
+    return tx > ty ? -1 : (tx < ty ? 1 : 0);
+  });
+  var addedNotifBackfill = false;
+  for (var abn = 0; abn < activeBookingsForNotif.length && db.notificacoes.length < 30; abn++) {
+    var bItem = activeBookingsForNotif[abn];
+    var bRef = String(bItem.protocolo || bItem.id_agendamento || "").trim();
+    if (!bRef || notifTextBlob.indexOf(bRef) !== -1) continue;
+    var deterministicId = "NTF-AGD-" + String(bItem.id_agendamento || bRef).replace(/[^A-Z0-9_-]/gi, "");
+    if (existingNotifIds[deterministicId]) continue;
+    var lBack = leadById[bItem.id_lead];
+    var eBack = eventoById[bItem.id_evento];
+    var lNomeBack = (lBack && lBack.nome) ? lBack.nome : "Cliente";
+    var eNomeBack = (eBack && eBack.nome) ? eBack.nome : "Atendimento";
+    var dBrBack = formatBrDateFromIso_(bItem.data_agendamento);
+    db.notificacoes.push({
+      id_notificacao: deterministicId,
+      tipo: "AGENDAMENTO",
+      titulo: "Novo Agendamento Confirmado",
+      mensagem: lNomeBack + " agendou \"" + eNomeBack + "\" para " + (dBrBack || "data a confirmar") + " às " + (bItem.hora_inicio || "--:--") + " · Protocolo " + bRef,
+      lida: false,
+      criado_em: bItem.criado_em || (bItem.data_agendamento ? bItem.data_agendamento + "T12:00:00.000Z" : new Date().toISOString())
+    });
+    existingNotifIds[deterministicId] = true;
+    notifTextBlob += " " + bRef;
+    addedNotifBackfill = true;
+    mutated = true;
+  }
+  if (addedNotifBackfill) {
+    db.notificacoes.sort(function(a, b) {
+      var ta = String((a && a.criado_em) || "");
+      var tb = String((b && b.criado_em) || "");
+      return ta > tb ? -1 : (ta < tb ? 1 : 0);
+    });
+  }
+  if (db.notificacoes.length > 50) {
+    db.notificacoes = db.notificacoes.slice(0, 50);
+    mutated = true;
+  }
+
   return mutated;
 }
 
@@ -2478,6 +2648,7 @@ function ensureNativeUuids(db) {
     crm: "id_oportunidade",
     historico_crm: "id_historico",
     tarefas: "id_tarefa",
+    notificacoes: "id_notificacao",
     logs: "id_log"
   };
   for (var col in idMap) {
@@ -2658,12 +2829,14 @@ function mergeDatabaseObjects(existing, incoming, syncMeta) {
   var knownCrm = toIdLookupMap_(meta.knownCrmIds);
   var deletedCrm = toIdLookupMap_(meta.deletedCrmIds);
   var knownRsp = toIdLookupMap_(meta.knownRespostaIds);
+  var knownNotif = toIdLookupMap_(meta.knownNotificacaoIds);
 
   result.agendamentos = mergeArrayPreservingConcurrent_(existing.agendamentos, result.agendamentos, "id_agendamento", knownAgd, deletedAgd);
   result.leads = mergeArrayPreservingConcurrent_(existing.leads, result.leads, "id_lead", knownLeads, deletedLeads);
   result.crm = mergeArrayPreservingConcurrent_(existing.crm, result.crm, "id_oportunidade", knownCrm, deletedCrm);
   result.respostas = mergeArrayPreservingConcurrent_(existing.respostas, result.respostas, "id_resposta", knownRsp, {});
   result.historico_crm = mergeArrayPreservingConcurrent_(existing.historico_crm, result.historico_crm, "id_historico", {}, {});
+  result.notificacoes = mergeArrayPreservingConcurrent_(existing.notificacoes, result.notificacoes, "id_notificacao", knownNotif, {}).slice(0, 50);
   return result;
 }
 

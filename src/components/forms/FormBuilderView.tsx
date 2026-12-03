@@ -60,7 +60,9 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({ initialEventoI
     e.preventDefault();
     if (!novoLabel.trim() || !eventoAtual) return;
 
-    const nomeCampo = novoLabel
+    const trimmedLabel = novoLabel.trim();
+    const nomeCampo = trimmedLabel
+      .replace(/\s*\*+\s*$/, '')
       .toLowerCase()
       .normalize('NFD')
       .replace(/[\u0300-\u036f]/g, '')
@@ -71,13 +73,15 @@ export const FormBuilderView: React.FC<FormBuilderViewProps> = ({ initialEventoI
       ? novasOpcoes.split('\n').map(s => s.trim()).filter(Boolean)
       : undefined;
 
+    const marcarObrigatorio = novoObrigatorio || /\*\s*$/.test(trimmedLabel);
+
     const novoCampo: CampoFormularioEntity = {
       id_campo: `FLD-${gerarCodigoAleatorio(4)}`,
       id_evento: eventoAtual.id_evento,
       nome_campo: nomeCampo,
-      label: novoLabel.trim(),
+      label: trimmedLabel,
       tipo: novoTipo,
-      obrigatorio: novoObrigatorio,
+      obrigatorio: marcarObrigatorio,
       placeholder: novoPlaceholder.trim() || undefined,
       opcoes: opcoesArr,
       ordem: campos.length + 1,

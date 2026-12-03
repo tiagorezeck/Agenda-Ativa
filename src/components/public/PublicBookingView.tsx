@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { storage } from '../../services/storageService';
 import { isCloudActive } from '../../services/driveSyncService';
 import { BookingSubmissionPayload, BookingSuccessResult, WaitlistSuccessResult } from '../../types/api';
-import { EventoEntity } from '../../types/database';
+import { EventoEntity, CampoFormularioEntity } from '../../types/database';
 import {
   formatarDataBR,
   formatarMoedaBRL,
@@ -67,6 +67,19 @@ const SAVED_BOOKINGS_KEY = 'agenda_ativa_public_bookings_v1';
 const SAVED_LEAD_PROFILE_KEY = 'agenda_ativa_public_lead_profile_v1';
 
 const recentEventVisitTimestamps = new Map<string, number>();
+
+function isCampoMarcadoObrigatorio(campo: Partial<CampoFormularioEntity>): boolean {
+  const rawObrig: unknown = campo.obrigatorio;
+  const byFlag =
+    rawObrig === true ||
+    /^(true|verdadeiro|sim|1)$/i.test(String(rawObrig ?? '').trim());
+  const byAsterisk = /\*\s*$/.test(String(campo.label || '').trim());
+  return byFlag || byAsterisk;
+}
+
+function limparAsteriscoLabel(label?: string): string {
+  return String(label || '').replace(/\s*\*+\s*$/, '').trim();
+}
 
 function readSavedPublicBookings(): SavedPublicBooking[] {
   if (typeof window === 'undefined') return [];
@@ -177,6 +190,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
   // Submissão & Página de Agradecimento (transição automática para a Landing Page)
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [erroMsg, setErroMsg] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [resultadoSucesso, setResultadoSucesso] = useState<BookingSuccessResult | null>(null);
   const [thankYouSecondsLeft, setThankYouSecondsLeft] = useState<number>(8);
 
@@ -285,6 +299,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     setSlotSelecionado(null);
     setLocalResposta('');
     setRespostasCustom({});
+    setFieldErrors({});
     setErroMsg(null);
     onSelectSlug?.(slug);
     if (typeof window !== 'undefined') {
@@ -299,6 +314,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     setEtapaAtual(1);
     setLocalResposta('');
     setRespostasCustom({});
+    setFieldErrors({});
     setErroMsg(null);
     setSelectedSlug('');
     setViewMode('landing');
@@ -325,7 +341,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
   const camposDoEvento = useMemo(() => {
     if (!eventoAtual) return [];
     return db.campos_formulario
-      .filter((c) => c.id_evento === eventoAtual.id_evento && c.ativo)
+      .filter((c) => c.id_evento === eventoAtual.id_evento && c.ativo !== false)
       .sort((a, b) => a.ordem - b.ordem);
   }, [eventoAtual, db.campos_formulario]);
 
@@ -376,17 +392,30 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     setDataSelecionada(iso);
     setSlotSelecionado(null);
     setEtapaAtual(2);
+    setFieldErrors({});
     setErroMsg(null);
   };
 
   const handleSelectSlot = (slot: { horaInicio: string; horaFim: string }) => {
     setSlotSelecionado(slot);
     setEtapaAtual(3);
+    setFieldErrors({});
     setErroMsg(null);
+  };
+
+  const clearFieldError = (key: string) => {
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
   };
 
   const handleCustomChange = (campoId: string, val: string) => {
     setRespostasCustom((prev) => ({ ...prev, [campoId]: val }));
+    clearFieldError(`campo_${campoId}`);
+    if (erroMsg) setErroMsg(null);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -406,45 +435,101 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
       );
       return;
     }
-    if (!nome.trim() || !whatsapp.trim()) {
-      setErroMsg('Por favor, preencha o Nome e WhatsApp.');
-      return;
+
+    const nextErrors: Record<string, string> = {};
+    const missingSummary: string[] = [];
+    let firstInvalidElementId = '';
+
+    const nomeTrim = nome.trim();
+    if (!nomeTrim || nomeTrim.length < 2) {
+      nextErrors.nome = 'Informe seu nome completo.';
+      missingSummary.push('Nome Completo');
+      if (!firstInvalidElementId) firstInvalidElementId = 'booking-nome';
     }
 
-    if (!isTelefoneBRValido(whatsapp)) {
-      setErroMsg('Informe um WhatsApp válido com DDD no padrão (XX) XXXXX-XXXX.');
-      return;
+    if (!whatsapp.trim() || !isTelefoneBRValido(whatsapp)) {
+      nextErrors.whatsapp = 'Informe um WhatsApp válido com DDD no padrão (XX) XXXXX-XXXX.';
+      missingSummary.push('WhatsApp com DDD');
+      if (!firstInvalidElementId) firstInvalidElementId = 'booking-whatsapp';
     }
 
     if (email.trim() && !isEmailValido(email)) {
-      setErroMsg('Informe um e-mail válido contendo @ (ex: seuemail@exemplo.com).');
-      return;
+      nextErrors.email = 'Informe um e-mail válido contendo @ (ex: seuemail@exemplo.com).';
+      if (!firstInvalidElementId) firstInvalidElementId = 'booking-email';
     }
 
     const valorLocalFinal = localResposta.trim();
-    const localLabelDisplay = eventoAtual.label_local?.trim() || 'Local (Escola, Bairro, etc.)';
+    const localLabelDisplay = limparAsteriscoLabel(eventoAtual.label_local?.trim() || 'Local (Escola, Bairro, etc.)');
+    if (eventoAtual.solicitar_local !== false && !valorLocalFinal) {
+      nextErrors.local = `Campo obrigatório: informe ${localLabelDisplay}.`;
+      missingSummary.push(localLabelDisplay);
+      if (!firstInvalidElementId) firstInvalidElementId = 'booking-local-input';
+    }
 
-    if (!valorLocalFinal) {
-      setErroMsg(`Por favor, informe: ${localLabelDisplay}.`);
+    const respostasSanitizadas: Record<string, string> = {};
+    for (const campo of camposDoEvento) {
+      const val = (respostasCustom[campo.id_campo] || '').trim();
+      const labelLimpa = limparAsteriscoLabel(campo.label) || 'Campo obrigatório';
+      const obrigatorio = isCampoMarcadoObrigatorio(campo);
+      const errKey = `campo_${campo.id_campo}`;
+      const elId = `booking-campo-${campo.id_campo}`;
+
+      if (obrigatorio && !val) {
+        nextErrors[errKey] = `Campo obrigatório: preencha "${labelLimpa}".`;
+        missingSummary.push(labelLimpa);
+        if (!firstInvalidElementId) firstInvalidElementId = elId;
+        continue;
+      }
+
+      if (val && campo.tipo === 'TELEFONE' && !isTelefoneBRValido(val)) {
+        nextErrors[errKey] = `Informe um telefone válido (XX) XXXXX-XXXX para "${labelLimpa}".`;
+        if (!firstInvalidElementId) firstInvalidElementId = elId;
+        continue;
+      }
+
+      if (val && campo.tipo === 'EMAIL' && !isEmailValido(val)) {
+        nextErrors[errKey] = `Informe um e-mail válido contendo @ para "${labelLimpa}".`;
+        if (!firstInvalidElementId) firstInvalidElementId = elId;
+        continue;
+      }
+
+      if (val && campo.tipo === 'NUMERO' && Number.isNaN(Number(val.replace(',', '.')))) {
+        nextErrors[errKey] = `Informe apenas números válidos para "${labelLimpa}".`;
+        if (!firstInvalidElementId) firstInvalidElementId = elId;
+        continue;
+      }
+
+      if (val) {
+        respostasSanitizadas[campo.id_campo] = val;
+      }
+    }
+
+    if (!lgpdAceito) {
+      nextErrors.lgpd = 'Marque a autorização de tratamento de dados para continuar.';
+      missingSummary.push('Autorização LGPD');
+      if (!firstInvalidElementId) firstInvalidElementId = 'chk-lgpd';
+    }
+
+    if (Object.keys(nextErrors).length > 0) {
+      setFieldErrors(nextErrors);
+      if (missingSummary.length > 0) {
+        setErroMsg(`Não foi possível confirmar: preencha todos os campos obrigatórios (*): ${missingSummary.join(', ')}.`);
+      } else {
+        setErroMsg(Object.values(nextErrors)[0]);
+      }
+      if (firstInvalidElementId && typeof document !== 'undefined') {
+        const targetEl = document.getElementById(firstInvalidElementId);
+        if (targetEl) {
+          targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          if (typeof (targetEl as HTMLElement).focus === 'function') {
+            (targetEl as HTMLElement).focus();
+          }
+        }
+      }
       return;
     }
 
-    for (const campo of camposDoEvento) {
-      const val = (respostasCustom[campo.id_campo] || '').trim();
-      if (campo.obrigatorio && !val) {
-        setErroMsg(`Por favor, preencha: ${campo.label}.`);
-        return;
-      }
-      if (val && campo.tipo === 'TELEFONE' && !isTelefoneBRValido(val)) {
-        setErroMsg(`Informe um telefone válido no padrão (XX) XXXXX-XXXX para "${campo.label}".`);
-        return;
-      }
-      if (val && campo.tipo === 'EMAIL' && !isEmailValido(val)) {
-        setErroMsg(`Informe um e-mail válido contendo @ para "${campo.label}".`);
-        return;
-      }
-    }
-
+    setFieldErrors({});
     setErroMsg(null);
     setIsSubmitting(true);
 
@@ -454,11 +539,11 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
         data: dataSelecionada,
         hora_inicio: slotSelecionado.horaInicio,
         hora_fim: slotSelecionado.horaFim,
-        nome: nome.trim(),
+        nome: nomeTrim,
         whatsapp: whatsapp.trim(),
         email: email.trim().toLowerCase(),
         local: valorLocalFinal,
-        respostas_customizadas: respostasCustom
+        respostas_customizadas: respostasSanitizadas
       };
 
       const result = await storage.createBookingWithCloud(payload);
@@ -2458,7 +2543,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                           </button>
                         </div>
 
-                        <form onSubmit={handleSubmit} autoComplete="off" className="space-y-3.5">
+                        <form onSubmit={handleSubmit} noValidate autoComplete="off" className="space-y-3.5">
                           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <div>
                               <label htmlFor="booking-nome" className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200 mb-1">
@@ -2470,11 +2555,24 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                 type="text"
                                 autoComplete="off"
                                 required
+                                aria-required="true"
+                                aria-invalid={Boolean(fieldErrors.nome)}
                                 value={nome}
-                                onChange={(e) => setNome(e.target.value)}
+                                onChange={(e) => {
+                                  setNome(e.target.value);
+                                  clearFieldError('nome');
+                                  if (erroMsg) setErroMsg(null);
+                                }}
                                 placeholder="Seu nome completo"
-                                className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                                className={`w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none ${
+                                  fieldErrors.nome
+                                    ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500'
+                                    : 'border-neutral-300 dark:border-neutral-700 focus:border-orange-500'
+                                }`}
                               />
+                              {fieldErrors.nome && (
+                                <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400 mt-1">{fieldErrors.nome}</p>
+                              )}
                             </div>
 
                             <div>
@@ -2488,14 +2586,27 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                 inputMode="tel"
                                 autoComplete="off"
                                 required
+                                aria-required="true"
+                                aria-invalid={Boolean(fieldErrors.whatsapp)}
                                 maxLength={15}
                                 pattern="\(\d{2}\)\s?\d{4,5}-\d{4}"
                                 title="Informe o WhatsApp no padrão (XX) XXXXX-XXXX"
                                 value={whatsapp}
-                                onChange={(e) => setWhatsapp(aplicarMascaraTelefoneBR(e.target.value))}
+                                onChange={(e) => {
+                                  setWhatsapp(aplicarMascaraTelefoneBR(e.target.value));
+                                  clearFieldError('whatsapp');
+                                  if (erroMsg) setErroMsg(null);
+                                }}
                                 placeholder="(11) 99999-9999"
-                                className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white font-mono focus:outline-none focus:border-orange-500"
+                                className={`w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white font-mono focus:outline-none ${
+                                  fieldErrors.whatsapp
+                                    ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500'
+                                    : 'border-neutral-300 dark:border-neutral-700 focus:border-orange-500'
+                                }`}
                               />
+                              {fieldErrors.whatsapp && (
+                                <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400 mt-1">{fieldErrors.whatsapp}</p>
+                              )}
                             </div>
 
                             <div>
@@ -2508,32 +2619,55 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                 type="email"
                                 inputMode="email"
                                 autoComplete="off"
+                                aria-invalid={Boolean(fieldErrors.email)}
                                 pattern="[^@\s]+@[^@\s]+\.[^@\s]+"
                                 title="Informe um e-mail válido contendo @ (ex: seuemail@exemplo.com)"
                                 value={email}
-                                onChange={(e) => setEmail(sanitizarEmailInput(e.target.value))}
+                                onChange={(e) => {
+                                  setEmail(sanitizarEmailInput(e.target.value));
+                                  clearFieldError('email');
+                                  if (erroMsg) setErroMsg(null);
+                                }}
                                 placeholder="seuemail@exemplo.com"
-                                className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                                className={`w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none ${
+                                  fieldErrors.email
+                                    ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500'
+                                    : 'border-neutral-300 dark:border-neutral-700 focus:border-orange-500'
+                                }`}
                               />
+                              {fieldErrors.email && (
+                                <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400 mt-1">{fieldErrors.email}</p>
+                              )}
                             </div>
 
                             <div>
                               {(() => {
-                                const labelLocalCampo = eventoAtual.label_local?.trim() || 'Local (Escola, Bairro, etc.)';
+                                const labelLocalCampo = limparAsteriscoLabel(eventoAtual.label_local?.trim() || 'Local (Escola, Bairro, etc.)');
                                 const temOpcoesLocal = Array.isArray(eventoAtual.local_opcoes) && eventoAtual.local_opcoes.length > 0;
+                                const isLocalObrig = eventoAtual.solicitar_local !== false;
                                 return (
                                   <>
                                     <label htmlFor="booking-local-input" className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200 mb-1">
-                                      {labelLocalCampo} <span className="text-rose-500">*</span>
+                                      {labelLocalCampo} {isLocalObrig && <span className="text-rose-500">*</span>}
                                     </label>
                                     {temOpcoesLocal ? (
                                       <select
                                         id="booking-local-input"
                                         name="booking_local_atendimento"
-                                        required
+                                        required={isLocalObrig}
+                                        aria-required={isLocalObrig}
+                                        aria-invalid={Boolean(fieldErrors.local)}
                                         value={localResposta}
-                                        onChange={(e) => setLocalResposta(e.target.value)}
-                                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                                        onChange={(e) => {
+                                          setLocalResposta(e.target.value);
+                                          clearFieldError('local');
+                                          if (erroMsg) setErroMsg(null);
+                                        }}
+                                        className={`w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none ${
+                                          fieldErrors.local
+                                            ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500'
+                                            : 'border-neutral-300 dark:border-neutral-700 focus:border-orange-500'
+                                        }`}
                                       >
                                         <option value="">Selecione...</option>
                                         {eventoAtual.local_opcoes!.map((op) => (
@@ -2548,12 +2682,25 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                         name="booking_local_atendimento"
                                         type="text"
                                         autoComplete="off"
-                                        required
+                                        required={isLocalObrig}
+                                        aria-required={isLocalObrig}
+                                        aria-invalid={Boolean(fieldErrors.local)}
                                         value={localResposta}
-                                        onChange={(e) => setLocalResposta(e.target.value)}
+                                        onChange={(e) => {
+                                          setLocalResposta(e.target.value);
+                                          clearFieldError('local');
+                                          if (erroMsg) setErroMsg(null);
+                                        }}
                                         placeholder={`Informe: ${labelLocalCampo}`}
-                                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                                        className={`w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none ${
+                                          fieldErrors.local
+                                            ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500'
+                                            : 'border-neutral-300 dark:border-neutral-700 focus:border-orange-500'
+                                        }`}
                                       />
+                                    )}
+                                    {fieldErrors.local && (
+                                      <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400 mt-1">{fieldErrors.local}</p>
                                     )}
                                   </>
                                 );
@@ -2569,7 +2716,14 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                               </p>
 
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                {camposDoEvento.map((campo) => (
+                                {camposDoEvento.map((campo) => {
+                                  const campoObrig = isCampoMarcadoObrigatorio(campo);
+                                  const campoLabelLimpa = limparAsteriscoLabel(campo.label) || campo.label;
+                                  const campoErr = fieldErrors[`campo_${campo.id_campo}`];
+                                  const borderCls = campoErr
+                                    ? 'border-rose-500 ring-2 ring-rose-500/20 focus:border-rose-500'
+                                    : 'border-neutral-300 dark:border-neutral-700 focus:border-orange-500';
+                                  return (
                                   <div
                                     key={campo.id_campo}
                                     className={`space-y-1 ${campo.tipo === 'TEXTO_LONGO' ? 'sm:col-span-2' : ''}`}
@@ -2578,7 +2732,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                       htmlFor={`booking-campo-${campo.id_campo}`}
                                       className="block text-xs font-semibold text-neutral-800 dark:text-neutral-200"
                                     >
-                                      {campo.label} {campo.obrigatorio && <span className="text-rose-500">*</span>}
+                                      {campoLabelLimpa} {campoObrig && <span className="text-rose-500">*</span>}
                                     </label>
 
                                     {campo.tipo === 'TEXTO_CURTO' && (
@@ -2587,11 +2741,13 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                         name={`booking_campo_${campo.id_campo}`}
                                         type="text"
                                         autoComplete="off"
-                                        required={campo.obrigatorio}
+                                        required={campoObrig}
+                                        aria-required={campoObrig}
+                                        aria-invalid={Boolean(campoErr)}
                                         placeholder={campo.placeholder}
                                         value={respostasCustom[campo.id_campo] || ''}
                                         onChange={(e) => handleCustomChange(campo.id_campo, e.target.value)}
-                                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                                        className={`w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none ${borderCls}`}
                                       />
                                     )}
 
@@ -2601,11 +2757,13 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                         name={`booking_campo_${campo.id_campo}`}
                                         rows={3}
                                         autoComplete="off"
-                                        required={campo.obrigatorio}
+                                        required={campoObrig}
+                                        aria-required={campoObrig}
+                                        aria-invalid={Boolean(campoErr)}
                                         placeholder={campo.placeholder}
                                         value={respostasCustom[campo.id_campo] || ''}
                                         onChange={(e) => handleCustomChange(campo.id_campo, e.target.value)}
-                                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                                        className={`w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none ${borderCls}`}
                                       />
                                     )}
 
@@ -2616,7 +2774,9 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                         type="tel"
                                         inputMode="tel"
                                         autoComplete="off"
-                                        required={campo.obrigatorio}
+                                        required={campoObrig}
+                                        aria-required={campoObrig}
+                                        aria-invalid={Boolean(campoErr)}
                                         maxLength={15}
                                         pattern="\(\d{2}\)\s?\d{4,5}-\d{4}"
                                         title="Informe o telefone no padrão (XX) XXXXX-XXXX"
@@ -2625,7 +2785,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                         onChange={(e) =>
                                           handleCustomChange(campo.id_campo, aplicarMascaraTelefoneBR(e.target.value))
                                         }
-                                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white font-mono focus:outline-none focus:border-orange-500"
+                                        className={`w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white font-mono focus:outline-none ${borderCls}`}
                                       />
                                     )}
 
@@ -2636,7 +2796,9 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                         type="email"
                                         inputMode="email"
                                         autoComplete="off"
-                                        required={campo.obrigatorio}
+                                        required={campoObrig}
+                                        aria-required={campoObrig}
+                                        aria-invalid={Boolean(campoErr)}
                                         pattern="[^@\s]+@[^@\s]+\.[^@\s]+"
                                         title="Informe um e-mail válido contendo @"
                                         placeholder={campo.placeholder || 'seuemail@exemplo.com'}
@@ -2644,7 +2806,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                         onChange={(e) =>
                                           handleCustomChange(campo.id_campo, sanitizarEmailInput(e.target.value))
                                         }
-                                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                                        className={`w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none ${borderCls}`}
                                       />
                                     )}
 
@@ -2654,11 +2816,13 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                         name={`booking_campo_${campo.id_campo}`}
                                         type="number"
                                         autoComplete="off"
-                                        required={campo.obrigatorio}
+                                        required={campoObrig}
+                                        aria-required={campoObrig}
+                                        aria-invalid={Boolean(campoErr)}
                                         placeholder={campo.placeholder}
                                         value={respostasCustom[campo.id_campo] || ''}
                                         onChange={(e) => handleCustomChange(campo.id_campo, e.target.value)}
-                                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white font-mono focus:outline-none focus:border-orange-500"
+                                        className={`w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white font-mono focus:outline-none ${borderCls}`}
                                       />
                                     )}
 
@@ -2668,10 +2832,12 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                         name={`booking_campo_${campo.id_campo}`}
                                         type="date"
                                         autoComplete="off"
-                                        required={campo.obrigatorio}
+                                        required={campoObrig}
+                                        aria-required={campoObrig}
+                                        aria-invalid={Boolean(campoErr)}
                                         value={respostasCustom[campo.id_campo] || ''}
                                         onChange={(e) => handleCustomChange(campo.id_campo, e.target.value)}
-                                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white font-mono focus:outline-none focus:border-orange-500"
+                                        className={`w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white font-mono focus:outline-none ${borderCls}`}
                                       />
                                     )}
 
@@ -2679,10 +2845,12 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                       <select
                                         id={`booking-campo-${campo.id_campo}`}
                                         name={`booking_campo_${campo.id_campo}`}
-                                        required={campo.obrigatorio}
+                                        required={campoObrig}
+                                        aria-required={campoObrig}
+                                        aria-invalid={Boolean(campoErr)}
                                         value={respostasCustom[campo.id_campo] || ''}
                                         onChange={(e) => handleCustomChange(campo.id_campo, e.target.value)}
-                                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                                        className={`w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border rounded-xl text-sm sm:text-xs text-neutral-900 dark:text-white focus:outline-none ${borderCls}`}
                                       >
                                         <option value="">Selecione uma opção...</option>
                                         {campo.opcoes?.map((op) => (
@@ -2694,7 +2862,13 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                     )}
 
                                     {campo.tipo === 'SELECAO_MULTIPLA' && (
-                                      <div className="space-y-1.5 pt-1">
+                                      <div
+                                        id={`booking-campo-${campo.id_campo}`}
+                                        tabIndex={-1}
+                                        className={`space-y-1.5 pt-1 p-2 rounded-xl border ${
+                                          campoErr ? 'border-rose-500 bg-rose-50/30 dark:bg-rose-950/20' : 'border-transparent'
+                                        }`}
+                                      >
                                         {(campo.opcoes || []).map((op) => {
                                           const selecionados = (respostasCustom[campo.id_campo] || '')
                                             .split(', ')
@@ -2725,7 +2899,13 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                     )}
 
                                     {campo.tipo === 'SIM_NAO' && (
-                                      <div className="flex items-center gap-4 pt-1.5">
+                                      <div
+                                        id={`booking-campo-${campo.id_campo}`}
+                                        tabIndex={-1}
+                                        className={`flex items-center gap-4 pt-1.5 px-2 pb-1 rounded-xl border ${
+                                          campoErr ? 'border-rose-500 bg-rose-50/30 dark:bg-rose-950/20' : 'border-transparent'
+                                        }`}
+                                      >
                                         <label className="flex items-center gap-2 text-xs text-neutral-700 dark:text-neutral-300 cursor-pointer">
                                           <input
                                             type="radio"
@@ -2750,26 +2930,45 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                         </label>
                                       </div>
                                     )}
+
+                                    {campoErr && (
+                                      <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400 mt-1">
+                                        {campoErr}
+                                      </p>
+                                    )}
                                   </div>
-                                ))}
+                                  );
+                                })}
                               </div>
                             </div>
                           )}
 
                           {/* LGPD */}
-                          <div className="flex items-start gap-2 pt-1">
-                            <input
-                              type="checkbox"
-                              id="chk-lgpd"
-                              required
-                              checked={lgpdAceito}
-                              onChange={(e) => setLgpdAceito(e.target.checked)}
-                              className="rounded bg-neutral-100 dark:bg-neutral-950 border-neutral-300 dark:border-neutral-700 text-orange-600 focus:ring-0 mt-0.5"
-                            />
-                            <label htmlFor="chk-lgpd" className="text-[11px] text-neutral-500 dark:text-neutral-400 cursor-pointer leading-tight">
-                              {termosLgpd ||
-                                'Autorizo a coleta e tratamento dos meus dados para fins de confirmação e realização deste atendimento.'}
-                            </label>
+                          <div className="pt-1 space-y-1">
+                            <div className="flex items-start gap-2">
+                              <input
+                                type="checkbox"
+                                id="chk-lgpd"
+                                required
+                                checked={lgpdAceito}
+                                onChange={(e) => {
+                                  setLgpdAceito(e.target.checked);
+                                  clearFieldError('lgpd');
+                                  if (erroMsg) setErroMsg(null);
+                                }}
+                                className="rounded bg-neutral-100 dark:bg-neutral-950 border-neutral-300 dark:border-neutral-700 text-orange-600 focus:ring-0 mt-0.5"
+                              />
+                              <label htmlFor="chk-lgpd" className="text-[11px] text-neutral-500 dark:text-neutral-400 cursor-pointer leading-tight">
+                                {termosLgpd ||
+                                  'Autorizo a coleta e tratamento dos meus dados para fins de confirmação e realização deste atendimento.'}{' '}
+                                <span className="text-rose-500 font-semibold">*</span>
+                              </label>
+                            </div>
+                            {fieldErrors.lgpd && (
+                              <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400 pl-6">
+                                {fieldErrors.lgpd}
+                              </p>
+                            )}
                           </div>
 
                           {duplicateBookingFound && (

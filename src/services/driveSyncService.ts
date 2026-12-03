@@ -592,6 +592,7 @@ export interface DriveSyncMeta {
   deletedLeadIds?: string[];
   knownCrmIds?: string[];
   deletedCrmIds?: string[];
+  knownNotificacaoIds?: string[];
 }
 
 export const executeDriveRequest = async <T = any>(payload: {
