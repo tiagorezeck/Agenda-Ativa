@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Sidebar, ActiveTab } from './components/layout/Sidebar';
 import { Header } from './components/layout/Header';
 import { DashboardView } from './components/dashboard/DashboardView';
+import { AgendaView } from './components/agenda/AgendaView';
 import { EventListView } from './components/events/EventListView';
 import { EventModal } from './components/events/EventModal';
 import { AvailabilityManagerView } from './components/availability/AvailabilityManagerView';
@@ -361,6 +362,24 @@ export default function App() {
           )}
 
           {activeTab === 'dashboard' && <DashboardView key="dashboard" />}
+
+          {activeTab === 'agenda' && (
+            <AgendaView
+              key="agenda"
+              onCreateEvent={() => setModalNewEventOpen(true)}
+              onOpenAvailability={(eventoId) => {
+                setTargetEventoId(eventoId);
+                setActiveTab('disponibilidade');
+              }}
+              onOpenFormularios={(eventoId) => {
+                setTargetEventoId(eventoId);
+                setActiveTab('formularios');
+              }}
+              onOpenPublicPortal={handleOpenPublicGeneral}
+              onOpenPublicEvent={handleOpenPublicForEvent}
+              onOpenQrCode={(ev) => setQrCodeModalEvento(ev)}
+            />
+          )}
 
           {activeTab === 'eventos' && (
             <EventListView

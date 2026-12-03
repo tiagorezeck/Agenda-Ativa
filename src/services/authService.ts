@@ -7,6 +7,7 @@ export function getDefaultPermissoesForPerfil(perfil: PerfilUsuario): UsuarioPer
   if (perfil === 'ADMIN') {
     return {
       dashboard: true,
+      agenda: true,
       eventos: true,
       disponibilidade: true,
       formularios: true,
@@ -25,6 +26,7 @@ export function getDefaultPermissoesForPerfil(perfil: PerfilUsuario): UsuarioPer
   if (perfil === 'GESTOR' || perfil === 'COMERCIAL') {
     return {
       dashboard: true,
+      agenda: true,
       eventos: true,
       disponibilidade: true,
       formularios: true,
@@ -43,6 +45,7 @@ export function getDefaultPermissoesForPerfil(perfil: PerfilUsuario): UsuarioPer
   // Padrão para AGENTE / ATENDENTE: acessar apenas leads e agenda dos próprios eventos
   return {
     dashboard: true,
+    agenda: true,
     eventos: true,
     disponibilidade: true,
     formularios: false,
@@ -81,6 +84,7 @@ export function getEffectivePermissoes(user: UsuarioEntity): Required<UsuarioPer
   }
   return {
     dashboard: custom.dashboard ?? base.dashboard ?? true,
+    agenda: custom.agenda ?? base.agenda ?? true,
     eventos: custom.eventos ?? base.eventos ?? true,
     disponibilidade: custom.disponibilidade ?? base.disponibilidade ?? true,
     formularios: custom.formularios ?? base.formularios ?? false,

@@ -14,6 +14,7 @@ export type PerfilUsuario = 'ADMIN' | 'GESTOR' | 'AGENTE' | 'COMERCIAL' | 'ATEND
 
 export interface UsuarioPermissoes {
   dashboard?: boolean;
+  agenda?: boolean;
   eventos?: boolean;
   disponibilidade?: boolean;
   formularios?: boolean;

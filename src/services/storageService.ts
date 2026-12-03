@@ -14,6 +14,7 @@ import {
   RespostaEntity,
   CrmOportunidadeEntity,
   HistoricoCrmEntity,
+  TarefaEntity,
   LogEntity,
   NotificacaoEntity,
   MetaEntity,
@@ -3395,6 +3396,84 @@ class StorageService {
     if (!this.db.metas) return;
     this.db.metas = this.db.metas.filter(m => m.id_meta !== idMeta);
     this.salvar(this.db);
+  }
+
+  public saveTarefa(
+    tarefa: Omit<TarefaEntity, 'id_tarefa' | 'criada_em' | 'concluida'> & {
+      id_tarefa?: string;
+      criada_em?: string;
+      concluida?: boolean;
+    }
+  ): TarefaEntity {
+    if (!this.db.tarefas) this.db.tarefas = [];
+    const nowIso = new Date().toISOString();
+    const dataNorm = normalizarDataIso(tarefa.data_vencimento) || tarefa.data_vencimento || nowIso.slice(0, 10);
+    const existingIdx = tarefa.id_tarefa
+      ? this.db.tarefas.findIndex(t => t.id_tarefa === tarefa.id_tarefa)
+      : -1;
+
+    if (existingIdx >= 0) {
+      const existing = this.db.tarefas[existingIdx];
+      const concluida = tarefa.concluida ?? existing.concluida;
+      const updated: TarefaEntity = {
+        ...existing,
+        ...tarefa,
+        id_tarefa: existing.id_tarefa,
+        titulo: tarefa.titulo.trim(),
+        descricao: tarefa.descricao?.trim() || undefined,
+        data_vencimento: dataNorm,
+        concluida,
+        concluida_em: concluida ? (existing.concluida_em || nowIso) : undefined,
+        criada_em: existing.criada_em || nowIso
+      };
+      this.db.tarefas[existingIdx] = updated;
+      this.log('INFO', 'TASK_UPDATED', `Tarefa "${updated.titulo}" (${updated.id_tarefa}) atualizada.`);
+      this.salvar(this.db);
+      return updated;
+    }
+
+    const created: TarefaEntity = {
+      id_tarefa: `TSK-${gerarCodigoAleatorio(6)}`,
+      id_oportunidade: tarefa.id_oportunidade || undefined,
+      id_lead: tarefa.id_lead || undefined,
+      titulo: tarefa.titulo.trim(),
+      descricao: tarefa.descricao?.trim() || undefined,
+      data_vencimento: dataNorm,
+      concluida: Boolean(tarefa.concluida),
+      responsavel_id: tarefa.responsavel_id || 'USR-001',
+      criada_em: tarefa.criada_em || nowIso,
+      concluida_em: tarefa.concluida ? nowIso : undefined
+    };
+    this.db.tarefas.unshift(created);
+    this.log('INFO', 'TASK_CREATED', `Nova tarefa "${created.titulo}" agendada para ${formatarDataBR(dataNorm)}.`);
+    this.salvar(this.db);
+    return created;
+  }
+
+  public toggleTarefaConcluida(idTarefa: string): TarefaEntity | null {
+    if (!this.db.tarefas) return null;
+    const tarefa = this.db.tarefas.find(t => t.id_tarefa === idTarefa);
+    if (!tarefa) return null;
+    const nowIso = new Date().toISOString();
+    tarefa.concluida = !tarefa.concluida;
+    tarefa.concluida_em = tarefa.concluida ? nowIso : undefined;
+    this.log(
+      'INFO',
+      tarefa.concluida ? 'TASK_COMPLETED' : 'TASK_REOPENED',
+      `Tarefa "${tarefa.titulo}" marcada como ${tarefa.concluida ? 'concluída' : 'pendente'}.`
+    );
+    this.salvar(this.db);
+    return tarefa;
+  }
+
+  public deleteTarefa(idTarefa: string): boolean {
+    if (!this.db.tarefas) return false;
+    const existing = this.db.tarefas.find(t => t.id_tarefa === idTarefa);
+    if (!existing) return false;
+    this.db.tarefas = this.db.tarefas.filter(t => t.id_tarefa !== idTarefa);
+    this.log('INFO', 'TASK_DELETED', `Tarefa "${existing.titulo}" (${idTarefa}) removida.`);
+    this.salvar(this.db);
+    return true;
   }
 
   private log(nivel: LogEntity['nivel'], acao: string, detalhes: string) {

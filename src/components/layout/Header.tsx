@@ -32,6 +32,7 @@ interface HeaderProps {
 
 const TAB_TITLES: Record<ActiveTab, { title: string; subtitle: string }> = {
   dashboard: { title: 'Dashboard', subtitle: 'Métricas de atendimento, ocupação e conversão' },
+  agenda: { title: 'Agenda', subtitle: 'Calendário unificado de agendamentos, eventos e tarefas' },
   eventos: { title: 'Criar Evento', subtitle: 'Criação e gestão de eventos, capacidade, horários e links' },
   disponibilidade: { title: 'Disponibilidade', subtitle: 'Vagas em tempo real e bloqueios administrativos' },
   formularios: { title: 'Formulários', subtitle: 'Personalização dos campos de qualificação' },

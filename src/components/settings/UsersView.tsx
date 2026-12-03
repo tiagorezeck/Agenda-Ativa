@@ -53,6 +53,7 @@ const PERMISSION_LABELS: {
   group: 'modulos' | 'escopo' | 'config';
 }[] = [
   { key: 'dashboard', label: 'Dashboard Executivo', group: 'modulos' },
+  { key: 'agenda', label: 'Agenda & Tarefas', group: 'modulos' },
   { key: 'eventos', label: 'Gestão de Eventos', group: 'modulos' },
   { key: 'disponibilidade', label: 'Disponibilidade & Bloqueios', group: 'modulos' },
   { key: 'formularios', label: 'Formulários Dinâmicos', group: 'modulos' },

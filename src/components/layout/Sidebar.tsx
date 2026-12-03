@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   LayoutDashboard,
+  CalendarDays,
   CalendarCheck,
   CalendarPlus,
   Users,
@@ -35,6 +36,7 @@ import { LogoAgendaAtiva } from '../common/LogoAgendaAtiva';
 
 export type ActiveTab =
   | 'dashboard'
+  | 'agenda'
   | 'eventos'
   | 'disponibilidade'
   | 'formularios'
@@ -164,6 +166,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const visibleConfigItems = configSubItems.filter(item => item.allowed);
 
   const showDashboard = podeAcessarModulo(currentUser, 'dashboard');
+  const showAgenda = podeAcessarModulo(currentUser, 'agenda');
   const showMetas = podeAcessarModulo(currentUser, 'metas');
 
   const isEventosTabActive =
@@ -393,6 +396,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 }`}
               />
               {isExpanded && <span className="truncate">Dashboard</span>}
+            </div>
+          </button>
+        )}
+
+        {/* 1B. Agenda */}
+        {showAgenda && (
+          <button
+            onClick={() => onTabChange('agenda')}
+            title={!isExpanded ? 'Agenda' : undefined}
+            className={`w-full flex items-center rounded-lg text-sm font-medium transition-all cursor-pointer ${
+              isExpanded ? 'justify-between px-3 py-2.5' : 'justify-center p-2.5'
+            } ${
+              activeTab === 'agenda'
+                ? 'bg-orange-600 text-white shadow-sm'
+                : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900'
+            }`}
+          >
+            <div className="flex items-center gap-3 truncate">
+              <CalendarDays
+                className={`w-4 h-4 shrink-0 ${
+                  activeTab === 'agenda' ? 'text-white' : 'text-neutral-400 dark:text-neutral-500'
+                }`}
+              />
+              {isExpanded && <span className="truncate">Agenda</span>}
             </div>
           </button>
         )}
