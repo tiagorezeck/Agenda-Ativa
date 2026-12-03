@@ -45,6 +45,7 @@ export type EventModalTab = 'geral' | 'disponibilidade' | 'formulario' | 'public
 interface EventModalProps {
   eventoParaEditar?: EventoEntity | null;
   initialTab?: EventModalTab;
+  requireConfirmOnEdit?: boolean;
   onClose: () => void;
   onSaved: () => void;
 }
@@ -74,6 +75,7 @@ const TIPOS_CAMPOS: { id: TipoCampoFormulario; label: string; desc: string }[] =
 export const EventModal: React.FC<EventModalProps> = ({
   eventoParaEditar,
   initialTab = 'geral',
+  requireConfirmOnEdit = false,
   onClose,
   onSaved
 }) => {
@@ -247,6 +249,11 @@ export const EventModal: React.FC<EventModalProps> = ({
   );
 
   const [formErro, setFormErro] = useState<string | null>(null);
+  const [pendingSavePayload, setPendingSavePayload] = useState<{
+    evento: EventoEntity;
+    horarios: HorarioEntity[];
+    campos: CampoFormularioEntity[];
+  } | null>(null);
 
   // Handlers Aba 1
   const handleNomeChange = (val: string) => {
@@ -739,6 +746,15 @@ export const EventModal: React.FC<EventModalProps> = ({
       id_evento: idEvento,
       ordem: idx + 1
     }));
+
+    if (requireConfirmOnEdit && isEditing) {
+      setPendingSavePayload({
+        evento: eventoFinal,
+        horarios: horariosFinais,
+        campos: camposFinais
+      });
+      return;
+    }
 
     storage.saveEvento(eventoFinal, horariosFinais, camposFinais);
     onSaved();
@@ -2285,6 +2301,50 @@ export const EventModal: React.FC<EventModalProps> = ({
           </div>
         </form>
       </div>
+
+      {pendingSavePayload && (
+        <div className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-2xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-orange-100 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h4 className="text-sm font-bold text-neutral-900 dark:text-white">
+                  Confirmar alterações no evento?
+                </h4>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                  Você está prestes a atualizar o evento "{pendingSavePayload.evento.nome}". Deseja salvar essas alterações?
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingSavePayload(null)}
+                className="px-3.5 py-2 rounded-xl text-xs font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 cursor-pointer"
+              >
+                Voltar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  storage.saveEvento(
+                    pendingSavePayload.evento,
+                    pendingSavePayload.horarios,
+                    pendingSavePayload.campos
+                  );
+                  setPendingSavePayload(null);
+                  onSaved();
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-orange-600 hover:bg-orange-500 cursor-pointer"
+              >
+                Confirmar e Salvar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

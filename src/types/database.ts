@@ -247,10 +247,13 @@ export interface TarefaEntity {
   titulo: string;
   descricao?: string;
   data_vencimento: string; // YYYY-MM-DD
+  hora?: string; // HH:mm opcional
   concluida: boolean;
+  cancelada?: boolean;
   responsavel_id: string; // FK -> Usuario
   criada_em: string;
   concluida_em?: string;
+  cancelada_em?: string;
 }
 
 export type NivelLog = 'INFO' | 'WARN' | 'ERROR' | 'AUDIT';

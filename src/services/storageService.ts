@@ -2139,6 +2139,92 @@ class StorageService {
     return true;
   }
 
+  public updateAgendamentoDetails(
+    idAgendamento: string,
+    updates: {
+      data_agendamento: string;
+      hora_inicio: string;
+      hora_fim?: string;
+      status: AgendamentoEntity['status'];
+      motivo_cancelamento?: string;
+    }
+  ): AgendamentoEntity | null {
+    const agd = this.db.agendamentos.find(a => a.id_agendamento === idAgendamento);
+    if (!agd) return null;
+
+    const dataNorm = normalizarDataIso(updates.data_agendamento) || agd.data_agendamento;
+    const hiNorm = normalizarHoraHHMM(updates.hora_inicio) || agd.hora_inicio;
+    const ev = this.db.eventos.find(e => e.id_evento === agd.id_evento);
+    const hfNorm =
+      normalizarHoraHHMM(updates.hora_fim || '') ||
+      (ev?.duracao_minutos ? this.addMinutesToHHMM(hiNorm, Number(ev.duracao_minutos)) : hiNorm);
+
+    const statusAnterior = agd.status;
+    agd.data_agendamento = dataNorm;
+    agd.hora_inicio = hiNorm;
+    agd.hora_fim = hfNorm;
+
+    if (updates.status === 'CANCELADO') {
+      const nowIso = new Date().toISOString();
+      agd.status = 'CANCELADO';
+      agd.motivo_cancelamento = updates.motivo_cancelamento || 'Cancelado administrativamente na Agenda';
+      agd.cancelado_em = agd.cancelado_em || nowIso;
+
+      const crmCards = this.db.crm.filter(c => c.id_agendamento_origem === agd.id_agendamento);
+      for (const crmCard of crmCards) {
+        if (crmCard.estagio !== 'CANCELADO') {
+          const prev = crmCard.estagio;
+          crmCard.estagio = 'CANCELADO';
+          crmCard.atualizado_em = nowIso;
+          this.db.historico_crm.unshift({
+            id_historico: `HCRM-${gerarCodigoAleatorio(6)}`,
+            id_oportunidade: crmCard.id_oportunidade,
+            tipo: 'MUDANCA_ESTAGIO',
+            estagio_anterior: prev,
+            estagio_novo: 'CANCELADO',
+            descricao: `Agendamento ${agd.protocolo} cancelado na edição pela Agenda.`,
+            usuario_id: 'ADMIN',
+            criado_em: nowIso
+          });
+        }
+      }
+    } else {
+      agd.status = updates.status;
+      agd.motivo_cancelamento = undefined;
+      agd.cancelado_em = undefined;
+
+      if (statusAnterior === 'CANCELADO') {
+        const nowIso = new Date().toISOString();
+        const targetStage: EstagioCrm = updates.status === 'REALIZADO' ? 'REUNIAO' : 'ENTRADA';
+        const crmCards = this.db.crm.filter(
+          c => c.id_agendamento_origem === agd.id_agendamento && c.estagio === 'CANCELADO'
+        );
+        for (const crmCard of crmCards) {
+          crmCard.estagio = targetStage;
+          crmCard.atualizado_em = nowIso;
+          this.db.historico_crm.unshift({
+            id_historico: `HCRM-${gerarCodigoAleatorio(6)}`,
+            id_oportunidade: crmCard.id_oportunidade,
+            tipo: 'MUDANCA_ESTAGIO',
+            estagio_anterior: 'CANCELADO',
+            estagio_novo: targetStage,
+            descricao: `Agendamento ${agd.protocolo} atualizado para ${updates.status} pela Agenda.`,
+            usuario_id: 'ADMIN',
+            criado_em: nowIso
+          });
+        }
+      }
+    }
+
+    this.log(
+      'INFO',
+      'BOOKING_EDITED',
+      `Agendamento ${agd.protocolo} atualizado para ${formatarDataBR(dataNorm)} às ${hiNorm} (${agd.status}).`
+    );
+    this.salvarAndFlush(this.db);
+    return agd;
+  }
+
   // --- Consulta / Cancelamento / Remarcação pelo Cliente (Autoatendimento por Protocolo) ---
   public findBookingByProtocol(protocolo: string, contatoVerificacao: string) {
     const protClean = protocolo.trim().toUpperCase();
@@ -2705,6 +2791,69 @@ class StorageService {
     this.salvar(this.db);
   }
 
+  public saveBloqueio(bloqueio: {
+    id_bloqueio?: string;
+    id_evento: string;
+    data: string;
+    hora_inicio: string;
+    hora_fim?: string;
+    motivo?: string;
+    criado_por?: string;
+  }): BloqueioEntity {
+    const dataNorm = normalizarDataIso(bloqueio.data) || bloqueio.data;
+    const horaNorm =
+      bloqueio.hora_inicio === 'ALL_DAY'
+        ? 'ALL_DAY'
+        : normalizarHoraHHMM(bloqueio.hora_inicio) || bloqueio.hora_inicio;
+    const horaFimNorm =
+      horaNorm === 'ALL_DAY'
+        ? 'ALL_DAY'
+        : normalizarHoraHHMM(bloqueio.hora_fim || '') || horaNorm;
+    const nowIso = new Date().toISOString();
+
+    if (bloqueio.id_bloqueio) {
+      const idx = this.db.bloqueios.findIndex(b => b.id_bloqueio === bloqueio.id_bloqueio);
+      if (idx >= 0) {
+        const updated: BloqueioEntity = {
+          ...this.db.bloqueios[idx],
+          id_evento: bloqueio.id_evento || '*',
+          data: dataNorm,
+          hora_inicio: horaNorm,
+          hora_fim: horaFimNorm,
+          motivo: bloqueio.motivo?.trim() || 'Bloqueio administrativo'
+        };
+        this.db.bloqueios[idx] = updated;
+        this.log('INFO', 'BLOCK_UPDATED', `Bloqueio ${updated.id_bloqueio} atualizado para ${dataNorm} (${horaNorm}).`);
+        this.salvar(this.db);
+        return updated;
+      }
+    }
+
+    const created: BloqueioEntity = {
+      id_bloqueio: `BLK-${gerarCodigoAleatorio(6)}`,
+      id_evento: bloqueio.id_evento || '*',
+      data: dataNorm,
+      hora_inicio: horaNorm,
+      hora_fim: horaFimNorm,
+      motivo: bloqueio.motivo?.trim() || 'Bloqueio administrativo',
+      criado_por: bloqueio.criado_por || getLoggedInUser().id_usuario || 'USR-001',
+      criado_em: nowIso
+    };
+    this.db.bloqueios.unshift(created);
+    this.log('INFO', 'BLOCK_ADDED', `Bloqueio ${created.id_bloqueio} criado para ${dataNorm} (${horaNorm}).`);
+    this.salvar(this.db);
+    return created;
+  }
+
+  public deleteBloqueio(idBloqueio: string): boolean {
+    const existing = this.db.bloqueios.find(b => b.id_bloqueio === idBloqueio);
+    if (!existing) return false;
+    this.db.bloqueios = this.db.bloqueios.filter(b => b.id_bloqueio !== idBloqueio);
+    this.log('INFO', 'BLOCK_REMOVED', `Bloqueio ${idBloqueio} (${existing.data} · ${existing.hora_inicio}) removido.`);
+    this.salvar(this.db);
+    return true;
+  }
+
   // --- Operações de CRM Kanban ---
   private syncLeadClientStatusFromCrm(idLead: string, estagioAnterior?: EstagioCrm, novoEstagio?: EstagioCrm) {
     const lead = this.db.leads.find(l => l.id_lead === idLead);
@@ -2879,6 +3028,102 @@ class StorageService {
     this.log('AUDIT', 'CRM_CARD_DELETED', `Card ${card.titulo} (${idOportunidade}) excluído da linha de atendimento CRM.${agdTag}`);
     this.salvarAndFlush(this.db);
     return true;
+  }
+
+  public concluirFollowupCrm(idOportunidade: string, observacao?: string): CrmOportunidadeEntity | null {
+    const op = this.db.crm.find(c => c.id_oportunidade === idOportunidade);
+    if (!op) return null;
+    const nowIso = new Date().toISOString();
+    const dataAnterior = op.data_proximo_followup;
+    op.data_proximo_followup = undefined;
+    op.atualizado_em = nowIso;
+
+    const usuario = getLoggedInUser();
+    this.db.historico_crm.unshift({
+      id_historico: `HCRM-${gerarCodigoAleatorio(6)}`,
+      id_oportunidade: op.id_oportunidade,
+      tipo: 'NOTA',
+      descricao: `Follow-up${dataAnterior ? ` de ${formatarDataBR(dataAnterior)}` : ''} marcado como concluído na Agenda.${observacao?.trim() ? ` Obs: ${observacao.trim()}` : ''}`,
+      usuario_id: usuario.id_usuario || 'USR-001',
+      criado_em: nowIso
+    });
+    this.log('INFO', 'CRM_FOLLOWUP_COMPLETED', `Follow-up do card "${op.titulo}" (${idOportunidade}) concluído na Agenda.`);
+    this.salvar(this.db);
+    return op;
+  }
+
+  public updateCrmFollowup(
+    idOportunidade: string,
+    updates: {
+      titulo?: string;
+      data_proximo_followup?: string;
+      estagio?: EstagioCrm;
+      responsavel_id?: string;
+      observacao?: string;
+    }
+  ): CrmOportunidadeEntity | null {
+    const op = this.db.crm.find(c => c.id_oportunidade === idOportunidade);
+    if (!op) return null;
+
+    const nowIso = new Date().toISOString();
+    const estagioAnterior = op.estagio;
+    const usuario = getLoggedInUser();
+
+    if (updates.titulo !== undefined && updates.titulo.trim()) {
+      op.titulo = updates.titulo.trim();
+    }
+    if (updates.data_proximo_followup !== undefined) {
+      op.data_proximo_followup = updates.data_proximo_followup
+        ? normalizarDataIso(updates.data_proximo_followup) || updates.data_proximo_followup
+        : undefined;
+    }
+    if (updates.responsavel_id) {
+      op.responsavel_id = updates.responsavel_id;
+    }
+
+    if (updates.estagio && updates.estagio !== estagioAnterior) {
+      op.estagio = updates.estagio;
+      if (updates.estagio === 'GANHO') {
+        op.data_fechamento = op.data_fechamento || nowIso.slice(0, 10);
+      }
+      if (updates.estagio === 'CANCELADO' && op.id_agendamento_origem) {
+        const agd = this.db.agendamentos.find(a => a.id_agendamento === op.id_agendamento_origem);
+        if (agd && agd.status !== 'CANCELADO') {
+          agd.status = 'CANCELADO';
+          agd.motivo_cancelamento = updates.observacao?.trim() || 'Cancelado pela Agenda';
+          agd.cancelado_em = nowIso;
+        }
+      }
+      this.syncLeadClientStatusFromCrm(op.id_lead, estagioAnterior, updates.estagio);
+      this.db.historico_crm.unshift({
+        id_historico: `HCRM-${gerarCodigoAleatorio(6)}`,
+        id_oportunidade: op.id_oportunidade,
+        tipo: 'MUDANCA_ESTAGIO',
+        estagio_anterior: estagioAnterior,
+        estagio_novo: updates.estagio,
+        descricao: `Atualizado pela Agenda: estágio alterado de ${estagioAnterior} para ${updates.estagio}${op.data_proximo_followup ? ` · Follow-up: ${formatarDataBR(op.data_proximo_followup)}` : ''}.`,
+        usuario_id: usuario.id_usuario || 'USR-001',
+        criado_em: nowIso
+      });
+    } else if (updates.observacao?.trim()) {
+      this.db.historico_crm.unshift({
+        id_historico: `HCRM-${gerarCodigoAleatorio(6)}`,
+        id_oportunidade: op.id_oportunidade,
+        tipo: 'NOTA',
+        descricao: `Follow-up editado na Agenda${op.data_proximo_followup ? ` (${formatarDataBR(op.data_proximo_followup)})` : ''}: ${updates.observacao.trim()}`,
+        usuario_id: usuario.id_usuario || 'USR-001',
+        criado_em: nowIso
+      });
+    }
+
+    op.atualizado_em = nowIso;
+    this.log('INFO', 'CRM_FOLLOWUP_UPDATED', `Follow-up de "${op.titulo}" atualizado pela Agenda.`);
+    if (op.estagio === 'CANCELADO') {
+      this.salvarAndFlush(this.db);
+    } else {
+      this.salvar(this.db);
+    }
+    return op;
   }
 
   public moveLeadToTrash(idLead: string) {
@@ -3408,13 +3653,15 @@ class StorageService {
     if (!this.db.tarefas) this.db.tarefas = [];
     const nowIso = new Date().toISOString();
     const dataNorm = normalizarDataIso(tarefa.data_vencimento) || tarefa.data_vencimento || nowIso.slice(0, 10);
+    const horaNorm = tarefa.hora ? (normalizarHoraHHMM(tarefa.hora) || undefined) : undefined;
     const existingIdx = tarefa.id_tarefa
       ? this.db.tarefas.findIndex(t => t.id_tarefa === tarefa.id_tarefa)
       : -1;
 
     if (existingIdx >= 0) {
       const existing = this.db.tarefas[existingIdx];
-      const concluida = tarefa.concluida ?? existing.concluida;
+      const cancelada = tarefa.cancelada !== undefined ? tarefa.cancelada : existing.cancelada;
+      const concluida = cancelada ? false : (tarefa.concluida ?? existing.concluida);
       const updated: TarefaEntity = {
         ...existing,
         ...tarefa,
@@ -3422,8 +3669,11 @@ class StorageService {
         titulo: tarefa.titulo.trim(),
         descricao: tarefa.descricao?.trim() || undefined,
         data_vencimento: dataNorm,
+        hora: tarefa.hora !== undefined ? horaNorm : existing.hora,
         concluida,
+        cancelada: Boolean(cancelada) || undefined,
         concluida_em: concluida ? (existing.concluida_em || nowIso) : undefined,
+        cancelada_em: cancelada ? (existing.cancelada_em || nowIso) : undefined,
         criada_em: existing.criada_em || nowIso
       };
       this.db.tarefas[existingIdx] = updated;
@@ -3439,13 +3689,20 @@ class StorageService {
       titulo: tarefa.titulo.trim(),
       descricao: tarefa.descricao?.trim() || undefined,
       data_vencimento: dataNorm,
+      hora: horaNorm,
       concluida: Boolean(tarefa.concluida),
+      cancelada: Boolean(tarefa.cancelada) || undefined,
       responsavel_id: tarefa.responsavel_id || 'USR-001',
       criada_em: tarefa.criada_em || nowIso,
-      concluida_em: tarefa.concluida ? nowIso : undefined
+      concluida_em: tarefa.concluida ? nowIso : undefined,
+      cancelada_em: tarefa.cancelada ? nowIso : undefined
     };
     this.db.tarefas.unshift(created);
-    this.log('INFO', 'TASK_CREATED', `Nova tarefa "${created.titulo}" agendada para ${formatarDataBR(dataNorm)}.`);
+    this.log(
+      'INFO',
+      'TASK_CREATED',
+      `Nova tarefa "${created.titulo}" agendada para ${formatarDataBR(dataNorm)}${horaNorm ? ` às ${horaNorm}` : ''}.`
+    );
     this.salvar(this.db);
     return created;
   }
@@ -3455,13 +3712,35 @@ class StorageService {
     const tarefa = this.db.tarefas.find(t => t.id_tarefa === idTarefa);
     if (!tarefa) return null;
     const nowIso = new Date().toISOString();
-    tarefa.concluida = !tarefa.concluida;
-    tarefa.concluida_em = tarefa.concluida ? nowIso : undefined;
-    this.log(
-      'INFO',
-      tarefa.concluida ? 'TASK_COMPLETED' : 'TASK_REOPENED',
-      `Tarefa "${tarefa.titulo}" marcada como ${tarefa.concluida ? 'concluída' : 'pendente'}.`
-    );
+    if (tarefa.cancelada) {
+      tarefa.cancelada = undefined;
+      tarefa.cancelada_em = undefined;
+      tarefa.concluida = false;
+      tarefa.concluida_em = undefined;
+      this.log('INFO', 'TASK_REOPENED', `Tarefa cancelada "${tarefa.titulo}" reaberta.`);
+    } else {
+      tarefa.concluida = !tarefa.concluida;
+      tarefa.concluida_em = tarefa.concluida ? nowIso : undefined;
+      this.log(
+        'INFO',
+        tarefa.concluida ? 'TASK_COMPLETED' : 'TASK_REOPENED',
+        `Tarefa "${tarefa.titulo}" marcada como ${tarefa.concluida ? 'concluída' : 'pendente'}.`
+      );
+    }
+    this.salvar(this.db);
+    return tarefa;
+  }
+
+  public cancelTarefa(idTarefa: string): TarefaEntity | null {
+    if (!this.db.tarefas) return null;
+    const tarefa = this.db.tarefas.find(t => t.id_tarefa === idTarefa);
+    if (!tarefa) return null;
+    const nowIso = new Date().toISOString();
+    tarefa.cancelada = true;
+    tarefa.cancelada_em = nowIso;
+    tarefa.concluida = false;
+    tarefa.concluida_em = undefined;
+    this.log('INFO', 'TASK_CANCELLED', `Tarefa "${tarefa.titulo}" (${idTarefa}) cancelada.`);
     this.salvar(this.db);
     return tarefa;
   }

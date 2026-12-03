@@ -24,14 +24,25 @@ import {
   Phone,
   User,
   X,
-  AlertCircle
+  AlertCircle,
+  Ban,
+  AlertTriangle,
+  PauseCircle,
+  PlayCircle,
+  Flag,
+  Check,
+  Users
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
 import { getLoggedInUser, DEFAULT_USERS } from '../../services/authService';
 import {
   AgendamentoEntity,
+  BloqueioEntity,
+  CrmOportunidadeEntity,
+  EstagioCrm,
   EventoEntity,
   StatusAgendamento,
+  StatusEvento,
   TarefaEntity
 } from '../../types/database';
 import {
@@ -44,6 +55,15 @@ import { EventModal } from '../events/EventModal';
 
 type AgendaTopTab = 'calendario' | 'agendamentos' | 'eventos' | 'tarefas';
 type DayDetailTab = 'tarefas' | 'eventos' | 'outros';
+
+interface ConfirmDialogState {
+  title: string;
+  description: string;
+  detail?: string;
+  confirmLabel: string;
+  variant: 'primary' | 'success' | 'warning' | 'danger';
+  onConfirm: () => void;
+}
 
 interface AgendaViewProps {
   onCreateEvent: () => void;
@@ -96,6 +116,20 @@ function parseIsoDateSafe(iso: string): Date {
   return new Date();
 }
 
+function formatarCriadoEmBR(iso?: string): string {
+  const raw = String(iso || '').trim();
+  if (!raw) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    return formatarDataBR(raw);
+  }
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return '';
+  const dateIso = toLocalIsoDate(d);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${formatarDataBR(dateIso)} às ${hh}:${mm}`;
+}
+
 export const AgendaView: React.FC<AgendaViewProps> = ({
   onCreateEvent,
   onOpenAvailability,
@@ -116,31 +150,53 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
   const [selectedResponsavelId, setSelectedResponsavelId] = useState<string>('ALL');
 
-  // Filtros das sub-abas
+  // Filtros das sub-abas e horário do dia
+  const [dayHoraFilter, setDayHoraFilter] = useState<string>('ALL');
   const [agendamentoBusca, setAgendamentoBusca] = useState('');
   const [agendamentoStatusFilter, setAgendamentoStatusFilter] = useState<'TODOS' | StatusAgendamento>('TODOS');
   const [agendamentoEventoFilter, setAgendamentoEventoFilter] = useState<string>('ALL');
-  const [confirmDeleteAgdId, setConfirmDeleteAgdId] = useState<string | null>(null);
+  const [agendamentoHoraFilter, setAgendamentoHoraFilter] = useState<string>('ALL');
 
-  const [tarefaFilter, setTarefaFilter] = useState<'TODAS' | 'PENDENTES' | 'CONCLUIDAS' | 'ATRASADAS'>('TODAS');
+  const [tarefaFilter, setTarefaFilter] = useState<'TODAS' | 'PENDENTES' | 'CONCLUIDAS' | 'ATRASADAS' | 'CANCELADAS'>('TODAS');
+  const [tarefaHoraFilter, setTarefaHoraFilter] = useState<string>('ALL');
   const [tarefaBusca, setTarefaBusca] = useState('');
+
+  // Popup de Confirmação Global para todas as alterações/exclusões
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
 
   // Modal Nova / Editar Tarefa
   const [taskModalOpen, setTaskModalOpen] = useState(false);
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [taskTitulo, setTaskTitulo] = useState('');
   const [taskData, setTaskData] = useState(todayIso);
+  const [taskHora, setTaskHora] = useState('');
   const [taskResponsavelId, setTaskResponsavelId] = useState(() => getLoggedInUser().id_usuario || 'USR-001');
   const [taskLeadId, setTaskLeadId] = useState('');
   const [taskDescricao, setTaskDescricao] = useState('');
   const [taskError, setTaskError] = useState('');
 
-  // Modal Bloqueio Rápido
+  // Modal Novo / Editar Bloqueio Rápido
   const [blockModalOpen, setBlockModalOpen] = useState(false);
+  const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
   const [blockEventoId, setBlockEventoId] = useState('*');
   const [blockData, setBlockData] = useState(todayIso);
   const [blockHora, setBlockHora] = useState('ALL_DAY');
   const [blockMotivo, setBlockMotivo] = useState('');
+
+  // Modal Editar Follow-up CRM (Outros)
+  const [editingFollowup, setEditingFollowup] = useState<CrmOportunidadeEntity | null>(null);
+  const [followupTitulo, setFollowupTitulo] = useState('');
+  const [followupData, setFollowupData] = useState(todayIso);
+  const [followupEstagio, setFollowupEstagio] = useState<EstagioCrm>('FOLLOW_UP');
+  const [followupResponsavelId, setFollowupResponsavelId] = useState('USR-001');
+  const [followupObs, setFollowupObs] = useState('');
+
+  // Modal Editar Agendamento
+  const [editingAgd, setEditingAgd] = useState<AgendamentoEntity | null>(null);
+  const [agdEditData, setAgdEditData] = useState(todayIso);
+  const [agdEditHoraInicio, setAgdEditHoraInicio] = useState('09:00');
+  const [agdEditHoraFim, setAgdEditHoraFim] = useState('10:00');
+  const [agdEditStatus, setAgdEditStatus] = useState<StatusAgendamento>('CONFIRMADO');
 
   // Modal Editar Evento
   const [editingEvento, setEditingEvento] = useState<EventoEntity | null>(null);
@@ -149,6 +205,10 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     const unsub = storage.subscribe(() => setRefreshKey((k) => k + 1));
     return () => unsub();
   }, []);
+
+  useEffect(() => {
+    setDayHoraFilter('ALL');
+  }, [selectedDate, dayDetailTab]);
 
   const db = storage.getDatabase();
 
@@ -299,7 +359,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
       const entry = ensure(dIso);
       if (t.concluida) {
         entry.tarefasConcluidas.push(t);
-      } else {
+      } else if (!t.cancelada) {
         entry.tarefasPendentes.push(t);
       }
     }
@@ -372,10 +432,13 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     const yearNum = dt.getFullYear();
 
     const raw = dayDataMap.get(selectedDate);
-    const tarefasDia = [
-      ...(raw?.tarefasPendentes || []),
-      ...(raw?.tarefasConcluidas || [])
-    ];
+    const tarefasDia = tarefasFiltradas
+      .filter((t) => (normalizarDataIso(t.data_vencimento) || t.data_vencimento) === selectedDate)
+      .sort((a, b) => {
+        const ha = a.hora ? normalizarHoraHHMM(a.hora) || a.hora : '99:99';
+        const hb = b.hora ? normalizarHoraHHMM(b.hora) || b.hora : '99:99';
+        return ha.localeCompare(hb);
+      });
 
     const agendamentosDia = agendamentosFiltrados
       .filter((a) => (normalizarDataIso(a.data_agendamento) || a.data_agendamento) === selectedDate)
@@ -406,7 +469,117 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
       eventosTotalDia,
       outrosTotalDia
     };
-  }, [selectedDate, todayIso, dayDataMap, agendamentosFiltrados]);
+  }, [selectedDate, todayIso, dayDataMap, agendamentosFiltrados, tarefasFiltradas]);
+
+  // Opções de filtro por horário no Painel do Dia Selecionado
+  const dayHoraOptions = useMemo(() => {
+    const items: { key: string; label: string; count: number; vagasLivres?: number }[] = [];
+
+    if (dayDetailTab === 'eventos') {
+      const map = new Map<
+        string,
+        { key: string; label: string; count: number; vagasLivres: number }
+      >();
+
+      for (const agd of selectedDayInfo.agendamentosDia) {
+        const hi = normalizarHoraHHMM(agd.hora_inicio) || agd.hora_inicio;
+        if (!hi) continue;
+        const hf = normalizarHoraHHMM(agd.hora_fim) || agd.hora_fim;
+        const label = hf && hf !== hi ? `${hi}–${hf}` : hi;
+        const cur = map.get(hi) || { key: hi, label, count: 0, vagasLivres: 0 };
+        cur.count += 1;
+        map.set(hi, cur);
+      }
+
+      for (const ev of selectedDayInfo.eventosComAgendaNoDia) {
+        const slots = storage.getDisponibilidade(ev.id_evento, selectedDate);
+        for (const s of slots) {
+          const hi = normalizarHoraHHMM(s.hora_inicio) || s.hora_inicio;
+          if (!hi) continue;
+          const hf = normalizarHoraHHMM(s.hora_fim) || s.hora_fim;
+          const label = hf && hf !== hi ? `${hi}–${hf}` : hi;
+          const cur = map.get(hi) || { key: hi, label, count: 0, vagasLivres: 0 };
+          cur.vagasLivres += s.vagas_restantes;
+          map.set(hi, cur);
+        }
+      }
+
+      items.push(...Array.from(map.values()).sort((a, b) => a.key.localeCompare(b.key)));
+    } else if (dayDetailTab === 'tarefas') {
+      const map = new Map<string, number>();
+      let semHora = 0;
+      for (const t of selectedDayInfo.tarefasDia) {
+        const h = t.hora ? normalizarHoraHHMM(t.hora) || t.hora : '';
+        if (h) {
+          map.set(h, (map.get(h) || 0) + 1);
+        } else {
+          semHora += 1;
+        }
+      }
+      Array.from(map.entries())
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .forEach(([h, count]) => items.push({ key: h, label: h, count }));
+      if (semHora > 0) {
+        items.push({ key: 'NO_TIME', label: 'Sem horário', count: semHora });
+      }
+    } else if (dayDetailTab === 'outros') {
+      const map = new Map<string, { label: string; count: number }>();
+      for (const blk of selectedDayInfo.bloqueiosDia) {
+        const key = blk.hora_inicio || 'ALL_DAY';
+        const label = key === 'ALL_DAY' ? 'Dia Inteiro' : normalizarHoraHHMM(key) || key;
+        const cur = map.get(key) || { label, count: 0 };
+        cur.count += 1;
+        map.set(key, cur);
+      }
+      if (selectedDayInfo.followupsDia.length > 0) {
+        map.set('FOLLOWUP', {
+          label: 'Follow-up CRM',
+          count: selectedDayInfo.followupsDia.length
+        });
+      }
+      Array.from(map.entries())
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .forEach(([key, val]) => items.push({ key, label: val.label, count: val.count }));
+    }
+
+    return items;
+  }, [dayDetailTab, selectedDayInfo, selectedDate, refreshKey]);
+
+  const tarefasDiaFiltradas = useMemo(() => {
+    if (dayHoraFilter === 'ALL') return selectedDayInfo.tarefasDia;
+    if (dayHoraFilter === 'NO_TIME') return selectedDayInfo.tarefasDia.filter((t) => !t.hora);
+    return selectedDayInfo.tarefasDia.filter(
+      (t) => (t.hora ? normalizarHoraHHMM(t.hora) || t.hora : '') === dayHoraFilter
+    );
+  }, [selectedDayInfo.tarefasDia, dayHoraFilter]);
+
+  const agendamentosDiaFiltrados = useMemo(() => {
+    if (dayHoraFilter === 'ALL') return selectedDayInfo.agendamentosDia;
+    return selectedDayInfo.agendamentosDia.filter(
+      (agd) => (normalizarHoraHHMM(agd.hora_inicio) || agd.hora_inicio) === dayHoraFilter
+    );
+  }, [selectedDayInfo.agendamentosDia, dayHoraFilter]);
+
+  const eventosComAgendaNoDiaFiltrados = useMemo(() => {
+    if (dayHoraFilter === 'ALL') return selectedDayInfo.eventosComAgendaNoDia;
+    return selectedDayInfo.eventosComAgendaNoDia.filter((ev) =>
+      storage
+        .getDisponibilidade(ev.id_evento, selectedDate)
+        .some((s) => (normalizarHoraHHMM(s.hora_inicio) || s.hora_inicio) === dayHoraFilter)
+    );
+  }, [selectedDayInfo.eventosComAgendaNoDia, selectedDate, dayHoraFilter, refreshKey]);
+
+  const followupsDiaFiltrados = useMemo(() => {
+    if (dayHoraFilter === 'ALL' || dayHoraFilter === 'FOLLOWUP') {
+      return selectedDayInfo.followupsDia;
+    }
+    return [];
+  }, [selectedDayInfo.followupsDia, dayHoraFilter]);
+
+  const bloqueiosDiaFiltrados = useMemo(() => {
+    if (dayHoraFilter === 'ALL') return selectedDayInfo.bloqueiosDia;
+    return selectedDayInfo.bloqueiosDia.filter((blk) => blk.hora_inicio === dayHoraFilter);
+  }, [selectedDayInfo.bloqueiosDia, dayHoraFilter]);
 
   // Navegação de mês/ano
   const handleChangeMonthYear = (newYear: number, newMonth: number) => {
@@ -439,11 +612,22 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     }
   };
 
-  // Ações de Tarefa
+  const requestConfirm = (cfg: ConfirmDialogState) => {
+    setConfirmDialog(cfg);
+  };
+
+  // Ações de Tarefa (com Popup de Confirmação)
   const openNewTaskModal = (defaultDate?: string) => {
     setEditingTaskId(null);
     setTaskTitulo('');
     setTaskData(defaultDate || selectedDate || todayIso);
+    setTaskHora(
+      dayDetailTab === 'tarefas' &&
+        dayHoraFilter !== 'ALL' &&
+        dayHoraFilter !== 'NO_TIME'
+        ? dayHoraFilter
+        : ''
+    );
     setTaskResponsavelId(
       selectedResponsavelId !== 'ALL'
         ? selectedResponsavelId
@@ -459,6 +643,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     setEditingTaskId(t.id_tarefa);
     setTaskTitulo(t.titulo);
     setTaskData(normalizarDataIso(t.data_vencimento) || todayIso);
+    setTaskHora(t.hora ? normalizarHoraHHMM(t.hora) || t.hora : '');
     setTaskResponsavelId(t.responsavel_id || 'USR-001');
     setTaskLeadId(t.id_lead || '');
     setTaskDescricao(t.descricao || '');
@@ -476,24 +661,88 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
       setTaskError('Selecione a data da tarefa.');
       return;
     }
-    storage.saveTarefa({
-      id_tarefa: editingTaskId || undefined,
-      titulo: taskTitulo.trim(),
-      data_vencimento: taskData,
-      responsavel_id: taskResponsavelId || 'USR-001',
-      id_lead: taskLeadId || undefined,
-      descricao: taskDescricao.trim() || undefined
+    const tituloTrim = taskTitulo.trim();
+    const horaNorm = taskHora.trim() ? normalizarHoraHHMM(taskHora.trim()) || taskHora.trim() : '';
+    const isEdit = Boolean(editingTaskId);
+    requestConfirm({
+      title: isEdit ? 'Confirmar edição da tarefa?' : 'Confirmar criação da tarefa?',
+      description: isEdit
+        ? `Deseja salvar as alterações na tarefa "${tituloTrim}" para ${formatarDataBR(taskData)}${horaNorm ? ` às ${horaNorm}` : ''}?`
+        : `Deseja criar a tarefa "${tituloTrim}" para ${formatarDataBR(taskData)}${horaNorm ? ` às ${horaNorm}` : ''}?`,
+      confirmLabel: isEdit ? 'Salvar Alterações' : 'Criar Tarefa',
+      variant: 'primary',
+      onConfirm: () => {
+        storage.saveTarefa({
+          id_tarefa: editingTaskId || undefined,
+          titulo: tituloTrim,
+          data_vencimento: taskData,
+          hora: horaNorm,
+          responsavel_id: taskResponsavelId || 'USR-001',
+          id_lead: taskLeadId || undefined,
+          descricao: taskDescricao.trim() || undefined
+        });
+        setSelectedDate(taskData);
+        const dt = parseIsoDateSafe(taskData);
+        setViewYear(dt.getFullYear());
+        setViewMonth(dt.getMonth());
+        setTaskModalOpen(false);
+        setRefreshKey((k) => k + 1);
+      }
     });
-    setSelectedDate(taskData);
-    const dt = parseIsoDateSafe(taskData);
-    setViewYear(dt.getFullYear());
-    setViewMonth(dt.getMonth());
-    setTaskModalOpen(false);
-    setRefreshKey((k) => k + 1);
   };
 
-  // Ação de Bloqueio Rápido
+  const handleToggleTaskConfirm = (t: TarefaEntity) => {
+    const actionText = t.cancelada
+      ? 'Reabrir tarefa cancelada?'
+      : t.concluida
+      ? 'Reabrir tarefa concluída?'
+      : 'Concluir tarefa?';
+    const descText = t.cancelada
+      ? `A tarefa "${t.titulo}" voltará a ficar pendente na agenda.`
+      : t.concluida
+      ? `A tarefa "${t.titulo}" será marcada novamente como pendente.`
+      : `Confirmar que a tarefa "${t.titulo}" foi realizada?`;
+    requestConfirm({
+      title: actionText,
+      description: descText,
+      confirmLabel: t.concluida || t.cancelada ? 'Reabrir Tarefa' : 'Marcar Concluída',
+      variant: t.concluida || t.cancelada ? 'primary' : 'success',
+      onConfirm: () => {
+        storage.toggleTarefaConcluida(t.id_tarefa);
+        setRefreshKey((k) => k + 1);
+      }
+    });
+  };
+
+  const handleCancelTaskConfirm = (t: TarefaEntity) => {
+    requestConfirm({
+      title: 'Cancelar tarefa?',
+      description: `Deseja cancelar a tarefa "${t.titulo}" (${formatarDataBR(t.data_vencimento)})?`,
+      confirmLabel: 'Confirmar Cancelamento',
+      variant: 'warning',
+      onConfirm: () => {
+        storage.cancelTarefa(t.id_tarefa);
+        setRefreshKey((k) => k + 1);
+      }
+    });
+  };
+
+  const handleDeleteTaskConfirm = (t: TarefaEntity) => {
+    requestConfirm({
+      title: 'Excluir tarefa definitivamente?',
+      description: `Tem certeza que deseja excluir a tarefa "${t.titulo}"? Essa ação não pode ser desfeita.`,
+      confirmLabel: 'Excluir Tarefa',
+      variant: 'danger',
+      onConfirm: () => {
+        storage.deleteTarefa(t.id_tarefa);
+        setRefreshKey((k) => k + 1);
+      }
+    });
+  };
+
+  // Ações de Bloqueio (Outros) com Popup de Confirmação
   const openQuickBlockModal = () => {
+    setEditingBlockId(null);
     setBlockEventoId('*');
     setBlockData(selectedDate || todayIso);
     setBlockHora('ALL_DAY');
@@ -501,16 +750,324 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     setBlockModalOpen(true);
   };
 
+  const openEditBlockModal = (blk: BloqueioEntity) => {
+    setEditingBlockId(blk.id_bloqueio);
+    setBlockEventoId(blk.id_evento || '*');
+    setBlockData(normalizarDataIso(blk.data) || selectedDate || todayIso);
+    setBlockHora(blk.hora_inicio === 'ALL_DAY' ? 'ALL_DAY' : (normalizarHoraHHMM(blk.hora_inicio) || blk.hora_inicio));
+    setBlockMotivo(blk.motivo || '');
+    setBlockModalOpen(true);
+  };
+
   const handleSaveQuickBlock = (e: React.FormEvent) => {
     e.preventDefault();
-    storage.toggleSlotBlock(
-      blockEventoId || '*',
-      blockData || selectedDate,
-      blockHora || 'ALL_DAY',
-      blockMotivo.trim() || 'Bloqueio administrativo pela Agenda'
-    );
-    setBlockModalOpen(false);
-    setRefreshKey((k) => k + 1);
+    const targetData = blockData || selectedDate;
+    const isEdit = Boolean(editingBlockId);
+    const scopeLabel = blockHora === 'ALL_DAY' ? 'Dia Inteiro' : `Horário ${blockHora}`;
+    requestConfirm({
+      title: isEdit ? 'Confirmar edição do bloqueio?' : 'Confirmar bloqueio de agenda?',
+      description: isEdit
+        ? `Salvar alterações no bloqueio de ${formatarDataBR(targetData)} (${scopeLabel})?`
+        : `Bloquear ${formatarDataBR(targetData)} (${scopeLabel}) para novos agendamentos?`,
+      confirmLabel: isEdit ? 'Salvar Alterações' : 'Confirmar Bloqueio',
+      variant: 'warning',
+      onConfirm: () => {
+        storage.saveBloqueio({
+          id_bloqueio: editingBlockId || undefined,
+          id_evento: blockEventoId || '*',
+          data: targetData,
+          hora_inicio: blockHora || 'ALL_DAY',
+          motivo: blockMotivo.trim() || 'Bloqueio administrativo pela Agenda'
+        });
+        setBlockModalOpen(false);
+        setEditingBlockId(null);
+        setRefreshKey((k) => k + 1);
+      }
+    });
+  };
+
+  const handleConcluirOrDeleteBloqueioConfirm = (blk: BloqueioEntity, mode: 'concluir' | 'cancelar' | 'excluir') => {
+    const scopeLabel = blk.hora_inicio === 'ALL_DAY' ? 'Dia Inteiro' : `Horário ${blk.hora_inicio}`;
+    const titles = {
+      concluir: 'Liberar / concluir bloqueio?',
+      cancelar: 'Cancelar bloqueio de horário?',
+      excluir: 'Excluir bloqueio definitivamente?'
+    };
+    const descs = {
+      concluir: `O bloqueio de ${formatarDataBR(blk.data)} (${scopeLabel}) será encerrado e o horário ficará disponível novamente.`,
+      cancelar: `Deseja cancelar o bloqueio de ${formatarDataBR(blk.data)} (${scopeLabel})?`,
+      excluir: `Tem certeza que deseja excluir o bloqueio de ${formatarDataBR(blk.data)} (${scopeLabel})?`
+    };
+    const labels = {
+      concluir: 'Liberar Horário',
+      cancelar: 'Cancelar Bloqueio',
+      excluir: 'Excluir Bloqueio'
+    };
+    requestConfirm({
+      title: titles[mode],
+      description: descs[mode],
+      confirmLabel: labels[mode],
+      variant: mode === 'concluir' ? 'success' : mode === 'cancelar' ? 'warning' : 'danger',
+      onConfirm: () => {
+        storage.deleteBloqueio(blk.id_bloqueio);
+        setRefreshKey((k) => k + 1);
+      }
+    });
+  };
+
+  // Ações de Follow-up CRM (Outros) com Popup de Confirmação
+  const openEditFollowupModal = (card: CrmOportunidadeEntity) => {
+    setEditingFollowup(card);
+    setFollowupTitulo(card.titulo);
+    setFollowupData(normalizarDataIso(card.data_proximo_followup || '') || selectedDate || todayIso);
+    setFollowupEstagio(card.estagio);
+    setFollowupResponsavelId(card.responsavel_id || 'USR-001');
+    setFollowupObs('');
+  };
+
+  const handleSaveFollowupEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingFollowup) return;
+    const card = editingFollowup;
+    const leadNome = leadById.get(card.id_lead)?.nome || followupTitulo || card.titulo;
+    requestConfirm({
+      title: 'Confirmar alterações no Follow-up?',
+      description: `Deseja atualizar o follow-up de "${leadNome}" para ${followupData ? formatarDataBR(followupData) : 'sem data'} (Estágio: ${followupEstagio})?`,
+      confirmLabel: 'Salvar Alterações',
+      variant: 'primary',
+      onConfirm: () => {
+        storage.updateCrmFollowup(card.id_oportunidade, {
+          titulo: followupTitulo.trim() || card.titulo,
+          data_proximo_followup: followupData,
+          estagio: followupEstagio,
+          responsavel_id: followupResponsavelId,
+          observacao: followupObs.trim() || undefined
+        });
+        setEditingFollowup(null);
+        setRefreshKey((k) => k + 1);
+      }
+    });
+  };
+
+  const handleConcluirFollowupConfirm = (card: CrmOportunidadeEntity) => {
+    const leadNome = leadById.get(card.id_lead)?.nome || card.titulo;
+    requestConfirm({
+      title: 'Concluir Follow-up do CRM?',
+      description: `Marcar o follow-up de "${leadNome}" como concluído? Ele sairá desta data na agenda e ficará registrado no histórico do CRM.`,
+      confirmLabel: 'Concluir Follow-up',
+      variant: 'success',
+      onConfirm: () => {
+        storage.concluirFollowupCrm(card.id_oportunidade);
+        setRefreshKey((k) => k + 1);
+      }
+    });
+  };
+
+  const handleCancelarFollowupConfirm = (card: CrmOportunidadeEntity) => {
+    const leadNome = leadById.get(card.id_lead)?.nome || card.titulo;
+    requestConfirm({
+      title: 'Cancelar oportunidade / follow-up?',
+      description: `Deseja mover "${leadNome}" para CANCELADO no CRM? Caso haja um agendamento vinculado, ele também será cancelado.`,
+      confirmLabel: 'Confirmar Cancelamento',
+      variant: 'warning',
+      onConfirm: () => {
+        storage.updateCrmStage(card.id_oportunidade, 'CANCELADO', {
+          descricao: 'Cancelado pela Agenda (Outros)'
+        });
+        setRefreshKey((k) => k + 1);
+      }
+    });
+  };
+
+  const handleExcluirFollowupConfirm = (card: CrmOportunidadeEntity) => {
+    const leadNome = leadById.get(card.id_lead)?.nome || card.titulo;
+    requestConfirm({
+      title: 'Excluir card do CRM?',
+      description: `Tem certeza que deseja excluir "${leadNome}" do CRM e remover este follow-up da agenda? Essa ação não pode ser desfeita.`,
+      confirmLabel: 'Excluir Definitivamente',
+      variant: 'danger',
+      onConfirm: () => {
+        storage.deleteCrmOpportunity(card.id_oportunidade);
+        setRefreshKey((k) => k + 1);
+      }
+    });
+  };
+
+  // Ações de Agendamentos com Popup de Confirmação
+  const getStatusLabelPt = (s: StatusAgendamento) => {
+    switch (s) {
+      case 'CONFIRMADO':
+        return 'Agendado';
+      case 'REALIZADO':
+        return 'Realizado';
+      case 'NO_SHOW':
+        return 'Não Compareceu';
+      case 'CANCELADO':
+        return 'Cancelado';
+      default:
+        return s;
+    }
+  };
+
+  const handleAgendamentoStatusConfirm = (agd: AgendamentoEntity, novoStatus: StatusAgendamento) => {
+    if (agd.status === novoStatus) return;
+    const leadNome = leadById.get(agd.id_lead)?.nome || agd.protocolo;
+    const variant =
+      novoStatus === 'REALIZADO'
+        ? 'success'
+        : novoStatus === 'CANCELADO'
+        ? 'warning'
+        : 'primary';
+    requestConfirm({
+      title:
+        novoStatus === 'CANCELADO'
+          ? 'Cancelar agendamento?'
+          : novoStatus === 'REALIZADO'
+          ? 'Concluir atendimento (Realizado)?'
+          : `Alterar status para "${getStatusLabelPt(novoStatus)}"?`,
+      description:
+        novoStatus === 'CANCELADO'
+          ? `Deseja cancelar o agendamento de "${leadNome}" (${formatarDataBR(agd.data_agendamento)} às ${normalizarHoraHHMM(agd.hora_inicio) || agd.hora_inicio})? A vaga será liberada.`
+          : `Confirmar mudança de status de "${leadNome}" (${agd.protocolo}) de "${getStatusLabelPt(agd.status)}" para "${getStatusLabelPt(novoStatus)}"?`,
+      confirmLabel:
+        novoStatus === 'CANCELADO'
+          ? 'Confirmar Cancelamento'
+          : novoStatus === 'REALIZADO'
+          ? 'Marcar Realizado'
+          : 'Confirmar Alteração',
+      variant,
+      onConfirm: () => {
+        storage.updateAgendamentoStatus(
+          agd.id_agendamento,
+          novoStatus,
+          novoStatus === 'CANCELADO' ? 'Cancelado administrativamente pela Agenda' : undefined
+        );
+        setRefreshKey((k) => k + 1);
+      }
+    });
+  };
+
+  const openEditAgdModal = (agd: AgendamentoEntity) => {
+    setEditingAgd(agd);
+    setAgdEditData(normalizarDataIso(agd.data_agendamento) || todayIso);
+    setAgdEditHoraInicio(normalizarHoraHHMM(agd.hora_inicio) || '09:00');
+    setAgdEditHoraFim(normalizarHoraHHMM(agd.hora_fim) || normalizarHoraHHMM(agd.hora_inicio) || '10:00');
+    setAgdEditStatus(agd.status);
+  };
+
+  const handleSaveAgdEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAgd) return;
+    const agd = editingAgd;
+    const leadNome = leadById.get(agd.id_lead)?.nome || agd.protocolo;
+    requestConfirm({
+      title: 'Confirmar alteração no agendamento?',
+      description: `Atualizar o agendamento de "${leadNome}" (${agd.protocolo}) para ${formatarDataBR(agdEditData)} às ${agdEditHoraInicio} (${getStatusLabelPt(agdEditStatus)})?`,
+      confirmLabel: 'Salvar Alterações',
+      variant: agdEditStatus === 'CANCELADO' ? 'warning' : 'primary',
+      onConfirm: () => {
+        storage.updateAgendamentoDetails(agd.id_agendamento, {
+          data_agendamento: agdEditData,
+          hora_inicio: agdEditHoraInicio,
+          hora_fim: agdEditHoraFim,
+          status: agdEditStatus
+        });
+        setEditingAgd(null);
+        setRefreshKey((k) => k + 1);
+      }
+    });
+  };
+
+  const handleDeleteAgdConfirm = (agd: AgendamentoEntity) => {
+    const leadNome = leadById.get(agd.id_lead)?.nome || agd.protocolo;
+    requestConfirm({
+      title: 'Excluir agendamento definitivamente?',
+      description: `Tem certeza que deseja excluir o agendamento de "${leadNome}" (${formatarDataBR(agd.data_agendamento)} · ${agd.protocolo})? Essa ação não pode ser desfeita.`,
+      confirmLabel: 'Excluir Agendamento',
+      variant: 'danger',
+      onConfirm: () => {
+        storage.deleteAgendamento(agd.id_agendamento);
+        setRefreshKey((k) => k + 1);
+      }
+    });
+  };
+
+  // Ações de Eventos com Popup de Confirmação
+  const handleEventoStatusConfirm = (ev: EventoEntity, targetStatus: StatusEvento) => {
+    if (ev.status === targetStatus) return;
+    const configByStatus: Record<
+      StatusEvento,
+      {
+        title: string;
+        desc: string;
+        label: string;
+        variant: ConfirmDialogState['variant'];
+        agendaAtiva: boolean;
+        motivo: 'AGENDA_FECHADA' | 'ENCERRADO';
+      }
+    > = {
+      ENCERRADO: {
+        title: 'Concluir / Encerrar evento?',
+        desc: `O evento "${ev.nome}" será marcado como ENCERRADO e a página pública fechará para novos agendamentos.`,
+        label: 'Encerrar Evento',
+        variant: 'success',
+        agendaAtiva: false,
+        motivo: 'ENCERRADO'
+      },
+      PAUSADO: {
+        title: 'Cancelar / Pausar evento?',
+        desc: `O evento "${ev.nome}" ficará PAUSADO e indisponível para novos agendamentos públicos até ser reativado.`,
+        label: 'Pausar / Cancelar',
+        variant: 'warning',
+        agendaAtiva: false,
+        motivo: 'AGENDA_FECHADA'
+      },
+      PUBLICADO: {
+        title: 'Reativar / Publicar evento?',
+        desc: `O evento "${ev.nome}" voltará a ficar PUBLICADO e aberto para novos agendamentos na página pública.`,
+        label: 'Publicar Evento',
+        variant: 'primary',
+        agendaAtiva: true,
+        motivo: 'AGENDA_FECHADA'
+      },
+      RASCUNHO: {
+        title: 'Mover evento para Rascunho?',
+        desc: `O evento "${ev.nome}" voltará para Rascunho e sairá da página pública.`,
+        label: 'Confirmar',
+        variant: 'warning',
+        agendaAtiva: false,
+        motivo: 'AGENDA_FECHADA'
+      }
+    };
+
+    const info = configByStatus[targetStatus];
+    requestConfirm({
+      title: info.title,
+      description: info.desc,
+      confirmLabel: info.label,
+      variant: info.variant,
+      onConfirm: () => {
+        storage.updateEventoPublicConfig(ev.id_evento, {
+          status: targetStatus,
+          agenda_publica_ativa: info.agendaAtiva,
+          motivo_indisponivel: info.motivo
+        });
+        setRefreshKey((k) => k + 1);
+      }
+    });
+  };
+
+  const handleDeleteEventoConfirm = (ev: EventoEntity) => {
+    requestConfirm({
+      title: 'Excluir evento definitivamente?',
+      description: `Tem certeza que deseja excluir o evento "${ev.nome}" junto com seus horários e formulário? Essa ação não pode ser desfeita.`,
+      confirmLabel: 'Excluir Evento',
+      variant: 'danger',
+      onConfirm: () => {
+        storage.deleteEvento(ev.id_evento);
+        setRefreshKey((k) => k + 1);
+      }
+    });
   };
 
   // Contagens para o switcher superior
@@ -519,11 +1076,24 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     [agendamentosFiltrados]
   );
   const totalTarefasPendentes = useMemo(
-    () => tarefasFiltradas.filter((t) => !t.concluida).length,
+    () => tarefasFiltradas.filter((t) => !t.concluida && !t.cancelada).length,
     [tarefasFiltradas]
   );
   const calendarHeaderCount =
     monthSummary.evCount + monthSummary.tarCount + monthSummary.outCount;
+
+  // Opções de horário na sub-aba Agendamentos
+  const agendamentoHoraOptions = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const agd of agendamentosFiltrados) {
+      const hi = normalizarHoraHHMM(agd.hora_inicio) || agd.hora_inicio;
+      if (!hi) continue;
+      map.set(hi, (map.get(hi) || 0) + 1);
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([hora, count]) => ({ hora, count }));
+  }, [agendamentosFiltrados]);
 
   // Lista filtrada para a sub-aba Agendamentos
   const listaAgendamentosSubTab = useMemo(() => {
@@ -534,6 +1104,10 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
           return false;
         }
         if (agendamentoEventoFilter !== 'ALL' && agd.id_evento !== agendamentoEventoFilter) {
+          return false;
+        }
+        const hi = normalizarHoraHHMM(agd.hora_inicio) || agd.hora_inicio;
+        if (agendamentoHoraFilter !== 'ALL' && hi !== agendamentoHoraFilter) {
           return false;
         }
         if (!q) return true;
@@ -563,18 +1137,49 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
     agendamentoBusca,
     agendamentoStatusFilter,
     agendamentoEventoFilter,
+    agendamentoHoraFilter,
     leadById,
     eventoById
   ]);
+
+  // Opções de horário na sub-aba Tarefas
+  const tarefaHoraOptions = useMemo(() => {
+    const map = new Map<string, number>();
+    let semHora = 0;
+    for (const t of tarefasFiltradas) {
+      const h = t.hora ? normalizarHoraHHMM(t.hora) || t.hora : '';
+      if (h) {
+        map.set(h, (map.get(h) || 0) + 1);
+      } else {
+        semHora += 1;
+      }
+    }
+    const list = Array.from(map.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([hora, count]) => ({ key: hora, label: hora, count }));
+    if (semHora > 0) {
+      list.push({ key: 'NO_TIME', label: 'Sem horário', count: semHora });
+    }
+    return list;
+  }, [tarefasFiltradas]);
 
   // Lista filtrada para a sub-aba Tarefas
   const listaTarefasSubTab = useMemo(() => {
     const q = tarefaBusca.trim().toLowerCase();
     return tarefasFiltradas
       .filter((t) => {
-        if (tarefaFilter === 'PENDENTES' && t.concluida) return false;
+        if (tarefaFilter === 'PENDENTES' && (t.concluida || t.cancelada)) return false;
         if (tarefaFilter === 'CONCLUIDAS' && !t.concluida) return false;
-        if (tarefaFilter === 'ATRASADAS' && (t.concluida || t.data_vencimento >= todayIso)) {
+        if (tarefaFilter === 'CANCELADAS' && !t.cancelada) return false;
+        if (tarefaFilter === 'ATRASADAS' && (t.concluida || t.cancelada || t.data_vencimento >= todayIso)) {
+          return false;
+        }
+        if (tarefaHoraFilter === 'NO_TIME' && t.hora) return false;
+        if (
+          tarefaHoraFilter !== 'ALL' &&
+          tarefaHoraFilter !== 'NO_TIME' &&
+          (t.hora ? normalizarHoraHHMM(t.hora) || t.hora : '') !== tarefaHoraFilter
+        ) {
           return false;
         }
         if (!q) return true;
@@ -583,10 +1188,14 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
         return hay.includes(q);
       })
       .sort((a, b) => {
-        if (a.concluida !== b.concluida) return a.concluida ? 1 : -1;
-        return (a.data_vencimento || '').localeCompare(b.data_vencimento || '');
+        const rankA = a.cancelada ? 2 : a.concluida ? 1 : 0;
+        const rankB = b.cancelada ? 2 : b.concluida ? 1 : 0;
+        if (rankA !== rankB) return rankA - rankB;
+        const da = `${a.data_vencimento || ''} ${a.hora || '99:99'}`;
+        const db = `${b.data_vencimento || ''} ${b.hora || '99:99'}`;
+        return da.localeCompare(db);
       });
-  }, [tarefasFiltradas, tarefaFilter, tarefaBusca, todayIso, leadById]);
+  }, [tarefasFiltradas, tarefaFilter, tarefaHoraFilter, tarefaBusca, todayIso, leadById]);
 
   const yearOptions = useMemo(() => {
     const base = todayDate.getFullYear();
@@ -1070,18 +1679,85 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
 
             {/* Corpo do Dia Selecionado */}
             <div className="p-5 flex-1 flex flex-col gap-4 overflow-y-auto max-h-[560px]">
+              {/* BARRA DE FILTRO DE HORÁRIO DO DIA */}
+              {dayHoraOptions.length > 0 && (
+                <div className="bg-neutral-50 dark:bg-neutral-950 border border-neutral-200/80 dark:border-neutral-800 rounded-xl p-2.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-neutral-600 dark:text-neutral-300 flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-orange-500" />
+                      <span>Filtrar por Horário</span>
+                    </span>
+                    {dayHoraFilter !== 'ALL' && (
+                      <button
+                        type="button"
+                        onClick={() => setDayHoraFilter('ALL')}
+                        className="text-[11px] font-semibold text-orange-600 dark:text-orange-400 hover:underline cursor-pointer"
+                      >
+                        Limpar filtro
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDayHoraFilter('ALL')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
+                        dayHoraFilter === 'ALL'
+                          ? 'bg-orange-600 text-white font-semibold shadow-xs'
+                          : 'bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 text-neutral-600 dark:text-neutral-300 hover:border-orange-300'
+                      }`}
+                    >
+                      Todos
+                    </button>
+                    {dayHoraOptions.map((opt) => {
+                      const active = dayHoraFilter === opt.key;
+                      return (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => setDayHoraFilter(active ? 'ALL' : opt.key)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-mono transition-colors flex items-center gap-1.5 cursor-pointer ${
+                            active
+                              ? 'bg-orange-600 text-white font-semibold shadow-xs'
+                              : 'bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-200 hover:border-orange-300'
+                          }`}
+                        >
+                          <span>{opt.label}</span>
+                          <span
+                            className={`px-1 py-0.2 rounded text-[10px] font-bold ${
+                              active
+                                ? 'bg-white/20 text-white'
+                                : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'
+                            }`}
+                          >
+                            {opt.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {/* SUB-ABA TAREFAS DO DIA */}
               {dayDetailTab === 'tarefas' && (
                 <>
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs text-neutral-500 dark:text-neutral-400">
                       <strong className="text-neutral-800 dark:text-neutral-200 font-mono tabular-nums">
-                        {selectedDayInfo.tarefasDia.length}
+                        {tarefasDiaFiltradas.length}
                       </strong>{' '}
                       tarefa(s) em{' '}
                       <span className="font-semibold text-neutral-800 dark:text-neutral-200 font-mono">
                         {formatarDataBR(selectedDate)}
                       </span>
+                      {dayHoraFilter !== 'ALL' && (
+                        <span className="text-orange-600 dark:text-orange-400 font-semibold">
+                          {' '}
+                          · {dayHoraFilter === 'NO_TIME' ? 'Sem horário' : `às ${dayHoraFilter}`}
+                        </span>
+                      )}
                     </span>
 
                     <button
@@ -1094,56 +1770,87 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                     </button>
                   </div>
 
-                  {selectedDayInfo.tarefasDia.length === 0 ? (
+                  {tarefasDiaFiltradas.length === 0 ? (
                     <div className="flex-1 min-h-[240px] border-2 border-dashed border-neutral-200 dark:border-neutral-800 rounded-2xl p-6 flex flex-col items-center justify-center text-center gap-2">
                       <ListTodo className="w-7 h-7 text-neutral-300 dark:text-neutral-600 mb-1" />
                       <p className="text-sm font-semibold text-neutral-700 dark:text-neutral-300">
-                        Nenhuma tarefa para este dia
+                        {dayHoraFilter !== 'ALL'
+                          ? 'Nenhuma tarefa neste horário'
+                          : 'Nenhuma tarefa para este dia'}
                       </p>
                       <p className="text-xs text-neutral-400 dark:text-neutral-500 max-w-xs">
-                        Clique em Nova Tarefa para agendar um acompanhamento nesta data.
+                        {dayHoraFilter !== 'ALL'
+                          ? 'Limpe o filtro de horário acima para ver todas as tarefas desta data.'
+                          : 'Clique em Nova Tarefa para agendar um acompanhamento nesta data.'}
                       </p>
                     </div>
                   ) : (
                     <div className="space-y-2.5">
-                      {selectedDayInfo.tarefasDia.map((t) => {
+                      {tarefasDiaFiltradas.map((t) => {
                         const lead = t.id_lead ? leadById.get(t.id_lead) : undefined;
                         const respNome = userById.get(t.responsavel_id) || 'Equipe';
+                        const horaTarefa = t.hora ? normalizarHoraHHMM(t.hora) || t.hora : '';
+                        const criadaEmFmt = formatarCriadoEmBR(t.criada_em);
                         return (
                           <div
                             key={t.id_tarefa}
                             className={`p-3.5 rounded-xl border transition-all flex items-start justify-between gap-3 ${
-                              t.concluida
-                                ? 'bg-emerald-50/40 dark:bg-emerald-950/15 border-emerald-200/80 dark:border-emerald-900/50 opacity-80'
+                              t.cancelada
+                                ? 'bg-rose-50/40 dark:bg-rose-950/15 border-rose-200/80 dark:border-rose-900/50 opacity-80'
+                                : t.concluida
+                                ? 'bg-emerald-50/40 dark:bg-emerald-950/15 border-emerald-200/80 dark:border-emerald-900/50 opacity-85'
                                 : 'bg-neutral-50/70 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800'
                             }`}
                           >
                             <div className="flex items-start gap-2.5 min-w-0">
                               <button
                                 type="button"
-                                onClick={() => {
-                                  storage.toggleTarefaConcluida(t.id_tarefa);
-                                  setRefreshKey((k) => k + 1);
-                                }}
-                                title={t.concluida ? 'Reabrir tarefa' : 'Marcar como concluída'}
+                                onClick={() => handleToggleTaskConfirm(t)}
+                                title={
+                                  t.cancelada
+                                    ? 'Reabrir tarefa cancelada'
+                                    : t.concluida
+                                    ? 'Reabrir tarefa'
+                                    : 'Concluir tarefa'
+                                }
                                 className="mt-0.5 text-neutral-400 hover:text-emerald-600 cursor-pointer shrink-0"
                               >
-                                {t.concluida ? (
+                                {t.cancelada ? (
+                                  <Ban className="w-4 h-4 text-rose-500" />
+                                ) : t.concluida ? (
                                   <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                                 ) : (
                                   <Circle className="w-4 h-4 text-amber-500" />
                                 )}
                               </button>
                               <div className="min-w-0 space-y-1">
-                                <p
-                                  className={`text-xs font-semibold ${
-                                    t.concluida
-                                      ? 'line-through text-neutral-500 dark:text-neutral-400'
-                                      : 'text-neutral-900 dark:text-white'
-                                  }`}
-                                >
-                                  {t.titulo}
-                                </p>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <p
+                                    className={`text-xs font-semibold ${
+                                      t.concluida || t.cancelada
+                                        ? 'line-through text-neutral-500 dark:text-neutral-400'
+                                        : 'text-neutral-900 dark:text-white'
+                                    }`}
+                                  >
+                                    {t.titulo}
+                                  </p>
+                                  {horaTarefa && (
+                                    <span className="px-1.5 py-0.5 rounded bg-orange-50 dark:bg-orange-950/50 text-orange-700 dark:text-orange-300 text-[10px] font-mono font-semibold inline-flex items-center gap-1">
+                                      <Clock className="w-2.5 h-2.5" />
+                                      {horaTarefa}
+                                    </span>
+                                  )}
+                                  {t.cancelada && (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-[9px] font-bold uppercase">
+                                      Cancelada
+                                    </span>
+                                  )}
+                                  {t.concluida && !t.cancelada && (
+                                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[9px] font-bold uppercase">
+                                      Concluída
+                                    </span>
+                                  )}
+                                </div>
                                 {t.descricao && (
                                   <p className="text-[11px] text-neutral-500 dark:text-neutral-400 whitespace-pre-line">
                                     {t.descricao}
@@ -1160,10 +1867,23 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                     </span>
                                   )}
                                 </div>
+                                {criadaEmFmt && (
+                                  <p className="text-[10px] text-neutral-400 dark:text-neutral-500 font-mono">
+                                    Criada em {criadaEmFmt}
+                                  </p>
+                                )}
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-1 shrink-0">
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleTaskConfirm(t)}
+                                title={t.concluida || t.cancelada ? 'Reabrir tarefa' : 'Concluir tarefa'}
+                                className="p-1.5 rounded-lg text-neutral-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => openEditTaskModal(t)}
@@ -1172,12 +1892,19 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
                               </button>
+                              {!t.cancelada && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCancelTaskConfirm(t)}
+                                  title="Cancelar tarefa"
+                                  className="p-1.5 rounded-lg text-neutral-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/30 cursor-pointer"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                onClick={() => {
-                                  storage.deleteTarefa(t.id_tarefa);
-                                  setRefreshKey((k) => k + 1);
-                                }}
+                                onClick={() => handleDeleteTaskConfirm(t)}
                                 title="Excluir tarefa"
                                 className="p-1.5 rounded-lg text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
                               >
@@ -1198,12 +1925,18 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs text-neutral-500 dark:text-neutral-400">
                       <strong className="text-neutral-800 dark:text-neutral-200 font-mono tabular-nums">
-                        {selectedDayInfo.agendamentosDia.length}
+                        {agendamentosDiaFiltrados.length}
                       </strong>{' '}
                       agendamento(s) em{' '}
                       <span className="font-semibold text-neutral-800 dark:text-neutral-200 font-mono">
                         {formatarDataBR(selectedDate)}
                       </span>
+                      {dayHoraFilter !== 'ALL' && (
+                        <span className="text-orange-600 dark:text-orange-400 font-semibold">
+                          {' '}
+                          · {dayHoraFilter}
+                        </span>
+                      )}
                     </span>
 
                     <button
@@ -1216,29 +1949,64 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                     </button>
                   </div>
 
-                  {selectedDayInfo.agendamentosDia.length === 0 &&
-                  selectedDayInfo.eventosComAgendaNoDia.length === 0 ? (
+                  {/* Resumo de quem está neste horário quando filtro ativo */}
+                  {dayHoraFilter !== 'ALL' && (
+                    <div className="p-3 rounded-xl bg-orange-50/70 dark:bg-orange-950/25 border border-orange-200/80 dark:border-orange-900/50 space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-orange-800 dark:text-orange-300 flex items-center gap-1.5">
+                          <Users className="w-3.5 h-3.5" />
+                          <span>
+                            Quem está às <span className="font-mono">{dayHoraFilter}</span>
+                          </span>
+                        </span>
+                        <span className="text-[11px] font-mono font-bold text-orange-700 dark:text-orange-300">
+                          {agendamentosDiaFiltrados.length} pessoa(s)
+                        </span>
+                      </div>
+                      {agendamentosDiaFiltrados.length > 0 ? (
+                        <p className="text-[11px] text-orange-900/80 dark:text-orange-200/80">
+                          {agendamentosDiaFiltrados
+                            .map((a) => leadById.get(a.id_lead)?.nome || a.protocolo)
+                            .join(', ')}
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-orange-800/75 dark:text-orange-200/70">
+                          Nenhuma pessoa agendada ainda neste horário.
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {agendamentosDiaFiltrados.length === 0 &&
+                  eventosComAgendaNoDiaFiltrados.length === 0 ? (
                     <div className="flex-1 min-h-[240px] border-2 border-dashed border-neutral-200 dark:border-neutral-800 rounded-2xl p-6 flex flex-col items-center justify-center text-center gap-2">
                       <Calendar className="w-7 h-7 text-neutral-300 dark:text-neutral-600 mb-1" />
                       <p className="text-sm font-semibold text-neutral-700 dark:text-neutral-300">
-                        Nenhum agendamento ou evento para este dia
+                        {dayHoraFilter !== 'ALL'
+                          ? `Nenhum agendamento às ${dayHoraFilter}`
+                          : 'Nenhum agendamento ou evento para este dia'}
                       </p>
                       <p className="text-xs text-neutral-400 dark:text-neutral-500 max-w-xs">
-                        Quando clientes agendarem ou eventos estiverem programados nesta data, eles aparecerão aqui.
+                        {dayHoraFilter !== 'ALL'
+                          ? 'Limpe o filtro de horário acima para ver todos os horários deste dia.'
+                          : 'Quando clientes agendarem ou eventos estiverem programados nesta data, eles aparecerão aqui.'}
                       </p>
                     </div>
                   ) : (
                     <div className="space-y-4">
-                      {selectedDayInfo.agendamentosDia.length > 0 && (
+                      {agendamentosDiaFiltrados.length > 0 && (
                         <div className="space-y-2">
                           <p className="text-[11px] font-semibold text-neutral-400 uppercase tracking-wider">
-                            Agendamentos do Dia
+                            {dayHoraFilter !== 'ALL'
+                              ? `Agendados às ${dayHoraFilter} (${agendamentosDiaFiltrados.length})`
+                              : 'Agendamentos do Dia'}
                           </p>
-                          {selectedDayInfo.agendamentosDia.map((agd) => {
+                          {agendamentosDiaFiltrados.map((agd) => {
                             const lead = leadById.get(agd.id_lead);
                             const ev = eventoById.get(agd.id_evento);
                             const hi = normalizarHoraHHMM(agd.hora_inicio) || agd.hora_inicio;
                             const hf = normalizarHoraHHMM(agd.hora_fim) || agd.hora_fim;
+                            const agendadoEmFmt = formatarCriadoEmBR(agd.criado_em);
                             return (
                               <div
                                 key={agd.id_agendamento}
@@ -1256,17 +2024,19 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                         {hf && hf !== hi ? `–${hf}` : ''}
                                       </span>
                                     </p>
+                                    {agendadoEmFmt && (
+                                      <p className="text-[10px] text-neutral-400 dark:text-neutral-500 font-mono flex items-center gap-1 mt-0.5">
+                                        <Clock className="w-2.5 h-2.5 shrink-0" />
+                                        <span>Agendado em {agendadoEmFmt}</span>
+                                      </p>
+                                    )}
                                   </div>
 
                                   <select
                                     value={agd.status}
-                                    onChange={(e) => {
-                                      storage.updateAgendamentoStatus(
-                                        agd.id_agendamento,
-                                        e.target.value as StatusAgendamento
-                                      );
-                                      setRefreshKey((k) => k + 1);
-                                    }}
+                                    onChange={(e) =>
+                                      handleAgendamentoStatusConfirm(agd, e.target.value as StatusAgendamento)
+                                    }
                                     className={`px-2 py-0.5 rounded-lg border text-[10px] font-bold cursor-pointer focus:outline-none ${getAgendamentoStatusClasses(
                                       agd.status
                                     )}`}
@@ -1278,15 +2048,56 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                   </select>
                                 </div>
 
-                                <div className="flex items-center justify-between text-[11px] text-neutral-500">
-                                  <span className="font-mono">
-                                    {lead?.whatsapp ? formatarTelefoneBR(lead.whatsapp) : agd.protocolo}
-                                  </span>
-                                  {lead?.aluno_ganhador && (
-                                    <span className="text-orange-600 dark:text-orange-400 truncate max-w-[160px]">
-                                      Aluno: {lead.aluno_ganhador}
+                                <div className="flex items-center justify-between gap-2 pt-1 border-t border-neutral-200/60 dark:border-neutral-800/60">
+                                  <div className="min-w-0 text-[11px] text-neutral-500 flex items-center gap-2">
+                                    <span className="font-mono truncate">
+                                      {lead?.whatsapp ? formatarTelefoneBR(lead.whatsapp) : agd.protocolo}
                                     </span>
-                                  )}
+                                    {lead?.aluno_ganhador && (
+                                      <span className="text-orange-600 dark:text-orange-400 truncate max-w-[110px]">
+                                        · {lead.aluno_ganhador}
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center gap-0.5 shrink-0">
+                                    {agd.status !== 'REALIZADO' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleAgendamentoStatusConfirm(agd, 'REALIZADO')}
+                                        title="Concluir atendimento (Realizado)"
+                                        className="p-1.5 rounded-lg text-neutral-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 cursor-pointer"
+                                      >
+                                        <CheckCircle2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditAgdModal(agd)}
+                                      title="Editar horário/status"
+                                      className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-200/70 dark:hover:bg-neutral-800 cursor-pointer"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                    </button>
+                                    {agd.status !== 'CANCELADO' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleAgendamentoStatusConfirm(agd, 'CANCELADO')}
+                                        title="Cancelar agendamento"
+                                        className="p-1.5 rounded-lg text-neutral-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/30 cursor-pointer"
+                                      >
+                                        <Ban className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteAgdConfirm(agd)}
+                                      title="Excluir agendamento"
+                                      className="p-1.5 rounded-lg text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
                                 </div>
                               </div>
                             );
@@ -1294,46 +2105,103 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                         </div>
                       )}
 
-                      {selectedDayInfo.eventosComAgendaNoDia.length > 0 && (
+                      {eventosComAgendaNoDiaFiltrados.length > 0 && (
                         <div className="space-y-2">
                           <p className="text-[11px] font-semibold text-neutral-400 uppercase tracking-wider">
                             Eventos com Agenda Aberta Neste Dia
                           </p>
-                          {selectedDayInfo.eventosComAgendaNoDia.map((ev) => {
+                          {eventosComAgendaNoDiaFiltrados.map((ev) => {
                             const slotsDia = storage.getDisponibilidade(ev.id_evento, selectedDate);
-                            const vagasLivres = slotsDia.reduce((acc, s) => acc + s.vagas_restantes, 0);
+                            const slotsConsiderados =
+                              dayHoraFilter === 'ALL'
+                                ? slotsDia
+                                : slotsDia.filter(
+                                    (s) =>
+                                      (normalizarHoraHHMM(s.hora_inicio) || s.hora_inicio) ===
+                                      dayHoraFilter
+                                  );
+                            const vagasLivres = slotsConsiderados.reduce(
+                              (acc, s) => acc + s.vagas_restantes,
+                              0
+                            );
+                            const evCriadoFmt = formatarCriadoEmBR(ev.criado_em);
                             return (
                               <div
                                 key={ev.id_evento}
-                                className="p-3 rounded-xl border border-sky-200/80 dark:border-sky-900/50 bg-sky-50/40 dark:bg-sky-950/20 flex items-center justify-between gap-2"
+                                className="p-3 rounded-xl border border-sky-200/80 dark:border-sky-900/50 bg-sky-50/40 dark:bg-sky-950/20 space-y-2"
                               >
-                                <div className="min-w-0">
-                                  <p className="text-xs font-bold text-neutral-900 dark:text-white truncate">
-                                    {ev.nome}
-                                  </p>
-                                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                                    {slotsDia.length} horário(s) ·{' '}
-                                    <span className="font-semibold text-sky-700 dark:text-sky-300 font-mono">
-                                      {vagasLivres} vaga(s) livre(s)
-                                    </span>
-                                  </p>
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <p className="text-xs font-bold text-neutral-900 dark:text-white truncate">
+                                      {ev.nome}
+                                    </p>
+                                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                                      {slotsConsiderados.length} horário(s) ·{' '}
+                                      <span className="font-semibold text-sky-700 dark:text-sky-300 font-mono">
+                                        {vagasLivres} vaga(s) livre(s)
+                                      </span>
+                                    </p>
+                                    {evCriadoFmt && (
+                                      <p className="text-[10px] text-neutral-400 dark:text-neutral-500 font-mono">
+                                        Evento criado em {evCriadoFmt}
+                                      </p>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenPublicEvent(ev.slug)}
+                                      title="Abrir Página Pública"
+                                      className="p-1.5 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-blue-600 hover:border-blue-400 cursor-pointer"
+                                    >
+                                      <ExternalLink className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenQrCode(ev)}
+                                      title="Ver QR Code"
+                                      className="p-1.5 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:border-orange-400 cursor-pointer"
+                                    >
+                                      <QrCode className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
                                 </div>
-                                <div className="flex items-center gap-1 shrink-0">
+
+                                <div className="flex flex-wrap items-center justify-end gap-1 pt-1.5 border-t border-sky-200/60 dark:border-sky-900/40">
                                   <button
                                     type="button"
-                                    onClick={() => onOpenPublicEvent(ev.slug)}
-                                    title="Abrir Página Pública"
-                                    className="p-1.5 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-blue-600 hover:border-blue-400 cursor-pointer"
+                                    onClick={() => handleEventoStatusConfirm(ev, 'ENCERRADO')}
+                                    title="Concluir / Encerrar evento"
+                                    className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 flex items-center gap-1 cursor-pointer"
                                   >
-                                    <ExternalLink className="w-3.5 h-3.5" />
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    <span>Concluir</span>
                                   </button>
                                   <button
                                     type="button"
-                                    onClick={() => onOpenQrCode(ev)}
-                                    title="Ver QR Code"
-                                    className="p-1.5 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:border-orange-400 cursor-pointer"
+                                    onClick={() => setEditingEvento(ev)}
+                                    title="Editar evento"
+                                    className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 flex items-center gap-1 cursor-pointer"
                                   >
-                                    <QrCode className="w-3.5 h-3.5" />
+                                    <Edit3 className="w-3 h-3" />
+                                    <span>Editar</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleEventoStatusConfirm(ev, 'PAUSADO')}
+                                    title="Cancelar / Pausar evento"
+                                    className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100 flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Ban className="w-3 h-3" />
+                                    <span>Cancelar</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteEventoConfirm(ev)}
+                                    title="Excluir evento"
+                                    className="p-1 rounded-lg text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
                                   </button>
                                 </div>
                               </div>
@@ -1346,48 +2214,56 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                 </>
               )}
 
-              {/* SUB-ABA OUTROS (BLOQUEIOS & FOLLOW-UPS CRM) */}
+              {/* SUB-ABA OUTROS (FOLLOW-UPS CRM & BLOQUEIOS) */}
               {dayDetailTab === 'outros' && (
                 <>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs text-neutral-500 dark:text-neutral-400">
-                      <strong className="text-neutral-800 dark:text-neutral-200 font-mono tabular-nums">
-                        {selectedDayInfo.outrosTotalDia}
-                      </strong>{' '}
-                      registro(s) em{' '}
-                      <span className="font-semibold text-neutral-800 dark:text-neutral-200 font-mono">
-                        {formatarDataBR(selectedDate)}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs text-neutral-500 dark:text-neutral-400">
+                        <strong className="text-neutral-800 dark:text-neutral-200 font-mono tabular-nums">
+                          {followupsDiaFiltrados.length + bloqueiosDiaFiltrados.length}
+                        </strong>{' '}
+                        registro(s) em{' '}
+                        <span className="font-semibold text-neutral-800 dark:text-neutral-200 font-mono">
+                          {formatarDataBR(selectedDate)}
+                        </span>
                       </span>
-                    </span>
 
-                    <button
-                      type="button"
-                      onClick={openQuickBlockModal}
-                      className="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white bg-purple-600 hover:bg-purple-500 shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer"
-                    >
-                      <Lock className="w-3.5 h-3.5" />
-                      <span>Novo Bloqueio</span>
-                    </button>
+                      <button
+                        type="button"
+                        onClick={openQuickBlockModal}
+                        className="px-3.5 py-1.5 rounded-xl text-xs font-semibold text-white bg-purple-600 hover:bg-purple-500 shadow-sm flex items-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>Novo Bloqueio</span>
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                      Follow-ups agendados do CRM e Bloqueios administrativos de horário/data (diferente de Tarefas).
+                    </p>
                   </div>
 
-                  {selectedDayInfo.outrosTotalDia === 0 ? (
+                  {followupsDiaFiltrados.length === 0 && bloqueiosDiaFiltrados.length === 0 ? (
                     <div className="flex-1 min-h-[240px] border-2 border-dashed border-neutral-200 dark:border-neutral-800 rounded-2xl p-6 flex flex-col items-center justify-center text-center gap-2">
                       <MapPin className="w-7 h-7 text-neutral-300 dark:text-neutral-600 mb-1" />
                       <p className="text-sm font-semibold text-neutral-700 dark:text-neutral-300">
-                        Nenhum outro compromisso para este dia
+                        {dayHoraFilter !== 'ALL'
+                          ? 'Nenhum registro neste filtro de horário'
+                          : 'Nenhum outro compromisso para este dia'}
                       </p>
                       <p className="text-xs text-neutral-400 dark:text-neutral-500 max-w-xs">
-                        Bloqueios de horário e retornos agendados do CRM aparecem aqui.
+                        Follow-ups do CRM e bloqueios administrativos de horários aparecem aqui.
                       </p>
                     </div>
                   ) : (
                     <div className="space-y-3">
-                      {selectedDayInfo.followupsDia.map((card) => {
+                      {followupsDiaFiltrados.map((card) => {
                         const lead = leadById.get(card.id_lead);
+                        const cardCriadoFmt = formatarCriadoEmBR(card.criado_em);
                         return (
                           <div
                             key={card.id_oportunidade}
-                            className="p-3 rounded-xl border border-purple-200/80 dark:border-purple-900/50 bg-purple-50/40 dark:bg-purple-950/20 space-y-1"
+                            className="p-3 rounded-xl border border-purple-200/80 dark:border-purple-900/50 bg-purple-50/40 dark:bg-purple-950/20 space-y-2"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-[10px] font-bold uppercase text-purple-700 dark:text-purple-300">
@@ -1397,24 +2273,69 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                 {userById.get(card.responsavel_id) || 'Equipe'}
                               </span>
                             </div>
-                            <p className="text-xs font-bold text-neutral-900 dark:text-white">
-                              {lead?.nome || card.titulo}
-                            </p>
-                            {lead?.whatsapp && (
-                              <p className="text-[11px] font-mono text-neutral-500">
-                                {formatarTelefoneBR(lead.whatsapp)}
+                            <div>
+                              <p className="text-xs font-bold text-neutral-900 dark:text-white">
+                                {lead?.nome || card.titulo}
                               </p>
-                            )}
+                              {lead?.whatsapp && (
+                                <p className="text-[11px] font-mono text-neutral-500">
+                                  {formatarTelefoneBR(lead.whatsapp)}
+                                </p>
+                              )}
+                              {cardCriadoFmt && (
+                                <p className="text-[10px] text-neutral-400 font-mono mt-0.5">
+                                  Criado em {cardCriadoFmt}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-end gap-1 pt-1.5 border-t border-purple-200/60 dark:border-purple-900/40">
+                              <button
+                                type="button"
+                                onClick={() => handleConcluirFollowupConfirm(card)}
+                                title="Concluir follow-up"
+                                className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 flex items-center gap-1 cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>Concluir</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditFollowupModal(card)}
+                                title="Editar follow-up"
+                                className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 flex items-center gap-1 cursor-pointer"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>Editar</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleCancelarFollowupConfirm(card)}
+                                title="Cancelar oportunidade no CRM"
+                                className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100 flex items-center gap-1 cursor-pointer"
+                              >
+                                <Ban className="w-3 h-3" />
+                                <span>Cancelar</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleExcluirFollowupConfirm(card)}
+                                title="Excluir card do CRM"
+                                className="p-1 rounded-lg text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
                         );
                       })}
 
-                      {selectedDayInfo.bloqueiosDia.map((blk) => {
+                      {bloqueiosDiaFiltrados.map((blk) => {
                         const ev = blk.id_evento === '*' ? null : eventoById.get(blk.id_evento);
                         return (
                           <div
                             key={blk.id_bloqueio}
-                            className="p-3 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 flex items-center justify-between gap-2"
+                            className="p-3 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 space-y-2"
                           >
                             <div className="min-w-0">
                               <p className="text-xs font-bold text-neutral-900 dark:text-white flex items-center gap-1.5">
@@ -1427,17 +2348,43 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                                 {ev ? ev.nome : 'Todos os Eventos'} · {blk.motivo || 'Bloqueio administrativo'}
                               </p>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                storage.toggleSlotBlock(blk.id_evento, blk.data, blk.hora_inicio, blk.motivo);
-                                setRefreshKey((k) => k + 1);
-                              }}
-                              title="Desbloquear"
-                              className="p-1.5 rounded-lg text-neutral-500 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 cursor-pointer shrink-0"
-                            >
-                              <Unlock className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex flex-wrap items-center justify-end gap-1 pt-1.5 border-t border-neutral-200/60 dark:border-neutral-800/60">
+                              <button
+                                type="button"
+                                onClick={() => handleConcluirOrDeleteBloqueioConfirm(blk, 'concluir')}
+                                title="Concluir / Liberar horário"
+                                className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 flex items-center gap-1 cursor-pointer"
+                              >
+                                <Unlock className="w-3 h-3" />
+                                <span>Concluir</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openEditBlockModal(blk)}
+                                title="Editar bloqueio"
+                                className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 flex items-center gap-1 cursor-pointer"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>Editar</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleConcluirOrDeleteBloqueioConfirm(blk, 'cancelar')}
+                                title="Cancelar bloqueio"
+                                className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100 flex items-center gap-1 cursor-pointer"
+                              >
+                                <Ban className="w-3 h-3" />
+                                <span>Cancelar</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleConcluirOrDeleteBloqueioConfirm(blk, 'excluir')}
+                                title="Excluir bloqueio"
+                                className="p-1 rounded-lg text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
                         );
                       })}
@@ -1490,8 +2437,48 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                   </option>
                 ))}
               </select>
+
+              <select
+                value={agendamentoHoraFilter}
+                onChange={(e) => setAgendamentoHoraFilter(e.target.value)}
+                className="px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl text-xs font-mono text-neutral-800 dark:text-neutral-200 focus:outline-none focus:border-orange-500"
+              >
+                <option value="ALL">Todos os Horários</option>
+                {agendamentoHoraOptions.map((opt) => (
+                  <option key={opt.hora} value={opt.hora}>
+                    {opt.hora} ({opt.count})
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
+
+          {agendamentoHoraFilter !== 'ALL' && (
+            <div className="p-3 rounded-xl bg-orange-50/70 dark:bg-orange-950/25 border border-orange-200/80 dark:border-orange-900/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-orange-900 dark:text-orange-200">
+                <Users className="w-4 h-4 text-orange-500 shrink-0" />
+                <span>
+                  <strong className="font-mono">{listaAgendamentosSubTab.length}</strong> pessoa(s) no horário{' '}
+                  <strong className="font-mono">{agendamentoHoraFilter}</strong>
+                  {listaAgendamentosSubTab.length > 0 && (
+                    <span className="text-orange-800/80 dark:text-orange-200/80">
+                      :{' '}
+                      {listaAgendamentosSubTab
+                        .map((a) => leadById.get(a.id_lead)?.nome || a.protocolo)
+                        .join(', ')}
+                    </span>
+                  )}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAgendamentoHoraFilter('ALL')}
+                className="text-xs font-semibold text-orange-600 dark:text-orange-400 hover:underline cursor-pointer"
+              >
+                Limpar horário
+              </button>
+            </div>
+          )}
 
           {listaAgendamentosSubTab.length === 0 ? (
             <div className="py-12 border-2 border-dashed border-neutral-200 dark:border-neutral-800 rounded-2xl text-center space-y-1">
@@ -1511,7 +2498,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                     <th className="py-2.5 px-3 font-semibold">Data / Hora</th>
                     <th className="py-2.5 px-3 font-semibold">Cliente / Contato</th>
                     <th className="py-2.5 px-3 font-semibold">Evento</th>
-                    <th className="py-2.5 px-3 font-semibold">Protocolo</th>
+                    <th className="py-2.5 px-3 font-semibold">Protocolo / Agendado em</th>
                     <th className="py-2.5 px-3 font-semibold">Status</th>
                     <th className="py-2.5 px-3 font-semibold text-right">Ações</th>
                   </tr>
@@ -1522,6 +2509,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                     const ev = eventoById.get(agd.id_evento);
                     const hi = normalizarHoraHHMM(agd.hora_inicio) || agd.hora_inicio;
                     const hf = normalizarHoraHHMM(agd.hora_fim) || agd.hora_fim;
+                    const agendadoEmFmt = formatarCriadoEmBR(agd.criado_em);
                     return (
                       <tr
                         key={agd.id_agendamento}
@@ -1554,18 +2542,19 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                           )}
                         </td>
                         <td className="py-3 px-3 font-mono text-[11px] text-neutral-500">
-                          {agd.protocolo}
+                          <div>{agd.protocolo}</div>
+                          {agendadoEmFmt && (
+                            <div className="text-[10px] text-neutral-400">
+                              Agendado em {agendadoEmFmt}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-3">
                           <select
                             value={agd.status}
-                            onChange={(e) => {
-                              storage.updateAgendamentoStatus(
-                                agd.id_agendamento,
-                                e.target.value as StatusAgendamento
-                              );
-                              setRefreshKey((k) => k + 1);
-                            }}
+                            onChange={(e) =>
+                              handleAgendamentoStatusConfirm(agd, e.target.value as StatusAgendamento)
+                            }
                             className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer focus:outline-none ${getAgendamentoStatusClasses(
                               agd.status
                             )}`}
@@ -1577,37 +2566,44 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                           </select>
                         </td>
                         <td className="py-3 px-3 text-right">
-                          {confirmDeleteAgdId === agd.id_agendamento ? (
-                            <div className="inline-flex items-center gap-1">
+                          <div className="inline-flex items-center justify-end gap-1">
+                            {agd.status !== 'REALIZADO' && (
                               <button
                                 type="button"
-                                onClick={() => {
-                                  storage.deleteAgendamento(agd.id_agendamento);
-                                  setConfirmDeleteAgdId(null);
-                                  setRefreshKey((k) => k + 1);
-                                }}
-                                className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold cursor-pointer"
+                                onClick={() => handleAgendamentoStatusConfirm(agd, 'REALIZADO')}
+                                title="Concluir (Realizado)"
+                                className="p-1.5 rounded-lg text-neutral-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 cursor-pointer"
                               >
-                                Confirmar
+                                <CheckCircle2 className="w-4 h-4" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteAgdId(null)}
-                                className="px-2 py-1 rounded-lg bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 text-[10px] cursor-pointer"
-                              >
-                                Não
-                              </button>
-                            </div>
-                          ) : (
+                            )}
                             <button
                               type="button"
-                              onClick={() => setConfirmDeleteAgdId(agd.id_agendamento)}
+                              onClick={() => openEditAgdModal(agd)}
+                              title="Editar agendamento"
+                              className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                            {agd.status !== 'CANCELADO' && (
+                              <button
+                                type="button"
+                                onClick={() => handleAgendamentoStatusConfirm(agd, 'CANCELADO')}
+                                title="Cancelar agendamento"
+                                className="p-1.5 rounded-lg text-neutral-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/30 cursor-pointer"
+                              >
+                                <Ban className="w-4 h-4" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteAgdConfirm(agd)}
                               title="Excluir agendamento"
                               className="p-1.5 rounded-lg text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
-                          )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1655,6 +2651,8 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                         className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
                           ev.status === 'PUBLICADO'
                             ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                            : ev.status === 'ENCERRADO'
+                            ? 'bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-300'
                             : 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
                         }`}
                       >
@@ -1673,42 +2671,92 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                       <span>·</span>
                       <span>{userById.get(ev.responsavel_id) || 'Equipe'}</span>
                     </div>
+                    {ev.criado_em && (
+                      <p className="text-[10px] text-neutral-400 dark:text-neutral-500 font-mono">
+                        Criado em {formatarCriadoEmBR(ev.criado_em)}
+                      </p>
+                    )}
                   </div>
 
-                  <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setEditingEvento(ev)}
-                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 flex items-center gap-1 cursor-pointer"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        <span>Editar</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onOpenAvailability(ev.id_evento)}
-                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 hover:bg-orange-100 cursor-pointer"
-                      >
-                        Horários
-                      </button>
+                  <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingEvento(ev)}
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Editar</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenAvailability(ev.id_evento)}
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 hover:bg-orange-100 cursor-pointer"
+                        >
+                          Horários
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onOpenQrCode(ev)}
+                          title="QR Code"
+                          className="p-1.5 rounded-lg text-neutral-500 hover:text-orange-600 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                        >
+                          <QrCode className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenPublicEvent(ev.slug)}
+                          title="Abrir Página Pública"
+                          className="p-1.5 rounded-lg text-neutral-500 hover:text-blue-600 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                        >
+                          <ExternalLink className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1">
+
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-neutral-100/80 dark:border-neutral-800/80">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {ev.status !== 'ENCERRADO' && (
+                          <button
+                            type="button"
+                            onClick={() => handleEventoStatusConfirm(ev, 'ENCERRADO')}
+                            className="px-2 py-1 rounded-lg text-[11px] font-medium bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 flex items-center gap-1 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>Concluir</span>
+                          </button>
+                        )}
+                        {ev.status !== 'PAUSADO' && ev.status !== 'ENCERRADO' ? (
+                          <button
+                            type="button"
+                            onClick={() => handleEventoStatusConfirm(ev, 'PAUSADO')}
+                            className="px-2 py-1 rounded-lg text-[11px] font-medium bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 hover:bg-amber-100 flex items-center gap-1 cursor-pointer"
+                          >
+                            <PauseCircle className="w-3 h-3" />
+                            <span>Cancelar / Pausar</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleEventoStatusConfirm(ev, 'PUBLICADO')}
+                            className="px-2 py-1 rounded-lg text-[11px] font-medium bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 hover:bg-sky-100 flex items-center gap-1 cursor-pointer"
+                          >
+                            <PlayCircle className="w-3 h-3" />
+                            <span>Reativar</span>
+                          </button>
+                        )}
+                      </div>
+
                       <button
                         type="button"
-                        onClick={() => onOpenQrCode(ev)}
-                        title="QR Code"
-                        className="p-1.5 rounded-lg text-neutral-500 hover:text-orange-600 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                        onClick={() => handleDeleteEventoConfirm(ev)}
+                        title="Excluir evento"
+                        className="p-1.5 rounded-lg text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
                       >
-                        <QrCode className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onOpenPublicEvent(ev.slug)}
-                        title="Abrir Página Pública"
-                        className="p-1.5 rounded-lg text-neutral-500 hover:text-blue-600 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
-                      >
-                        <ExternalLink className="w-4 h-4" />
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
@@ -1729,7 +2777,8 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                   { id: 'TODAS', label: 'Todas' },
                   { id: 'PENDENTES', label: 'A fazer' },
                   { id: 'ATRASADAS', label: 'Atrasadas' },
-                  { id: 'CONCLUIDAS', label: 'Concluídas' }
+                  { id: 'CONCLUIDAS', label: 'Concluídas' },
+                  { id: 'CANCELADAS', label: 'Canceladas' }
                 ] as const
               ).map((f) => (
                 <button
@@ -1747,7 +2796,20 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
               ))}
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={tarefaHoraFilter}
+                onChange={(e) => setTarefaHoraFilter(e.target.value)}
+                className="px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl text-xs font-mono text-neutral-800 dark:text-neutral-200 focus:outline-none focus:border-orange-500"
+              >
+                <option value="ALL">Todos os Horários</option>
+                {tarefaHoraOptions.map((opt) => (
+                  <option key={opt.key} value={opt.key}>
+                    {opt.label} ({opt.count})
+                  </option>
+                ))}
+              </select>
+
               <div className="relative">
                 <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
@@ -1784,13 +2846,17 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
             <div className="space-y-2.5">
               {listaTarefasSubTab.map((t) => {
                 const lead = t.id_lead ? leadById.get(t.id_lead) : undefined;
-                const atrasada = !t.concluida && t.data_vencimento < todayIso;
+                const atrasada = !t.concluida && !t.cancelada && t.data_vencimento < todayIso;
+                const horaTarefa = t.hora ? normalizarHoraHHMM(t.hora) || t.hora : '';
+                const criadaEmFmt = formatarCriadoEmBR(t.criada_em);
                 return (
                   <div
                     key={t.id_tarefa}
                     className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 ${
-                      t.concluida
-                        ? 'bg-emerald-50/40 dark:bg-emerald-950/15 border-emerald-200/80 dark:border-emerald-900/50 opacity-80'
+                      t.cancelada
+                        ? 'bg-rose-50/40 dark:bg-rose-950/15 border-rose-200/80 dark:border-rose-900/50 opacity-80'
+                        : t.concluida
+                        ? 'bg-emerald-50/40 dark:bg-emerald-950/15 border-emerald-200/80 dark:border-emerald-900/50 opacity-85'
                         : atrasada
                         ? 'bg-rose-50/40 dark:bg-rose-950/15 border-rose-200/80 dark:border-rose-900/50'
                         : 'bg-neutral-50/70 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800'
@@ -1799,28 +2865,46 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                     <div className="flex items-start gap-3 min-w-0">
                       <button
                         type="button"
-                        onClick={() => {
-                          storage.toggleTarefaConcluida(t.id_tarefa);
-                          setRefreshKey((k) => k + 1);
-                        }}
+                        onClick={() => handleToggleTaskConfirm(t)}
                         className="mt-0.5 cursor-pointer shrink-0"
+                        title={t.concluida || t.cancelada ? 'Reabrir tarefa' : 'Concluir tarefa'}
                       >
-                        {t.concluida ? (
+                        {t.cancelada ? (
+                          <Ban className="w-4 h-4 text-rose-500" />
+                        ) : t.concluida ? (
                           <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                         ) : (
                           <Circle className="w-4 h-4 text-amber-500" />
                         )}
                       </button>
                       <div className="min-w-0 space-y-0.5">
-                        <p
-                          className={`text-xs font-semibold ${
-                            t.concluida
-                              ? 'line-through text-neutral-500'
-                              : 'text-neutral-900 dark:text-white'
-                          }`}
-                        >
-                          {t.titulo}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p
+                            className={`text-xs font-semibold ${
+                              t.concluida || t.cancelada
+                                ? 'line-through text-neutral-500'
+                                : 'text-neutral-900 dark:text-white'
+                            }`}
+                          >
+                            {t.titulo}
+                          </p>
+                          {horaTarefa && (
+                            <span className="px-1.5 py-0.5 rounded bg-orange-50 dark:bg-orange-950/50 text-orange-700 dark:text-orange-300 text-[10px] font-mono font-semibold inline-flex items-center gap-1">
+                              <Clock className="w-2.5 h-2.5" />
+                              {horaTarefa}
+                            </span>
+                          )}
+                          {t.cancelada && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-[9px] font-bold uppercase">
+                              Cancelada
+                            </span>
+                          )}
+                          {t.concluida && !t.cancelada && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[9px] font-bold uppercase">
+                              Concluída
+                            </span>
+                          )}
+                        </div>
                         {t.descricao && (
                           <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
                             {t.descricao}
@@ -1829,6 +2913,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                         <div className="flex flex-wrap items-center gap-2 text-[11px] text-neutral-500">
                           <span className={`font-mono ${atrasada ? 'text-rose-600 font-bold' : ''}`}>
                             {formatarDataBR(t.data_vencimento)}
+                            {horaTarefa ? ` às ${horaTarefa}` : ''}
                             {atrasada ? ' (Atrasada)' : ''}
                           </span>
                           <span>·</span>
@@ -1841,6 +2926,14 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                               </span>
                             </>
                           )}
+                          {criadaEmFmt && (
+                            <>
+                              <span>·</span>
+                              <span className="text-[10px] text-neutral-400 font-mono">
+                                Criada em {criadaEmFmt}
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1848,17 +2941,34 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
+                        onClick={() => handleToggleTaskConfirm(t)}
+                        title={t.concluida || t.cancelada ? 'Reabrir tarefa' : 'Concluir tarefa'}
+                        className="p-1.5 rounded-lg text-neutral-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/30 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => openEditTaskModal(t)}
+                        title="Editar tarefa"
                         className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-200/70 dark:hover:bg-neutral-800 cursor-pointer"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                       </button>
+                      {!t.cancelada && (
+                        <button
+                          type="button"
+                          onClick={() => handleCancelTaskConfirm(t)}
+                          title="Cancelar tarefa"
+                          className="p-1.5 rounded-lg text-neutral-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/30 cursor-pointer"
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => {
-                          storage.deleteTarefa(t.id_tarefa);
-                          setRefreshKey((k) => k + 1);
-                        }}
+                        onClick={() => handleDeleteTaskConfirm(t)}
+                        title="Excluir tarefa"
                         className="p-1.5 rounded-lg text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1913,7 +3023,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
                     Data *
@@ -1922,6 +3032,17 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                     type="date"
                     value={taskData}
                     onChange={(e) => setTaskData(e.target.value)}
+                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-xs text-neutral-900 dark:text-white font-mono focus:outline-none focus:border-orange-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                    Horário (Opcional)
+                  </label>
+                  <input
+                    type="time"
+                    value={taskHora}
+                    onChange={(e) => setTaskHora(e.target.value)}
                     className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-xs text-neutral-900 dark:text-white font-mono focus:outline-none focus:border-orange-500"
                   />
                 </div>
@@ -1994,7 +3115,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
         </div>
       )}
 
-      {/* MODAL BLOQUEIO RÁPIDO */}
+      {/* MODAL NOVO / EDITAR BLOQUEIO RÁPIDO */}
       {blockModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-2xl overflow-hidden">
@@ -2002,12 +3123,15 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
               <div className="flex items-center gap-2">
                 <Lock className="w-4 h-4 text-purple-600" />
                 <h3 className="text-sm font-bold text-neutral-900 dark:text-white">
-                  Bloquear Data ou Horário
+                  {editingBlockId ? 'Editar Bloqueio de Agenda' : 'Bloquear Data ou Horário'}
                 </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setBlockModalOpen(false)}
+                onClick={() => {
+                  setBlockModalOpen(false);
+                  setEditingBlockId(null);
+                }}
                 className="p-1 rounded-lg text-neutral-400 hover:text-neutral-800 dark:hover:text-white cursor-pointer"
               >
                 <X className="w-4 h-4" />
@@ -2055,7 +3179,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                     className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-xs text-neutral-900 dark:text-white font-mono focus:outline-none focus:border-purple-500"
                   >
                     <option value="ALL_DAY">Dia Inteiro</option>
-                    {['08:00', '09:00', '10:00', '11:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00', '20:00'].map(
+                    {['07:00', '08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00', '19:00', '20:00', '21:00'].map(
                       (hh) => (
                         <option key={hh} value={hh}>
                           {hh}
@@ -2082,7 +3206,10 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => setBlockModalOpen(false)}
+                  onClick={() => {
+                    setBlockModalOpen(false);
+                    setEditingBlockId(null);
+                  }}
                   className="px-4 py-2 rounded-xl text-xs font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 cursor-pointer"
                 >
                   Cancelar
@@ -2091,7 +3218,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
                   type="submit"
                   className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-purple-600 hover:bg-purple-500 shadow-sm cursor-pointer"
                 >
-                  Confirmar Bloqueio
+                  {editingBlockId ? 'Salvar Alterações' : 'Confirmar Bloqueio'}
                 </button>
               </div>
             </form>
@@ -2099,16 +3226,311 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
         </div>
       )}
 
-      {/* MODAL EDITAR EVENTO */}
+      {/* MODAL EDITAR FOLLOW-UP CRM (OUTROS) */}
+      {editingFollowup && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Flag className="w-4 h-4 text-purple-600" />
+                <h3 className="text-sm font-bold text-neutral-900 dark:text-white">
+                  Editar Follow-up CRM
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingFollowup(null)}
+                className="p-1 rounded-lg text-neutral-400 hover:text-neutral-800 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveFollowupEdit} className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                  Título / Cliente
+                </label>
+                <input
+                  type="text"
+                  value={followupTitulo}
+                  onChange={(e) => setFollowupTitulo(e.target.value)}
+                  className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-purple-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                    Data do Follow-up
+                  </label>
+                  <input
+                    type="date"
+                    value={followupData}
+                    onChange={(e) => setFollowupData(e.target.value)}
+                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-xs text-neutral-900 dark:text-white font-mono focus:outline-none focus:border-purple-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                    Estágio CRM
+                  </label>
+                  <select
+                    value={followupEstagio}
+                    onChange={(e) => setFollowupEstagio(e.target.value as EstagioCrm)}
+                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-purple-500"
+                  >
+                    <option value="ENTRADA">Entrada</option>
+                    <option value="REUNIAO">Reunião</option>
+                    <option value="FOLLOW_UP">Follow-up</option>
+                    <option value="STAND_BY">Stand By</option>
+                    <option value="FOLLOW_UP_STAND_BY">Follow-up / Stand By</option>
+                    <option value="GANHO">Ganho</option>
+                    <option value="PERDIDO">Perdido</option>
+                    <option value="CANCELADO">Cancelado</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                  Responsável
+                </label>
+                <select
+                  value={followupResponsavelId}
+                  onChange={(e) => setFollowupResponsavelId(e.target.value)}
+                  className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-purple-500"
+                >
+                  {usuariosAtivos.map((u) => (
+                    <option key={u.id_usuario} value={u.id_usuario}>
+                      {u.nome}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                  Nota para o Histórico (Opcional)
+                </label>
+                <textarea
+                  rows={2}
+                  value={followupObs}
+                  onChange={(e) => setFollowupObs(e.target.value)}
+                  placeholder="Ex: Cliente pediu retorno após as 18h..."
+                  className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-purple-500"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingFollowup(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-purple-600 hover:bg-purple-500 shadow-sm cursor-pointer"
+                >
+                  Salvar Alterações
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL EDITAR AGENDAMENTO */}
+      {editingAgd && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <CalendarCheck className="w-4 h-4 text-orange-500" />
+                <h3 className="text-sm font-bold text-neutral-900 dark:text-white">
+                  Editar Agendamento
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingAgd(null)}
+                className="p-1 rounded-lg text-neutral-400 hover:text-neutral-800 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveAgdEdit} className="p-5 space-y-4">
+              <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 text-xs">
+                <p className="font-bold text-neutral-900 dark:text-white">
+                  {leadById.get(editingAgd.id_lead)?.nome || editingAgd.protocolo}
+                </p>
+                <p className="text-[11px] text-neutral-500 font-mono mt-0.5">
+                  {eventoById.get(editingAgd.id_evento)?.nome || 'Evento'} · {editingAgd.protocolo}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                    Data do Atendimento
+                  </label>
+                  <input
+                    type="date"
+                    value={agdEditData}
+                    onChange={(e) => setAgdEditData(e.target.value)}
+                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-xs text-neutral-900 dark:text-white font-mono focus:outline-none focus:border-orange-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                    Status
+                  </label>
+                  <select
+                    value={agdEditStatus}
+                    onChange={(e) => setAgdEditStatus(e.target.value as StatusAgendamento)}
+                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                  >
+                    <option value="CONFIRMADO">Agendado</option>
+                    <option value="REALIZADO">Realizado</option>
+                    <option value="NO_SHOW">Não Compareceu</option>
+                    <option value="CANCELADO">Cancelado</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                    Hora Início
+                  </label>
+                  <input
+                    type="time"
+                    value={agdEditHoraInicio}
+                    onChange={(e) => setAgdEditHoraInicio(e.target.value)}
+                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-xs text-neutral-900 dark:text-white font-mono focus:outline-none focus:border-orange-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                    Hora Fim
+                  </label>
+                  <input
+                    type="time"
+                    value={agdEditHoraFim}
+                    onChange={(e) => setAgdEditHoraFim(e.target.value)}
+                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-xs text-neutral-900 dark:text-white font-mono focus:outline-none focus:border-orange-500"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingAgd(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-orange-600 hover:bg-orange-500 shadow-sm cursor-pointer"
+                >
+                  Salvar Alterações
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL EDITAR EVENTO (com confirmação obrigatória ao salvar) */}
       {editingEvento && (
         <EventModal
           eventoParaEditar={editingEvento}
+          requireConfirmOnEdit={true}
           onClose={() => setEditingEvento(null)}
           onSaved={() => {
             setEditingEvento(null);
             setRefreshKey((k) => k + 1);
           }}
         />
+      )}
+
+      {/* POPUP DE CONFIRMAÇÃO GLOBAL PARA TODAS AS ALTERAÇÕES / EXCLUSÕES */}
+      {confirmDialog && (
+        <div className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-2xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div
+                className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                  confirmDialog.variant === 'danger'
+                    ? 'bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400'
+                    : confirmDialog.variant === 'warning'
+                    ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
+                    : confirmDialog.variant === 'success'
+                    ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-orange-100 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400'
+                }`}
+              >
+                {confirmDialog.variant === 'danger' ? (
+                  <Trash2 className="w-5 h-5" />
+                ) : confirmDialog.variant === 'warning' ? (
+                  <AlertTriangle className="w-5 h-5" />
+                ) : confirmDialog.variant === 'success' ? (
+                  <CheckCircle2 className="w-5 h-5" />
+                ) : (
+                  <AlertCircle className="w-5 h-5" />
+                )}
+              </div>
+              <div className="space-y-1 min-w-0">
+                <h4 className="text-sm font-bold text-neutral-900 dark:text-white">
+                  {confirmDialog.title}
+                </h4>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                  {confirmDialog.description}
+                </p>
+                {confirmDialog.detail && (
+                  <p className="text-[11px] font-mono text-neutral-400 pt-1">
+                    {confirmDialog.detail}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDialog(null)}
+                className="px-3.5 py-2 rounded-xl text-xs font-medium bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-300 cursor-pointer"
+              >
+                Voltar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const action = confirmDialog.onConfirm;
+                  setConfirmDialog(null);
+                  action();
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold text-white shadow-sm flex items-center gap-1.5 cursor-pointer ${
+                  confirmDialog.variant === 'danger'
+                    ? 'bg-rose-600 hover:bg-rose-500'
+                    : confirmDialog.variant === 'warning'
+                    ? 'bg-amber-600 hover:bg-amber-500'
+                    : confirmDialog.variant === 'success'
+                    ? 'bg-emerald-600 hover:bg-emerald-500'
+                    : 'bg-orange-600 hover:bg-orange-500'
+                }`}
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{confirmDialog.confirmLabel}</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
