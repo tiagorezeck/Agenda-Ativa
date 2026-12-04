@@ -871,3 +871,81 @@ export const configureDriveApiSecret = async (
     apiToken: currentToken
   });
 };
+
+export interface ProtocolVaultFileMeta {
+  fileName: string;
+  fileUrl: string;
+  id_evento: string;
+  slug_evento: string;
+  evento_nome: string;
+  prefixo: string;
+  total_protocolos: number;
+  atualizado_em: string;
+}
+
+export interface ProtocolVaultResponse {
+  status: string;
+  adminUser?: { id_usuario: string; nome: string; perfil: string };
+  added?: number;
+  filesUpdated?: number;
+  vault: {
+    folderName: string;
+    folderUrl: string;
+    files: ProtocolVaultFileMeta[];
+    total: number;
+    protocolos: Array<any>;
+  };
+}
+
+export const fetchEventProtocolsVault = async (params: {
+  adminPassword: string;
+  adminEmail?: string;
+  id_evento?: string;
+  slug?: string;
+}): Promise<ProtocolVaultResponse> => {
+  const cfg = getDriveConfig();
+  return executeDriveRequest<ProtocolVaultResponse>({
+    targetUrl: cfg.webappUrl || undefined,
+    action: 'GET_EVENT_PROTOCOLS_VAULT',
+    data: params,
+    apiToken: cfg.apiToken
+  });
+};
+
+export const lookupProtocolVault = async (params: {
+  adminPassword: string;
+  adminEmail?: string;
+  protocolo: string;
+  id_evento?: string;
+  slug?: string;
+}) => {
+  const cfg = getDriveConfig();
+  return executeDriveRequest<{
+    status: string;
+    source: 'vault_json' | 'main_db';
+    existsInMainDb: boolean;
+    adminUser?: { id_usuario: string; nome: string; perfil: string };
+    card: any;
+  }>({
+    targetUrl: cfg.webappUrl || undefined,
+    action: 'LOOKUP_PROTOCOL_VAULT',
+    data: params,
+    apiToken: cfg.apiToken
+  });
+};
+
+export const backfillEventProtocolsVault = async (params: {
+  adminPassword: string;
+  adminEmail?: string;
+  id_evento?: string;
+  slug?: string;
+}): Promise<ProtocolVaultResponse> => {
+  const cfg = getDriveConfig();
+  return executeDriveRequest<ProtocolVaultResponse>({
+    targetUrl: cfg.webappUrl || undefined,
+    action: 'BACKFILL_EVENT_PROTOCOLS_VAULT',
+    data: params,
+    apiToken: cfg.apiToken
+  });
+};
+

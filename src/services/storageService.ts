@@ -29,8 +29,15 @@ import {
   BookingSubmissionPayload,
   BookingSuccessResult,
   WaitlistSubmissionPayload,
-  WaitlistSuccessResult
+  WaitlistSuccessResult,
+  ProtocolRespostaItem,
+  ProtocolVaultCard
 } from '../types/api';
+import {
+  generateNextEventProtocol,
+  extractYearFromDateIso,
+  extractSequenceFromProtocol
+} from '../utils/protocol';
 import {
   DIAS_SEMANA_MAP,
   formatarDataBR,
@@ -1908,9 +1915,13 @@ class StorageService {
       this.db.leads.unshift(novoLead);
     }
 
-    // Gravar Agendamento
+    // Gravar Agendamento (padrão <INICIAIS>-0001/<ANO>, ex: AN10-0001/2026)
     const dataFmt = dataNorm.replace(/-/g, '');
-    const protocolo = `PROT-${dataFmt}-${gerarCodigoAleatorio(4)}`;
+    const existingEventProtocols = this.db.agendamentos
+      .filter(a => a.id_evento === evento.id_evento && a.protocolo)
+      .map(a => a.protocolo);
+    const protMeta = generateNextEventProtocol(evento.nome, dataNorm, existingEventProtocols);
+    const protocolo = protMeta.protocolo;
     const idAgendamento = `AGD-${dataFmt}-${gerarCodigoAleatorio(6)}`;
 
     const novoAgendamento: AgendamentoEntity = {
@@ -1996,6 +2007,43 @@ class StorageService {
     this.log('INFO', 'BOOKING_CONFIRMED', `Agendamento ${protocolo} criado para ${payload.nome}`);
     this.salvar(this.db, skipSaveSync);
 
+    const camposLblMap = new Map(
+      this.db.campos_formulario
+        .filter(c => c.id_evento === evento.id_evento)
+        .map(c => [c.id_campo, String(c.label || c.nome_campo || '').replace(/\s*\*+\s*$/, '').trim()])
+    );
+    const respostasDetalhadas: ProtocolRespostaItem[] = Object.entries(payloadLimpo.respostas_customizadas || {})
+      .filter(([, v]) => v !== undefined && v !== null && String(v).trim() !== '')
+      .map(([cid, v]) => ({
+        id_campo: cid,
+        label: camposLblMap.get(cid) || cid,
+        valor: String(v).trim()
+      }));
+
+    const protocolCard: ProtocolVaultCard = {
+      protocolo,
+      id_agendamento: idAgendamento,
+      id_evento: evento.id_evento,
+      slug_evento: evento.slug,
+      evento_nome: evento.nome,
+      ano: protMeta.ano,
+      sequencia: protMeta.sequencia,
+      data_agendamento: dataNorm,
+      hora_inicio: horaIniNorm,
+      hora_fim: horaFimNorm,
+      status: 'CONFIRMADO',
+      criado_em: nowIso,
+      atualizado_em: nowIso,
+      dados_cliente: {
+        nome: payloadLimpo.nome,
+        whatsapp: whatsappNorm,
+        email: emailNorm,
+        local: localNorm || undefined,
+        aluno_ganhador: alunoGanhadorNorm || undefined
+      },
+      respostas: respostasDetalhadas
+    };
+
     return {
       protocolo,
       id_agendamento: idAgendamento,
@@ -2005,8 +2053,213 @@ class StorageService {
       data: dataNorm,
       hora_inicio: horaIniNorm,
       hora_fim: horaFimNorm,
-      mensagem_confirmacao: evento.mensagem_confirmacao || 'Seu agendamento foi confirmado com sucesso!'
+      mensagem_confirmacao: evento.mensagem_confirmacao || 'Seu agendamento foi confirmado com sucesso!',
+      respostas: respostasDetalhadas,
+      protocol_card: protocolCard
     };
+  }
+
+  /**
+   * Monta cards de protocolo completos a partir do banco atual para um evento (usado no painel admin e comparação com o Cofre JSON).
+   */
+  public buildLocalProtocolCardsForEvent(idEvento: string): ProtocolVaultCard[] {
+    const evento = this.db.eventos.find(e => e.id_evento === idEvento);
+    const leadsMap = new Map(this.db.leads.map(l => [l.id_lead, l]));
+    const camposMap = new Map(
+      this.db.campos_formulario
+        .filter(c => c.id_evento === idEvento)
+        .map(c => [c.id_campo, String(c.label || c.nome_campo || '').replace(/\s*\*+\s*$/, '').trim()])
+    );
+
+    return this.db.agendamentos
+      .filter(a => a.id_evento === idEvento)
+      .sort((a, b) => String(b.criado_em || '').localeCompare(String(a.criado_em || '')))
+      .map(agd => {
+        const lead = leadsMap.get(agd.id_lead);
+        const resps: ProtocolRespostaItem[] = this.db.respostas
+          .filter(r => r.id_agendamento === agd.id_agendamento)
+          .map(r => ({
+            id_campo: r.id_campo,
+            label: camposMap.get(r.id_campo) || r.id_campo,
+            valor: String(r.valor || '')
+          }));
+        const ano = extractYearFromDateIso(agd.data_agendamento || agd.criado_em);
+        const seq = extractSequenceFromProtocol(agd.protocolo, ano);
+        return {
+          protocolo: agd.protocolo,
+          id_agendamento: agd.id_agendamento,
+          id_evento: agd.id_evento,
+          slug_evento: evento?.slug || '',
+          evento_nome: evento?.nome || 'Evento',
+          ano,
+          sequencia: seq,
+          data_agendamento: normalizarDataIso(agd.data_agendamento) || agd.data_agendamento,
+          hora_inicio: normalizarHoraHHMM(agd.hora_inicio) || agd.hora_inicio,
+          hora_fim: normalizarHoraHHMM(agd.hora_fim) || agd.hora_fim,
+          status: agd.status,
+          motivo_cancelamento: agd.motivo_cancelamento,
+          cancelado_em: agd.cancelado_em,
+          criado_em: agd.criado_em,
+          dados_cliente: {
+            nome: lead?.nome || '',
+            whatsapp: lead?.whatsapp || '',
+            email: lead?.email || '',
+            local: agd.local || lead?.local || '',
+            aluno_ganhador: agd.aluno_ganhador || lead?.aluno_ganhador || ''
+          },
+          respostas: resps
+        };
+      });
+  }
+
+  /**
+   * Restaura ou completa no banco principal (Lead, Agendamento, Respostas e CRM) um card recuperado do Cofre JSON de protocolos.
+   */
+  public restoreBookingFromProtocolCard(card: ProtocolVaultCard): { action: 'created' | 'updated'; protocolo: string } {
+    if (this.isPublicPayloadBlockedFromSave()) {
+      throw new Error('A restauração no banco principal deve ser feita a partir do painel administrativo.');
+    }
+    const nowIso = new Date().toISOString();
+    const protUpper = String(card.protocolo || '').trim().toUpperCase();
+    const evento = this.db.eventos.find(
+      e => e.id_evento === card.id_evento || (card.slug_evento && e.slug === card.slug_evento)
+    );
+    const idEvento = evento?.id_evento || card.id_evento;
+    const whatsappNorm = normalizarWhatsApp(card.dados_cliente?.whatsapp || '');
+    const emailNorm = String(card.dados_cliente?.email || '').trim().toLowerCase();
+    const nomeTrim = String(card.dados_cliente?.nome || '').trim() || 'Não informado';
+    const localNorm = String(card.dados_cliente?.local || '').trim();
+    const alunoNorm = String(card.dados_cliente?.aluno_ganhador || '').trim();
+
+    // 1. Localizar ou criar Lead
+    let lead = this.db.leads.find(l => {
+      if (l.excluido) return false;
+      const lz = normalizarWhatsApp(l.whatsapp || '');
+      const le = String(l.email || '').trim().toLowerCase();
+      return (whatsappNorm && lz === whatsappNorm) || (emailNorm && le === emailNorm);
+    });
+
+    if (lead) {
+      if (!lead.nome && nomeTrim) lead.nome = nomeTrim;
+      if (!lead.local && localNorm) lead.local = localNorm;
+      if (!lead.aluno_ganhador && alunoNorm) lead.aluno_ganhador = alunoNorm;
+      if (!lead.email && emailNorm) lead.email = emailNorm;
+      if (!lead.whatsapp && whatsappNorm) lead.whatsapp = whatsappNorm;
+      lead.atualizado_em = nowIso;
+    } else {
+      lead = {
+        id_lead: `LED-${gerarCodigoAleatorio(6)}`,
+        nome: nomeTrim,
+        whatsapp: whatsappNorm,
+        email: emailNorm,
+        local: localNorm || undefined,
+        aluno_ganhador: alunoNorm || undefined,
+        status_cliente: 'LEAD',
+        origem_primeiro_evento: idEvento,
+        total_agendamentos: 1,
+        data_ultimo_agendamento: card.criado_em || nowIso,
+        responsavel_id: evento?.responsavel_id || 'USR-001',
+        observacoes: `Restaurado via Cofre JSON (Protocolo ${card.protocolo})`,
+        criado_em: card.criado_em || nowIso,
+        atualizado_em: nowIso
+      };
+      this.db.leads.unshift(lead);
+    }
+
+    // 2. Localizar ou criar Agendamento
+    let agd = this.db.agendamentos.find(
+      a => a.protocolo.trim().toUpperCase() === protUpper || (card.id_agendamento && a.id_agendamento === card.id_agendamento)
+    );
+    let action: 'created' | 'updated' = 'updated';
+
+    if (agd) {
+      if (!agd.local && localNorm) agd.local = localNorm;
+      if (!agd.aluno_ganhador && alunoNorm) agd.aluno_ganhador = alunoNorm;
+      if (!agd.data_agendamento && card.data_agendamento) agd.data_agendamento = card.data_agendamento;
+      if (!agd.hora_inicio && card.hora_inicio) agd.hora_inicio = card.hora_inicio;
+      if (!agd.hora_fim && card.hora_fim) agd.hora_fim = card.hora_fim;
+    } else {
+      action = 'created';
+      const dataNorm = normalizarDataIso(card.data_agendamento) || card.data_agendamento;
+      agd = {
+        id_agendamento: card.id_agendamento || `AGD-${dataNorm.replace(/-/g, '')}-${gerarCodigoAleatorio(6)}`,
+        protocolo: card.protocolo,
+        id_evento: idEvento,
+        id_lead: lead.id_lead,
+        data_agendamento: dataNorm,
+        hora_inicio: normalizarHoraHHMM(card.hora_inicio) || card.hora_inicio,
+        hora_fim: normalizarHoraHHMM(card.hora_fim) || card.hora_fim,
+        status: (card.status as AgendamentoEntity['status']) || 'CONFIRMADO',
+        local: localNorm || undefined,
+        aluno_ganhador: alunoNorm || undefined,
+        motivo_cancelamento: card.motivo_cancelamento || undefined,
+        cancelado_em: card.cancelado_em || undefined,
+        criado_em: card.criado_em || nowIso
+      };
+      this.db.agendamentos.unshift(agd);
+      lead.total_agendamentos = Math.max(
+        lead.total_agendamentos || 0,
+        this.db.agendamentos.filter(a => a.id_lead === lead!.id_lead).length
+      );
+    }
+
+    // 3. Completar respostas faltantes
+    const existingFieldIds = new Set(
+      this.db.respostas
+        .filter(r => r.id_agendamento === agd!.id_agendamento)
+        .map(r => r.id_campo)
+    );
+    for (const rsp of card.respostas || []) {
+      if (!rsp.id_campo || !String(rsp.valor || '').trim()) continue;
+      if (existingFieldIds.has(rsp.id_campo)) continue;
+      this.db.respostas.push({
+        id_resposta: `RSP-${gerarCodigoAleatorio(6)}`,
+        id_agendamento: agd.id_agendamento,
+        id_lead: lead.id_lead,
+        id_campo: rsp.id_campo,
+        valor: String(rsp.valor).trim(),
+        criado_em: card.criado_em || nowIso
+      });
+    }
+
+    // 4. Garantir card no CRM
+    const hasCrm = this.db.crm.some(c => c.id_agendamento_origem === agd!.id_agendamento);
+    if (!hasCrm) {
+      const valorMensal = Number(evento?.produto_valor_mensal) || 0;
+      const parcelas = Math.max(1, Number(evento?.produto_parcelas) || 1);
+      const valorProduto = Number(evento?.produto_valor) || (valorMensal > 0 ? valorMensal * parcelas : 0);
+      const idOp = `CRM-${gerarCodigoAleatorio(6)}`;
+      this.db.crm.unshift({
+        id_oportunidade: idOp,
+        id_lead: lead.id_lead,
+        id_agendamento_origem: agd.id_agendamento,
+        titulo: lead.nome,
+        produto_nome: evento?.produto_nome?.trim() || undefined,
+        produto_valor_mensal: valorMensal > 0 ? valorMensal : undefined,
+        produto_parcelas: valorMensal > 0 ? parcelas : undefined,
+        estagio: agd.status === 'CANCELADO' ? 'CANCELADO' : 'ENTRADA',
+        sub_status: 'FOLLOW',
+        valor_estimado: valorProduto,
+        responsavel_id: evento?.responsavel_id || 'USR-001',
+        data_proximo_followup: agd.data_agendamento,
+        ordem_coluna: 1,
+        criado_em: card.criado_em || nowIso,
+        atualizado_em: nowIso
+      });
+      this.db.historico_crm.unshift({
+        id_historico: `HCRM-${gerarCodigoAleatorio(6)}`,
+        id_oportunidade: idOp,
+        tipo: 'MUDANCA_ESTAGIO',
+        estagio_novo: agd.status === 'CANCELADO' ? 'CANCELADO' : 'ENTRADA',
+        descricao: `Restaurado automaticamente a partir do Cofre JSON (${card.protocolo}).`,
+        usuario_id: 'ADMIN',
+        criado_em: nowIso
+      });
+    }
+
+    this.log('AUDIT', 'PROTOCOL_RESTORED_FROM_VAULT', `Protocolo ${card.protocolo} ${action === 'created' ? 'recadastrado' : 'atualizado'} via Cofre JSON.`);
+    this.salvarAndFlush(this.db);
+    return { action, protocolo: card.protocolo };
   }
 
   // --- Execução Atômica na Nuvem (LockService) quando WebApp URL ou GAS_WEBAPP_URL está ativa ---
@@ -3144,32 +3397,180 @@ class StorageService {
   }
 
   // --- Operações de Lead & Lixeira ---
-  public updateLead(lead: LeadEntity) {
+  private applyLeadUpdateInternal(lead: LeadEntity): LeadEntity | null {
     const index = this.db.leads.findIndex(l => l.id_lead === lead.id_lead);
-    if (index >= 0) {
-      const prev = this.db.leads[index];
-      const updatedLead: LeadEntity = {
-        ...prev,
-        ...lead,
-        origem_primeiro_evento: lead.origem_primeiro_evento || prev.origem_primeiro_evento,
-        responsavel_id: lead.responsavel_id || prev.responsavel_id,
-        criado_em: lead.criado_em || prev.criado_em,
-        total_agendamentos:
-          typeof lead.total_agendamentos === 'number' && lead.total_agendamentos > 0
-            ? lead.total_agendamentos
-            : prev.total_agendamentos,
-        atualizado_em: new Date().toISOString()
-      };
-      this.db.leads[index] = updatedLead;
-      // Atualiza redundância nos agendamentos do lead quando preenchido pelo admin
-      for (const agd of this.db.agendamentos) {
-        if (agd.id_lead === updatedLead.id_lead) {
-          if (updatedLead.local) agd.local = updatedLead.local;
-          if (updatedLead.aluno_ganhador) agd.aluno_ganhador = updatedLead.aluno_ganhador;
+    if (index < 0) return null;
+    const prev = this.db.leads[index];
+    const digits = (lead.whatsapp || '').replace(/\D/g, '');
+    const whatsappNormalizado = digits.length >= 10 ? normalizarWhatsApp(digits) : (digits || prev.whatsapp);
+    const localNorm = (lead.local || '').trim() || undefined;
+    const alunoNorm = (lead.aluno_ganhador || '').trim() || undefined;
+    const prevLocalNorm = (prev.local || '').trim() || undefined;
+    const prevAlunoNorm = (prev.aluno_ganhador || '').trim() || undefined;
+
+    const updatedLead: LeadEntity = {
+      ...prev,
+      ...lead,
+      whatsapp: whatsappNormalizado,
+      local: localNorm,
+      aluno_ganhador: alunoNorm,
+      origem_primeiro_evento:
+        lead.origem_primeiro_evento !== undefined
+          ? lead.origem_primeiro_evento
+          : prev.origem_primeiro_evento,
+      responsavel_id: lead.responsavel_id || prev.responsavel_id,
+      criado_em: lead.criado_em || prev.criado_em,
+      total_agendamentos:
+        typeof lead.total_agendamentos === 'number' && lead.total_agendamentos > 0
+          ? lead.total_agendamentos
+          : prev.total_agendamentos,
+      atualizado_em: new Date().toISOString()
+    };
+    this.db.leads[index] = updatedLead;
+
+    // Atualiza redundância nos agendamentos do lead quando alterado pelo admin
+    for (const agd of this.db.agendamentos) {
+      if (agd.id_lead === updatedLead.id_lead) {
+        if (localNorm) {
+          agd.local = localNorm;
+        } else if (prevLocalNorm && (agd.local || '').trim() === prevLocalNorm) {
+          agd.local = undefined;
+        }
+        if (alunoNorm) {
+          agd.aluno_ganhador = alunoNorm;
+        } else if (prevAlunoNorm && (agd.aluno_ganhador || '').trim() === prevAlunoNorm) {
+          agd.aluno_ganhador = undefined;
         }
       }
+    }
+    return updatedLead;
+  }
+
+  private applyLeadRespostasInternal(
+    idLead: string,
+    entries: Array<{ id_agendamento: string; id_campo: string; valor: string }>,
+    perBookingLocal?: Record<string, string>
+  ): void {
+    const agora = new Date().toISOString();
+    const isTurmaText = (txt: string) => {
+      const n = txt.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      return /\b(turma|serie|ano escolar|classe|sala|turno|periodo|grau)\b/.test(n);
+    };
+    const isAlunoNomeText = (txt: string) => {
+      if (isTurmaText(txt)) return false;
+      const n = txt.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      return /(aluno|ganhador|premiado|estudante|filho|crianca)/.test(n);
+    };
+
+    for (const entry of entries) {
+      const idCampo = (entry.id_campo || '').trim();
+      if (!idCampo) continue;
+      const idAgd = (entry.id_agendamento || '').trim();
+      const valorNorm = (entry.valor || '').trim();
+
+      let existingIdx = this.db.respostas.findIndex(r =>
+        idAgd
+          ? r.id_campo === idCampo && r.id_agendamento === idAgd
+          : r.id_campo === idCampo && r.id_lead === idLead && !r.id_agendamento
+      );
+
+      // Reaproveita resposta legada sem id_agendamento caso exista para o mesmo lead/campo
+      if (existingIdx < 0 && idAgd) {
+        existingIdx = this.db.respostas.findIndex(
+          r => r.id_campo === idCampo && r.id_lead === idLead && !r.id_agendamento
+        );
+      }
+
+      if (valorNorm) {
+        if (existingIdx >= 0) {
+          this.db.respostas[existingIdx] = {
+            ...this.db.respostas[existingIdx],
+            id_lead: idLead,
+            id_agendamento: idAgd || this.db.respostas[existingIdx].id_agendamento || '',
+            valor: valorNorm
+          };
+        } else {
+          const newId = `RSP-${gerarCodigoAleatorio(6)}`;
+          this.db.respostas.push({
+            id_resposta: newId,
+            id_agendamento: idAgd,
+            id_lead: idLead,
+            id_campo: idCampo,
+            valor: valorNorm,
+            criado_em: agora
+          });
+        }
+
+        // Mantém redundância do nome do aluno se o campo de aluno foi preenchido e estava vazio
+        const campo = this.db.campos_formulario.find(c => c.id_campo === idCampo);
+        const campoTexto = `${campo?.label || ''} ${campo?.nome_campo || ''}`;
+        if (campo && isAlunoNomeText(campoTexto)) {
+          const leadRef = this.db.leads.find(l => l.id_lead === idLead);
+          if (leadRef && !(leadRef.aluno_ganhador || '').trim()) {
+            leadRef.aluno_ganhador = valorNorm;
+            leadRef.atualizado_em = agora;
+          }
+          if (idAgd) {
+            const agdRef = this.db.agendamentos.find(a => a.id_agendamento === idAgd);
+            if (agdRef && !(agdRef.aluno_ganhador || '').trim()) {
+              agdRef.aluno_ganhador = valorNorm;
+            }
+          }
+        }
+      } else if (existingIdx >= 0) {
+        // Permite deixar explicitamente em branco removendo a resposta vazia
+        this.db.respostas.splice(existingIdx, 1);
+      }
+    }
+
+    if (perBookingLocal) {
+      for (const [idAgd, rawLocal] of Object.entries(perBookingLocal)) {
+        const agdRef = this.db.agendamentos.find(
+          a => a.id_agendamento === idAgd && a.id_lead === idLead
+        );
+        if (agdRef) {
+          agdRef.local = (rawLocal || '').trim() || undefined;
+        }
+      }
+    }
+  }
+
+  public updateLead(lead: LeadEntity) {
+    const updated = this.applyLeadUpdateInternal(lead);
+    if (updated) {
       this.salvar(this.db);
     }
+  }
+
+  public saveLeadRespostas(
+    idLead: string,
+    entries: Array<{ id_agendamento: string; id_campo: string; valor: string }>,
+    perBookingLocal?: Record<string, string>
+  ) {
+    this.applyLeadRespostasInternal(idLead, entries, perBookingLocal);
+    const leadRef = this.db.leads.find(l => l.id_lead === idLead);
+    if (leadRef) {
+      leadRef.atualizado_em = new Date().toISOString();
+    }
+    this.log('INFO', 'LEAD_ANSWERS_UPDATED', `Respostas de formulário do lead ${idLead} atualizadas pelo admin.`);
+    this.salvar(this.db);
+  }
+
+  public updateLeadWithRespostas(
+    lead: LeadEntity,
+    entries: Array<{ id_agendamento: string; id_campo: string; valor: string }>,
+    perBookingLocal?: Record<string, string>
+  ): LeadEntity | null {
+    const updated = this.applyLeadUpdateInternal(lead);
+    if (!updated) return null;
+    this.applyLeadRespostasInternal(lead.id_lead, entries, perBookingLocal);
+    this.log(
+      'INFO',
+      'LEAD_UPDATED',
+      `Cadastro e respostas de ${updated.nome} (${updated.id_lead}) atualizados pelo admin.`
+    );
+    this.salvar(this.db);
+    return this.db.leads.find(l => l.id_lead === lead.id_lead) || updated;
   }
 
   public updateLeadClientStatus(idLead: string, novoStatus: StatusClienteLead) {

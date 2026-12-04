@@ -1,8 +1,14 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { storage } from '../../services/storageService';
 import { isCloudActive } from '../../services/driveSyncService';
-import { BookingSubmissionPayload, BookingSuccessResult, WaitlistSuccessResult } from '../../types/api';
+import {
+  BookingSubmissionPayload,
+  BookingSuccessResult,
+  WaitlistSuccessResult,
+  ProtocolRespostaItem
+} from '../../types/api';
 import { EventoEntity, CampoFormularioEntity } from '../../types/database';
+import { ProtocolVaultModal } from '../protocols/ProtocolVaultModal';
 import {
   formatarDataBR,
   formatarMoedaBRL,
@@ -24,7 +30,11 @@ import {
   Sun,
   Moon,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   Check,
+  Copy,
+  Lock,
   Mail,
   MapPin,
   MessageSquare,
@@ -55,6 +65,8 @@ interface SavedPublicBooking {
   email: string;
   whatsapp: string;
   local?: string;
+  aluno_ganhador?: string;
+  respostas?: ProtocolRespostaItem[];
   evento_nome: string;
   slug_evento: string;
   data: string;
@@ -193,6 +205,10 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [resultadoSucesso, setResultadoSucesso] = useState<BookingSuccessResult | null>(null);
   const [thankYouSecondsLeft, setThankYouSecondsLeft] = useState<number>(8);
+  const [showThankYouDetails, setShowThankYouDetails] = useState<boolean>(false);
+  const [expandedSavedProtocols, setExpandedSavedProtocols] = useState<Record<string, boolean>>({});
+  const [copiedSavedProtocol, setCopiedSavedProtocol] = useState<string | null>(null);
+  const [adminVaultOpen, setAdminVaultOpen] = useState<boolean>(false);
   const bookingRequestIdRef = useRef<{ signature: string; id: string } | null>(null);
 
   // Filtro da Landing Page Pública
@@ -605,13 +621,26 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
       const result = await storage.createBookingWithCloud(payload);
       bookingRequestIdRef.current = null;
 
+      const respostasComLabel: ProtocolRespostaItem[] =
+        Array.isArray(result.respostas) && result.respostas.length > 0
+          ? result.respostas
+          : camposDoEvento
+              .filter((c) => Boolean((respostasSanitizadas[c.id_campo] || '').trim()))
+              .map((c) => ({
+                id_campo: c.id_campo,
+                label: limparAsteriscoLabel(c.label || c.nome_campo) || c.id_campo,
+                valor: (respostasSanitizadas[c.id_campo] || '').trim()
+              }));
+
       const newSavedItem: SavedPublicBooking = {
         protocolo: result.protocolo,
         contato: whatsapp.trim(),
         nome: nome.trim(),
         email: email.trim().toLowerCase(),
         whatsapp: whatsapp.trim(),
-        local: valorLocalFinal,
+        local: valorLocalFinal || undefined,
+        aluno_ganhador: alunoGanhadorExtraido || undefined,
+        respostas: respostasComLabel,
         evento_nome: result.evento_nome,
         slug_evento: eventoAtual.slug,
         data: result.data,
@@ -994,6 +1023,52 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                 </span>
               </div>
             )}
+
+            {/* Seta recolhida com todas as respostas do protocolo */}
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={() => setShowThankYouDetails((v) => !v)}
+                className="w-full px-3 py-2 rounded-xl bg-neutral-50 dark:bg-neutral-950/70 hover:bg-neutral-100 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 flex items-center justify-between text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 transition-colors cursor-pointer"
+              >
+                <span>{showThankYouDetails ? 'Ocultar dados completos' : 'Ver todas as respostas do protocolo'}</span>
+                {showThankYouDetails ? (
+                  <ChevronUp className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                )}
+              </button>
+
+              {showThankYouDetails && (
+                <div className="mt-2 p-3 rounded-xl bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 space-y-1.5 text-[11px]">
+                  {email.trim() && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-neutral-500 dark:text-neutral-400">E-mail:</span>
+                      <span className="text-neutral-900 dark:text-white text-right break-all">{email.trim()}</span>
+                    </div>
+                  )}
+                  {(resultRespostas =>
+                    resultRespostas.map((r, idx) => (
+                      <div key={`${r.id_campo}-${idx}`} className="flex items-start justify-between gap-2">
+                        <span className="text-neutral-500 dark:text-neutral-400">{r.label}:</span>
+                        <span className="text-neutral-900 dark:text-white font-medium text-right break-words">
+                          {r.valor}
+                        </span>
+                      </div>
+                    )))(
+                    Array.isArray(resultadoSucesso.respostas) && resultadoSucesso.respostas.length > 0
+                      ? resultadoSucesso.respostas
+                      : camposDoEvento
+                          .filter((c) => Boolean((respostasCustom[c.id_campo] || '').trim()))
+                          .map((c) => ({
+                            id_campo: c.id_campo,
+                            label: limparAsteriscoLabel(c.label || c.nome_campo) || c.id_campo,
+                            valor: (respostasCustom[c.id_campo] || '').trim()
+                          }))
+                  )}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="p-3.5 bg-orange-50 dark:bg-orange-950/30 border border-orange-200 dark:border-orange-900/50 rounded-xl text-left text-xs text-orange-900 dark:text-orange-200">
@@ -1279,18 +1354,41 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                     >
                       <div className="space-y-2 min-w-0">
                         <div className="flex items-center justify-between gap-2">
-                          <span
-                            className={`font-mono text-xs font-bold ${
-                              isCancelled
-                                ? 'text-neutral-500 dark:text-neutral-400 line-through'
-                                : 'text-orange-600 dark:text-orange-400'
-                            }`}
-                          >
-                            {item.protocolo}
-                          </span>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`font-mono text-xs font-bold truncate ${
+                                isCancelled
+                                  ? 'text-neutral-500 dark:text-neutral-400 line-through'
+                                  : 'text-orange-600 dark:text-orange-400'
+                              }`}
+                            >
+                              {item.protocolo}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (navigator.clipboard) {
+                                  navigator.clipboard.writeText(item.protocolo).catch(() => {});
+                                }
+                                setCopiedSavedProtocol(item.protocolo);
+                                setTimeout(
+                                  () => setCopiedSavedProtocol((cur) => (cur === item.protocolo ? null : cur)),
+                                  1800
+                                );
+                              }}
+                              title="Copiar número do protocolo"
+                              className="p-1 rounded text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer shrink-0"
+                            >
+                              {copiedSavedProtocol === item.protocolo ? (
+                                <Check className="w-3 h-3 text-emerald-500" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                            </button>
+                          </div>
 
                           <span
-                            className={`px-2.5 py-0.5 rounded-md text-[11px] font-bold tracking-wide uppercase ${
+                            className={`px-2.5 py-0.5 rounded-md text-[11px] font-bold tracking-wide uppercase shrink-0 ${
                               isCancelled
                                 ? 'bg-neutral-300 dark:bg-neutral-700 text-neutral-800 dark:text-neutral-200'
                                 : liveStatus === 'REALIZADO'
@@ -1324,20 +1422,149 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                           {formatarDataBR(dataExibida)} às {horaExibida}
                         </p>
 
-                        {isCancelled && (
-                          <div className="p-2.5 rounded-xl bg-neutral-300/60 dark:bg-neutral-900/60 border border-neutral-300 dark:border-neutral-700 text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
-                            Agendamento Cancelado · Vaga liberada na agenda.
-                          </div>
-                        )}
+                        {/* Seta recolhida: exibe todas as respostas salvas no protocolo do cliente */}
+                        {(() => {
+                          const isDetailsOpen = Boolean(expandedSavedProtocols[item.protocolo]);
+                          const cleanReason = String(cancelEligibility.reason || '').replace(
+                            /^N[ãa]o pode mais cancelar:\s*/i,
+                            ''
+                          );
+                          const liveLead = liveAgd
+                            ? db.leads.find((l) => l.id_lead === liveAgd.id_lead)
+                            : undefined;
+                          const localExibido = item.local || liveAgd?.local || liveLead?.local || '';
+                          const alunoExibido =
+                            item.aluno_ganhador || liveAgd?.aluno_ganhador || liveLead?.aluno_ganhador || '';
+                          const respostasExibidas: ProtocolRespostaItem[] =
+                            Array.isArray(item.respostas) && item.respostas.length > 0
+                              ? item.respostas
+                              : liveAgd
+                              ? db.respostas
+                                  .filter((r) => r.id_agendamento === liveAgd.id_agendamento)
+                                  .map((r) => {
+                                    const cf = db.campos_formulario.find((c) => c.id_campo === r.id_campo);
+                                    return {
+                                      id_campo: r.id_campo,
+                                      label: limparAsteriscoLabel(cf?.label || cf?.nome_campo) || r.id_campo,
+                                      valor: r.valor
+                                    };
+                                  })
+                              : [];
 
-                        {liveStatus === 'CONFIRMADO' && !cancelEligibility.allowed && (
-                          <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
-                            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-                            <span>
-                              <strong>Não pode mais cancelar:</strong> {cancelEligibility.reason}
-                            </span>
-                          </div>
-                        )}
+                          return (
+                            <>
+                              <div className="pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedSavedProtocols((prev) => ({
+                                      ...prev,
+                                      [item.protocolo]: !prev[item.protocolo]
+                                    }))
+                                  }
+                                  className="w-full px-3 py-2 rounded-xl bg-neutral-50 dark:bg-neutral-950/60 hover:bg-neutral-100 dark:hover:bg-neutral-800/80 border border-neutral-200 dark:border-neutral-800 flex items-center justify-between text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 transition-colors cursor-pointer"
+                                >
+                                  <span>
+                                    {isDetailsOpen ? 'Ocultar dados do protocolo' : 'Ver dados do protocolo'}
+                                  </span>
+                                  {isDetailsOpen ? (
+                                    <ChevronUp className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                                  ) : (
+                                    <ChevronDown className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                                  )}
+                                </button>
+
+                                {isDetailsOpen && (
+                                  <div className="mt-2 p-3 rounded-xl bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 space-y-1.5 text-[11px]">
+                                    <div className="flex items-start justify-between gap-2">
+                                      <span className="text-neutral-500 dark:text-neutral-400 shrink-0">Nome:</span>
+                                      <span className="font-semibold text-neutral-900 dark:text-white text-right break-words">
+                                        {item.nome || liveLead?.nome || '-'}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-start justify-between gap-2">
+                                      <span className="text-neutral-500 dark:text-neutral-400 shrink-0">WhatsApp:</span>
+                                      <span className="font-mono text-neutral-900 dark:text-white text-right">
+                                        {item.whatsapp ? formatarTelefoneBR(item.whatsapp) : '-'}
+                                      </span>
+                                    </div>
+                                    {(item.email || liveLead?.email) && (
+                                      <div className="flex items-start justify-between gap-2">
+                                        <span className="text-neutral-500 dark:text-neutral-400 shrink-0">E-mail:</span>
+                                        <span className="text-neutral-900 dark:text-white text-right break-all">
+                                          {item.email || liveLead?.email}
+                                        </span>
+                                      </div>
+                                    )}
+                                    {localExibido && (
+                                      <div className="flex items-start justify-between gap-2">
+                                        <span className="text-neutral-500 dark:text-neutral-400 shrink-0">
+                                          {limparAsteriscoLabel(eventoCard?.label_local) || 'Local / Escola'}:
+                                        </span>
+                                        <span className="font-medium text-neutral-900 dark:text-white text-right break-words">
+                                          {localExibido}
+                                        </span>
+                                      </div>
+                                    )}
+                                    {alunoExibido &&
+                                      !respostasExibidas.some(
+                                        (r) => r.valor.trim().toLowerCase() === alunoExibido.trim().toLowerCase()
+                                      ) && (
+                                        <div className="flex items-start justify-between gap-2">
+                                          <span className="text-neutral-500 dark:text-neutral-400 shrink-0">
+                                            Aluno:
+                                          </span>
+                                          <span className="font-medium text-neutral-900 dark:text-white text-right break-words">
+                                            {alunoExibido}
+                                          </span>
+                                        </div>
+                                      )}
+                                    {respostasExibidas.map((r, idx) => (
+                                      <div
+                                        key={`${item.protocolo}-${r.id_campo}-${idx}`}
+                                        className="flex items-start justify-between gap-2 pt-1 border-t border-neutral-200/60 dark:border-neutral-800/80"
+                                      >
+                                        <span className="text-neutral-500 dark:text-neutral-400">{r.label}:</span>
+                                        <span className="font-medium text-neutral-900 dark:text-white text-right break-words">
+                                          {r.valor}
+                                        </span>
+                                      </div>
+                                    ))}
+                                    {item.criado_em && (
+                                      <div className="flex items-center justify-between gap-2 pt-1 border-t border-neutral-200/60 dark:border-neutral-800/80 text-[10px] text-neutral-400">
+                                        <span>Registrado em:</span>
+                                        <span className="font-mono">
+                                          {new Date(item.criado_em).toLocaleString('pt-BR', {
+                                            day: '2-digit',
+                                            month: '2-digit',
+                                            year: 'numeric',
+                                            hour: '2-digit',
+                                            minute: '2-digit'
+                                          })}
+                                        </span>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+
+                              {isCancelled && (
+                                <div className="p-2.5 rounded-xl bg-neutral-300/60 dark:bg-neutral-900/60 border border-neutral-300 dark:border-neutral-700 text-[11px] font-semibold text-neutral-700 dark:text-neutral-300">
+                                  Agendamento Cancelado · Vaga liberada na agenda.
+                                </div>
+                              )}
+
+                              {liveStatus === 'CONFIRMADO' && !cancelEligibility.allowed && (
+                                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                                  <span>
+                                    <strong>Não pode mais cancelar:</strong> {cleanReason}
+                                  </span>
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
 
                         {feedback && (
                           <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-300 flex items-start gap-2">
@@ -1663,11 +1890,29 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
             {empresaEndereco ? ` · ${empresaEndereco}` : ''}
             {empresaCnpj ? ` · CNPJ ${empresaCnpj}` : ''}
           </span>
-          <span className="flex items-center gap-1.5">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-500 shrink-0" />
-            <span>Agendamento oficial e acompanhamentos</span>
+          <span className="flex items-center gap-3">
+            <span className="flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-500 shrink-0" />
+              <span>Agendamento oficial e acompanhamentos</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setAdminVaultOpen(true)}
+              title="Acesso restrito ao administrador"
+              className="inline-flex items-center gap-1 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 transition-colors cursor-pointer"
+            >
+              <Lock className="w-3 h-3" />
+              <span className="sr-only sm:not-sr-only">Admin</span>
+            </button>
           </span>
         </footer>
+
+        {adminVaultOpen && (
+          <ProtocolVaultModal
+            mode="public_admin"
+            onClose={() => setAdminVaultOpen(false)}
+          />
+        )}
 
         {/* MODAL: EVENTO INDISPONÍVEL + LISTA DE ESPERA */}
         {waitlistEvent && (() => {
@@ -3101,13 +3346,31 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
         <span>
           © {new Date().getFullYear()} {empresaNome}
         </span>
-        <span className="flex items-center gap-1.5">
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-500 shrink-0" />
-          <span>Agendamento seguro</span>
+        <span className="flex items-center gap-3">
+          <span className="flex items-center gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-500 shrink-0" />
+            <span>Agendamento seguro</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setAdminVaultOpen(true)}
+            title="Acesso restrito ao administrador"
+            className="inline-flex items-center gap-1 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 transition-colors cursor-pointer"
+          >
+            <Lock className="w-3 h-3" />
+            <span className="sr-only sm:not-sr-only">Admin</span>
+          </button>
         </span>
       </footer>
 
       {renderSelfServiceModal()}
+      {adminVaultOpen && (
+        <ProtocolVaultModal
+          mode="public_admin"
+          evento={eventoAtual || undefined}
+          onClose={() => setAdminVaultOpen(false)}
+        />
+      )}
     </div>
   );
 };

@@ -440,7 +440,7 @@ function doPost(e) {
         }
       }
 
-      var bookingOutcome = executeAtomicBookingOnDb(currentDb, bookingInput);
+      var bookingOutcome = executeAtomicBookingOnDb(currentDb, bookingInput, folder);
       if (!bookingOutcome.success) {
         var errStatusCode = bookingOutcome.code === "MISSING_REQUIRED_FIELDS" ? 400 : 409;
         return jsonResponse({ status: "error", statusCode: errStatusCode, message: bookingOutcome.error }, errStatusCode);
@@ -453,6 +453,15 @@ function doPost(e) {
       if (reqId) {
         setBookingIdempotencyCache_(reqId, bookingOutcome.data);
       }
+      var vaultSaved = false;
+      try {
+        if (bookingOutcome.protocolCard) {
+          upsertProtocolCardInEventVault_(folder, bookingOutcome.evento, bookingOutcome.protocolCard);
+          vaultSaved = true;
+        }
+      } catch (eVaultCreate) {
+        Logger.log("Erro ao salvar card no cofre de protocolos: " + eVaultCreate);
+      }
       var deltaStatus = syncBookingDeltaToSheets(spreadsheet, bookingOutcome.touched, currentDb);
       setupDailyBackupTrigger();
 
@@ -460,6 +469,7 @@ function doPost(e) {
         status: "success",
         data: bookingOutcome.data,
         touched: bookingOutcome.touched,
+        vaultSaved: vaultSaved,
         sheetsSynced: deltaStatus.ok,
         sheetsWarnings: deltaStatus.warnings,
         spreadsheetUrl: spreadsheet.getUrl()
@@ -479,6 +489,11 @@ function doPost(e) {
       var serializedCancel = JSON.stringify(dbCancel);
       upsertRootJsonFileFast(folder, serializedCancel);
       putToCache(CACHE_KEY_ROOT, serializedCancel, CACHE_TTL_SECONDS);
+      try {
+        syncSingleBookingToVaultIfExists_(folder, dbCancel, cancelOutcome.data);
+      } catch (eVCancel) {
+        Logger.log("Aviso vault cancel: " + eVCancel);
+      }
       syncBookingStatusDeltaToSheets(spreadsheet, dbCancel);
 
       return jsonResponse({
@@ -501,12 +516,74 @@ function doPost(e) {
       var serializedResched = JSON.stringify(dbResched);
       upsertRootJsonFileFast(folder, serializedResched);
       putToCache(CACHE_KEY_ROOT, serializedResched, CACHE_TTL_SECONDS);
+      try {
+        syncSingleBookingToVaultIfExists_(folder, dbResched, reschedOutcome.data);
+      } catch (eVResched) {
+        Logger.log("Aviso vault resched: " + eVResched);
+      }
       syncBookingStatusDeltaToSheets(spreadsheet, dbResched);
 
       return jsonResponse({
         status: "success",
         data: reschedOutcome.data,
         database: dbResched
+      });
+    }
+
+    // 4F. COFRE DE PROTOCOLOS POR EVENTO (JSON SEPARADO NO DRIVE — PROTEGIDO POR SENHA ADMIN)
+    if (action === "GET_EVENT_PROTOCOLS_VAULT") {
+      var dbVaultGet = loadAuthoritativeDatabaseFast(folder, false);
+      var vGetInput = payload.data || payload.payload || payload;
+      var vAuthGet = verifyAdminVaultCredentials_(dbVaultGet, vGetInput);
+      if (!vAuthGet.ok) {
+        return jsonResponse({ status: "unauthorized", statusCode: 401, message: vAuthGet.error }, 401);
+      }
+      var vResult = readProtocolsVaultForAdmin_(folder, dbVaultGet, vGetInput.id_evento || "", vGetInput.slug || "");
+      return jsonResponse({
+        status: "success",
+        adminUser: { id_usuario: vAuthGet.user.id_usuario, nome: vAuthGet.user.nome, perfil: vAuthGet.user.perfil },
+        vault: vResult
+      });
+    }
+
+    if (action === "LOOKUP_PROTOCOL_VAULT") {
+      var dbVaultLk = loadAuthoritativeDatabaseFast(folder, false);
+      var vLkInput = payload.data || payload.payload || payload;
+      var vAuthLk = verifyAdminVaultCredentials_(dbVaultLk, vLkInput);
+      if (!vAuthLk.ok) {
+        return jsonResponse({ status: "unauthorized", statusCode: 401, message: vAuthLk.error }, 401);
+      }
+      var queryProt = String(vLkInput.protocolo || "").trim().toUpperCase();
+      if (!queryProt) {
+        return jsonResponse({ status: "error", statusCode: 400, message: "Informe o número do protocolo para consultar." }, 400);
+      }
+      var lkFound = lookupProtocolInVaultOrDb_(folder, dbVaultLk, queryProt, vLkInput.id_evento || "", vLkInput.slug || "");
+      if (!lkFound) {
+        return jsonResponse({ status: "error", statusCode: 404, message: "Protocolo \"" + queryProt + "\" não encontrado no cofre de JSON nem no banco principal." }, 404);
+      }
+      return jsonResponse({
+        status: "success",
+        adminUser: { id_usuario: vAuthLk.user.id_usuario, nome: vAuthLk.user.nome, perfil: vAuthLk.user.perfil },
+        source: lkFound.source,
+        existsInMainDb: lkFound.existsInMainDb,
+        card: lkFound.card
+      });
+    }
+
+    if (action === "BACKFILL_EVENT_PROTOCOLS_VAULT") {
+      var dbVaultBf = loadAuthoritativeDatabaseFast(folder, true);
+      var vBfInput = payload.data || payload.payload || payload;
+      var vAuthBf = verifyAdminVaultCredentials_(dbVaultBf, vBfInput);
+      if (!vAuthBf.ok) {
+        return jsonResponse({ status: "unauthorized", statusCode: 401, message: vAuthBf.error }, 401);
+      }
+      var bfStats = backfillProtocolsVaultFromDb_(folder, dbVaultBf, vBfInput.id_evento || "", vBfInput.slug || "");
+      var vAfter = readProtocolsVaultForAdmin_(folder, dbVaultBf, vBfInput.id_evento || "", vBfInput.slug || "");
+      return jsonResponse({
+        status: "success",
+        added: bfStats.added,
+        filesUpdated: bfStats.filesUpdated,
+        vault: vAfter
       });
     }
 
@@ -813,7 +890,7 @@ function classifyAlunoLocalFieldServer_(campoObj) {
 // =========================================================================
 // AGENDAMENTO ATÔMICO NO DOCUMENTO MESTRE (ANTI-OVERBOOKING & ANTI-DUPLICIDADE)
 // =========================================================================
-function executeAtomicBookingOnDb(db, bookingData) {
+function executeAtomicBookingOnDb(db, bookingData, dataFolder) {
   db.eventos = Array.isArray(db.eventos) ? db.eventos : [];
   db.horarios = Array.isArray(db.horarios) ? db.horarios : [];
   db.bloqueios = Array.isArray(db.bloqueios) ? db.bloqueios : [];
@@ -1057,8 +1134,8 @@ function executeAtomicBookingOnDb(db, bookingData) {
   }
 
   var dataFmt = String(bookingDataNorm || "").replace(/-/g, "");
-  var rand4 = Utilities.getUuid().slice(0, 4).toUpperCase();
-  var protocolo = "PROT-" + dataFmt + "-" + rand4;
+  var protMeta = generateSequentialProtocolServer_(dataFolder, db, evento, bookingDataNorm);
+  var protocolo = protMeta.protocolo;
   var idAgendamento = "AGD-" + dataFmt + "-" + Utilities.getUuid().slice(0, 6).toUpperCase();
 
   var reqIdNorm = String(bookingData.request_id || "").trim();
@@ -1167,8 +1244,45 @@ function executeAtomicBookingOnDb(db, bookingData) {
   };
   db.logs.unshift(newLog);
 
+  var campoLblMapBook = buildCampoLabelMap_(db.campos_formulario);
+  var respostasDetalhadas = newRespostas.map(function(r) {
+    return {
+      id_campo: r.id_campo,
+      label: campoLblMapBook[String(r.id_campo)] || r.id_campo,
+      valor: r.valor
+    };
+  });
+
+  var protocolCard = {
+    protocolo: protocolo,
+    id_agendamento: idAgendamento,
+    id_evento: evento.id_evento,
+    slug_evento: evento.slug || "",
+    evento_nome: evento.nome || "",
+    ano: protMeta.ano,
+    sequencia: protMeta.sequencia,
+    data_agendamento: bookingDataNorm,
+    hora_inicio: bookingHoraIniNorm,
+    hora_fim: bookingHoraFimNorm,
+    status: "CONFIRMADO",
+    motivo_cancelamento: "",
+    cancelado_em: "",
+    criado_em: nowIso,
+    atualizado_em: nowIso,
+    dados_cliente: {
+      nome: nomeTrim,
+      whatsapp: whatsappNorm,
+      email: emailNorm,
+      local: localNorm,
+      aluno_ganhador: alunoGanhadorNorm
+    },
+    respostas: respostasDetalhadas
+  };
+
   return {
     success: true,
+    evento: evento,
+    protocolCard: protocolCard,
     data: {
       protocolo: protocolo,
       id_agendamento: idAgendamento,
@@ -1178,7 +1292,9 @@ function executeAtomicBookingOnDb(db, bookingData) {
       data: bookingDataNorm,
       hora_inicio: bookingHoraIniNorm,
       hora_fim: bookingHoraFimNorm,
-      mensagem_confirmacao: evento.mensagem_confirmacao || "Seu agendamento foi confirmado com sucesso!"
+      mensagem_confirmacao: evento.mensagem_confirmacao || "Seu agendamento foi confirmado com sucesso!",
+      respostas: respostasDetalhadas,
+      protocol_card: protocolCard
     },
     touched: {
       lead: leadRef,
@@ -3566,3 +3682,461 @@ function formatDate(date) {
   var pad = function(n) { return n < 10 ? "0" + n : n; };
   return pad(date.getDate()) + "-" + pad(date.getMonth() + 1) + "-" + date.getFullYear() + "-" + pad(date.getHours()) + ":" + pad(date.getMinutes());
 }
+
+// =========================================================================
+// COFRE INDEPENDENTE DE PROTOCOLOS POR EVENTO (JSON SEPARADO NO DRIVE)
+// Pasta: Agenda Ativa/AppDatabase_Data/Protocolos_Eventos/Protocolos_<slug>.json
+// Padrão de Protocolo: <INICIAIS_EVENTO>-<SEQUENCIA_4_DIGITOS>/<ANO> (ex: AN10-0001/2026)
+// =========================================================================
+var PROTOCOLS_VAULT_FOLDER_NAME = "Protocolos_Eventos";
+
+function buildEventProtocolPrefixServer_(eventName) {
+  var raw = String(eventName || "");
+  var norm = typeof raw.normalize === "function"
+    ? raw.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    : raw;
+  var cleaned = norm.replace(/[^a-zA-Z0-9\s]/g, " ").trim();
+  if (!cleaned) return "EVT";
+
+  var stopwords = {
+    de: 1, da: 1, do: 1, das: 1, dos: 1, e: 1, em: 1,
+    no: 1, na: 1, nos: 1, nas: 1, para: 1, por: 1, com: 1,
+    a: 1, o: 1, as: 1, os: 1, um: 1, uma: 1, ao: 1, aos: 1
+  };
+  var rawTokens = cleaned.split(/\s+/).filter(Boolean);
+  var meaningful = rawTokens.filter(function(t) {
+    return /^\d+$/.test(t) || !stopwords[t.toLowerCase()];
+  });
+  var tokens = meaningful.length > 0 ? meaningful : rawTokens;
+  var prefix = "";
+  for (var i = 0; i < tokens.length; i++) {
+    var tok = tokens[i];
+    if (/^\d+$/.test(tok)) {
+      prefix += tok;
+    } else {
+      prefix += tok.charAt(0).toUpperCase();
+    }
+  }
+  prefix = prefix.replace(/[^A-Z0-9]/g, "").slice(0, 10);
+  return prefix || "EVT";
+}
+
+function extractYearFromDateIsoServer_(dateIso) {
+  var m = /^(\d{4})/.exec(String(dateIso || "").trim());
+  if (m) {
+    var y = Number(m[1]);
+    if (y >= 2000 && y <= 2100) return y;
+  }
+  return new Date().getFullYear();
+}
+
+function extractSeqFromProtocolServer_(prot, expectedYear) {
+  var s = String(prot || "").trim().toUpperCase();
+  var m = /^([A-Z0-9]+)-(\d{1,6})\/(\d{4})$/.exec(s);
+  if (!m) return 0;
+  var yr = Number(m[3]);
+  if (expectedYear && yr !== expectedYear) return 0;
+  return Number(m[2]) || 0;
+}
+
+function getProtocolsVaultFolder_(dataFolder) {
+  if (!dataFolder) return null;
+  var existing = dataFolder.getFoldersByName(PROTOCOLS_VAULT_FOLDER_NAME);
+  if (existing.hasNext()) return existing.next();
+  return dataFolder.createFolder(PROTOCOLS_VAULT_FOLDER_NAME);
+}
+
+function buildVaultFileNameForEvent_(evento) {
+  var base = String((evento && (evento.slug || evento.id_evento)) || "evento")
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "")
+    .slice(0, 60) || "evento";
+  return "Protocolos_" + base + ".json";
+}
+
+function readEventVaultJson_(vaultFolder, fileName) {
+  if (!vaultFolder || !fileName) return null;
+  var files = vaultFolder.getFilesByName(fileName);
+  if (!files.hasNext()) return null;
+  var f = files.next();
+  try {
+    var parsed = JSON.parse(f.getBlob().getDataAsString("UTF-8"));
+    return { file: f, data: parsed };
+  } catch (e) {
+    return { file: f, data: null };
+  }
+}
+
+function writeEventVaultJson_(vaultFolder, fileName, vaultObj) {
+  var content = JSON.stringify(vaultObj, null, 2);
+  var files = vaultFolder.getFilesByName(fileName);
+  if (files.hasNext()) {
+    var f = files.next();
+    f.setContent(content);
+    return f;
+  }
+  return vaultFolder.createFile(fileName, content, MimeType.PLAIN_TEXT);
+}
+
+function generateSequentialProtocolServer_(dataFolder, db, evento, bookingDataNorm) {
+  var prefixo = buildEventProtocolPrefixServer_(evento && evento.nome);
+  var ano = extractYearFromDateIsoServer_(bookingDataNorm);
+  var maxSeq = 0;
+
+  if (db && Array.isArray(db.agendamentos) && evento) {
+    for (var i = 0; i < db.agendamentos.length; i++) {
+      var a = db.agendamentos[i];
+      if (!a || a.id_evento !== evento.id_evento) continue;
+      var s1 = extractSeqFromProtocolServer_(a.protocolo, ano);
+      if (s1 > maxSeq) maxSeq = s1;
+    }
+  }
+
+  // Também consulta o JSON separado do evento para nunca repetir um número mesmo se um agendamento for excluído
+  if (dataFolder && evento) {
+    try {
+      var vFolder = getProtocolsVaultFolder_(dataFolder);
+      var fName = buildVaultFileNameForEvent_(evento);
+      var existingVault = readEventVaultJson_(vFolder, fName);
+      var vList = existingVault && existingVault.data && Array.isArray(existingVault.data.protocolos)
+        ? existingVault.data.protocolos
+        : [];
+      for (var j = 0; j < vList.length; j++) {
+        var s2 = extractSeqFromProtocolServer_(vList[j] && vList[j].protocolo, ano);
+        if (s2 > maxSeq) maxSeq = s2;
+      }
+    } catch (eSeqVault) {}
+  }
+
+  var nextSeq = maxSeq + 1;
+  var seqStr = String(nextSeq);
+  while (seqStr.length < 4) seqStr = "0" + seqStr;
+  return {
+    protocolo: prefixo + "-" + seqStr + "/" + ano,
+    prefixo: prefixo,
+    ano: ano,
+    sequencia: nextSeq
+  };
+}
+
+function upsertProtocolCardInEventVault_(dataFolder, evento, card) {
+  if (!dataFolder || !evento || !card || !card.protocolo) return null;
+  var vFolder = getProtocolsVaultFolder_(dataFolder);
+  var fileName = buildVaultFileNameForEvent_(evento);
+  var found = readEventVaultJson_(vFolder, fileName);
+  var nowIso = new Date().toISOString();
+  var vaultObj = (found && found.data && typeof found.data === "object")
+    ? found.data
+    : {
+        versao: "1.0",
+        id_evento: evento.id_evento || "",
+        slug_evento: evento.slug || "",
+        evento_nome: evento.nome || "",
+        prefixo: buildEventProtocolPrefixServer_(evento.nome),
+        criado_em: nowIso,
+        atualizado_em: nowIso,
+        total_protocolos: 0,
+        protocolos: []
+      };
+
+  if (!Array.isArray(vaultObj.protocolos)) vaultObj.protocolos = [];
+  vaultObj.evento_nome = evento.nome || vaultObj.evento_nome || "";
+  vaultObj.slug_evento = evento.slug || vaultObj.slug_evento || "";
+  vaultObj.id_evento = evento.id_evento || vaultObj.id_evento || "";
+  vaultObj.prefixo = buildEventProtocolPrefixServer_(evento.nome || vaultObj.evento_nome);
+
+  var protKey = String(card.protocolo || "").trim().toUpperCase();
+  var updatedIdx = -1;
+  for (var i = 0; i < vaultObj.protocolos.length; i++) {
+    if (String((vaultObj.protocolos[i] && vaultObj.protocolos[i].protocolo) || "").trim().toUpperCase() === protKey) {
+      updatedIdx = i;
+      break;
+    }
+  }
+  if (updatedIdx >= 0) {
+    var prev = vaultObj.protocolos[updatedIdx];
+    vaultObj.protocolos[updatedIdx] = Object.assign({}, prev, card, {
+      dados_cliente: Object.assign({}, prev.dados_cliente || {}, card.dados_cliente || {}),
+      respostas: (Array.isArray(card.respostas) && card.respostas.length > 0) ? card.respostas : (prev.respostas || []),
+      atualizado_em: nowIso
+    });
+  } else {
+    vaultObj.protocolos.unshift(card);
+  }
+  vaultObj.total_protocolos = vaultObj.protocolos.length;
+  vaultObj.atualizado_em = nowIso;
+
+  return writeEventVaultJson_(vFolder, fileName, vaultObj);
+}
+
+function buildProtocolCardFromDbRecord_(db, agd) {
+  if (!db || !agd) return null;
+  var evento = null;
+  if (Array.isArray(db.eventos)) {
+    for (var e = 0; e < db.eventos.length; e++) {
+      if (db.eventos[e] && db.eventos[e].id_evento === agd.id_evento) {
+        evento = db.eventos[e];
+        break;
+      }
+    }
+  }
+  var lead = null;
+  if (Array.isArray(db.leads)) {
+    for (var l = 0; l < db.leads.length; l++) {
+      if (db.leads[l] && db.leads[l].id_lead === agd.id_lead) {
+        lead = db.leads[l];
+        break;
+      }
+    }
+  }
+  var lblMap = buildCampoLabelMap_(db.campos_formulario);
+  var resps = [];
+  if (Array.isArray(db.respostas)) {
+    for (var r = 0; r < db.respostas.length; r++) {
+      var item = db.respostas[r];
+      if (!item || item.id_agendamento !== agd.id_agendamento) continue;
+      resps.push({
+        id_campo: item.id_campo || "",
+        label: lblMap[String(item.id_campo || "")] || item.id_campo || "",
+        valor: String(item.valor || "")
+      });
+    }
+  }
+  var ano = extractYearFromDateIsoServer_(agd.data_agendamento || agd.criado_em);
+  var seq = extractSeqFromProtocolServer_(agd.protocolo, ano);
+  return {
+    evento: evento,
+    card: {
+      protocolo: String(agd.protocolo || ""),
+      id_agendamento: String(agd.id_agendamento || ""),
+      id_evento: String(agd.id_evento || ""),
+      slug_evento: String((evento && evento.slug) || ""),
+      evento_nome: String((evento && evento.nome) || "Evento"),
+      ano: ano,
+      sequencia: seq,
+      data_agendamento: String(agd.data_agendamento || ""),
+      hora_inicio: String(agd.hora_inicio || ""),
+      hora_fim: String(agd.hora_fim || ""),
+      status: String(agd.status || "CONFIRMADO"),
+      motivo_cancelamento: String(agd.motivo_cancelamento || ""),
+      cancelado_em: String(agd.cancelado_em || ""),
+      criado_em: String(agd.criado_em || ""),
+      atualizado_em: new Date().toISOString(),
+      dados_cliente: {
+        nome: String((lead && lead.nome) || ""),
+        whatsapp: String((lead && lead.whatsapp) || ""),
+        email: String((lead && lead.email) || ""),
+        local: String(agd.local || (lead && lead.local) || ""),
+        aluno_ganhador: String(agd.aluno_ganhador || (lead && lead.aluno_ganhador) || "")
+      },
+      respostas: resps
+    }
+  };
+}
+
+function syncSingleBookingToVaultIfExists_(dataFolder, db, agd) {
+  if (!dataFolder || !db || !agd) return;
+  var built = buildProtocolCardFromDbRecord_(db, agd);
+  if (!built || !built.evento) return;
+  upsertProtocolCardInEventVault_(dataFolder, built.evento, built.card);
+}
+
+function verifyAdminVaultCredentials_(db, input) {
+  var pwd = String((input && (input.adminPassword || input.senha || input.password)) || "").trim();
+  var email = String((input && (input.adminEmail || input.email)) || "").trim().toLowerCase();
+  if (!pwd) {
+    return { ok: false, error: "Informe a senha de administrador para acessar o cofre de protocolos." };
+  }
+  var users = (db && Array.isArray(db.usuarios)) ? db.usuarios.slice() : [];
+  var hasDefaultAdmin = false;
+  for (var d = 0; d < users.length; d++) {
+    if (users[d] && (users[d].id_usuario === "USR-001" || String(users[d].email || "").trim().toLowerCase() === "admin")) {
+      hasDefaultAdmin = true;
+      break;
+    }
+  }
+  if (!hasDefaultAdmin) {
+    users.push({ id_usuario: "USR-001", nome: "Administrador", email: "admin", senha: "admin", perfil: "ADMIN", ativo: true });
+  }
+
+  for (var i = 0; i < users.length; i++) {
+    var u = users[i];
+    if (!u || u.ativo === false) continue;
+    var perfil = String(u.perfil || "").toUpperCase();
+    var isAllowedRole = perfil === "ADMIN" || perfil === "GESTOR" || perfil === "COMERCIAL";
+    if (!isAllowedRole) continue;
+    var uEmail = String(u.email || "").trim().toLowerCase();
+    var uSenha = String(u.senha || "").trim();
+    if (email && uEmail !== email) continue;
+    if (uSenha && uSenha === pwd) {
+      return { ok: true, user: u };
+    }
+  }
+  return { ok: false, error: "Credenciais inválidas ou sem permissão de administrador/gestor." };
+}
+
+function readProtocolsVaultForAdmin_(dataFolder, db, idEventoFilter, slugFilter) {
+  var vFolder = getProtocolsVaultFolder_(dataFolder);
+  var idNorm = String(idEventoFilter || "").trim();
+  var slugNorm = String(slugFilter || "").trim().toLowerCase();
+
+  var mainProtSet = {};
+  if (db && Array.isArray(db.agendamentos)) {
+    for (var a = 0; a < db.agendamentos.length; a++) {
+      if (db.agendamentos[a] && db.agendamentos[a].protocolo) {
+        mainProtSet[String(db.agendamentos[a].protocolo).trim().toUpperCase()] = true;
+      }
+    }
+  }
+
+  var filesInfo = [];
+  var allCards = [];
+  var filesIter = vFolder.getFiles();
+  while (filesIter.hasNext()) {
+    var f = filesIter.next();
+    var name = f.getName();
+    if (name.indexOf("Protocolos_") !== 0 || name.slice(-5) !== ".json") continue;
+    try {
+      var parsed = JSON.parse(f.getBlob().getDataAsString("UTF-8"));
+      if (!parsed || typeof parsed !== "object") continue;
+      var evId = String(parsed.id_evento || "");
+      var evSlug = String(parsed.slug_evento || "").toLowerCase();
+      if (idNorm && evId && evId !== idNorm && (!slugNorm || evSlug !== slugNorm)) continue;
+      if (!idNorm && slugNorm && evSlug && evSlug !== slugNorm) continue;
+
+      var list = Array.isArray(parsed.protocolos) ? parsed.protocolos : [];
+      filesInfo.push({
+        fileName: name,
+        fileUrl: f.getUrl(),
+        id_evento: evId,
+        slug_evento: parsed.slug_evento || "",
+        evento_nome: parsed.evento_nome || "",
+        prefixo: parsed.prefixo || "",
+        total_protocolos: list.length,
+        atualizado_em: parsed.atualizado_em || ""
+      });
+      for (var i = 0; i < list.length; i++) {
+        var c = list[i];
+        if (!c || !c.protocolo) continue;
+        var pKey = String(c.protocolo).trim().toUpperCase();
+        allCards.push(Object.assign({}, c, { existsInMainDb: Boolean(mainProtSet[pKey]) }));
+      }
+    } catch (eReadV) {}
+  }
+
+  allCards.sort(function(x, y) {
+    return String(y.criado_em || "").localeCompare(String(x.criado_em || ""));
+  });
+
+  return {
+    folderName: PROTOCOLS_VAULT_FOLDER_NAME,
+    folderUrl: vFolder.getUrl(),
+    files: filesInfo,
+    total: allCards.length,
+    protocolos: allCards
+  };
+}
+
+function lookupProtocolInVaultOrDb_(dataFolder, db, queryProtUpper, idEventoFilter, slugFilter) {
+  var vaultData = readProtocolsVaultForAdmin_(dataFolder, db, idEventoFilter, slugFilter);
+  for (var i = 0; i < vaultData.protocolos.length; i++) {
+    var c = vaultData.protocolos[i];
+    if (String(c.protocolo || "").trim().toUpperCase() === queryProtUpper) {
+      return { source: "vault_json", existsInMainDb: Boolean(c.existsInMainDb), card: c };
+    }
+  }
+  // Se filtrou por evento e não achou, busca em todos os arquivos do cofre
+  if (idEventoFilter || slugFilter) {
+    var allVault = readProtocolsVaultForAdmin_(dataFolder, db, "", "");
+    for (var j = 0; j < allVault.protocolos.length; j++) {
+      var c2 = allVault.protocolos[j];
+      if (String(c2.protocolo || "").trim().toUpperCase() === queryProtUpper) {
+        return { source: "vault_json", existsInMainDb: Boolean(c2.existsInMainDb), card: c2 };
+      }
+    }
+  }
+  // Fallback: busca no banco principal caso seja um protocolo anterior ao cofre
+  if (db && Array.isArray(db.agendamentos)) {
+    for (var a = 0; a < db.agendamentos.length; a++) {
+      var agd = db.agendamentos[a];
+      if (agd && String(agd.protocolo || "").trim().toUpperCase() === queryProtUpper) {
+        var built = buildProtocolCardFromDbRecord_(db, agd);
+        if (built && built.card) {
+          return { source: "main_db", existsInMainDb: true, card: built.card };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function backfillProtocolsVaultFromDb_(dataFolder, db, idEventoFilter, slugFilter) {
+  var idNorm = String(idEventoFilter || "").trim();
+  var slugNorm = String(slugFilter || "").trim().toLowerCase();
+  var eventos = (db && Array.isArray(db.eventos)) ? db.eventos : [];
+  var agds = (db && Array.isArray(db.agendamentos)) ? db.agendamentos : [];
+  var vFolder = getProtocolsVaultFolder_(dataFolder);
+  var added = 0;
+  var filesUpdated = 0;
+
+  for (var e = 0; e < eventos.length; e++) {
+    var ev = eventos[e];
+    if (!ev) continue;
+    if (idNorm && ev.id_evento !== idNorm && (!slugNorm || String(ev.slug || "").toLowerCase() !== slugNorm)) continue;
+    if (!idNorm && slugNorm && String(ev.slug || "").toLowerCase() !== slugNorm) continue;
+
+    var fileName = buildVaultFileNameForEvent_(ev);
+    var found = readEventVaultJson_(vFolder, fileName);
+    var nowIso = new Date().toISOString();
+    var vaultObj = (found && found.data && typeof found.data === "object")
+      ? found.data
+      : {
+          versao: "1.0",
+          id_evento: ev.id_evento || "",
+          slug_evento: ev.slug || "",
+          evento_nome: ev.nome || "",
+          prefixo: buildEventProtocolPrefixServer_(ev.nome),
+          criado_em: nowIso,
+          atualizado_em: nowIso,
+          total_protocolos: 0,
+          protocolos: []
+        };
+    if (!Array.isArray(vaultObj.protocolos)) vaultObj.protocolos = [];
+
+    var existingSet = {};
+    for (var p = 0; p < vaultObj.protocolos.length; p++) {
+      var pk = String((vaultObj.protocolos[p] && vaultObj.protocolos[p].protocolo) || "").trim().toUpperCase();
+      if (pk) existingSet[pk] = true;
+    }
+
+    var changed = !found;
+    for (var a = 0; a < agds.length; a++) {
+      var agd = agds[a];
+      if (!agd || agd.id_evento !== ev.id_evento || !agd.protocolo) continue;
+      var key = String(agd.protocolo).trim().toUpperCase();
+      if (existingSet[key]) continue; // Nunca sobrescreve um card já preservado no cofre
+      var built = buildProtocolCardFromDbRecord_(db, agd);
+      if (built && built.card) {
+        vaultObj.protocolos.push(built.card);
+        existingSet[key] = true;
+        added++;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      vaultObj.protocolos.sort(function(x, y) {
+        return String(y.criado_em || "").localeCompare(String(x.criado_em || ""));
+      });
+      vaultObj.total_protocolos = vaultObj.protocolos.length;
+      vaultObj.atualizado_em = nowIso;
+      writeEventVaultJson_(vFolder, fileName, vaultObj);
+      filesUpdated++;
+    }
+  }
+
+  return { added: added, filesUpdated: filesUpdated };
+}
+

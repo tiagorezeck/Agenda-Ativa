@@ -4,6 +4,7 @@ import { storage } from '../../services/storageService';
 import { buildPublicEventPath } from '../../services/driveSyncService';
 import { formatarDataBR, formatarMoedaBRL, formatarTelefoneBR, normalizarDataIso, normalizarHoraHHMM } from '../../utils/formatters';
 import { EventModal, EventModalTab } from './EventModal';
+import { ProtocolVaultModal } from '../protocols/ProtocolVaultModal';
 import {
   Calendar,
   Clock,
@@ -17,6 +18,7 @@ import {
   Play,
   Pause,
   FileSpreadsheet,
+  FileJson,
   Tag,
   Repeat,
   MapPin,
@@ -38,6 +40,7 @@ export const EventListView: React.FC<EventListViewProps> = ({
   const [modalInitialTab, setModalInitialTab] = useState<EventModalTab>('geral');
   const [editingEvent, setEditingEvent] = useState<EventoEntity | null>(null);
   const [agendadosModalEvento, setAgendadosModalEvento] = useState<EventoEntity | null>(null);
+  const [protocolosModalEvento, setProtocolosModalEvento] = useState<EventoEntity | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmDeleteAgdId, setConfirmDeleteAgdId] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -335,6 +338,17 @@ export const EventListView: React.FC<EventListViewProps> = ({
                     </span>
                   </button>
 
+                  {/* Cofre de Protocolos JSON do Evento */}
+                  <button
+                    type="button"
+                    onClick={() => setProtocolosModalEvento(ev)}
+                    title="Ver todos os protocolos salvos no arquivo JSON separado deste evento"
+                    className="px-3 py-2 bg-neutral-50 hover:bg-emerald-50 dark:bg-neutral-950 dark:hover:bg-emerald-950/40 border border-neutral-200 dark:border-neutral-800 hover:border-emerald-300 dark:hover:border-emerald-800 rounded-lg text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:text-emerald-700 dark:hover:text-emerald-400 flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <FileJson className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                    <span className="hidden sm:inline">Protocolos</span>
+                  </button>
+
                   {/* Disponibilidade */}
                   <button
                     onClick={() => handleEdit(ev, 'disponibilidade')}
@@ -557,6 +571,16 @@ export const EventListView: React.FC<EventListViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal Cofre de Protocolos (JSON separado por evento) */}
+      {protocolosModalEvento && (
+        <ProtocolVaultModal
+          mode="system_event"
+          evento={protocolosModalEvento}
+          onClose={() => setProtocolosModalEvento(null)}
+          onRestored={() => setRefreshKey(k => k + 1)}
+        />
       )}
 
       {/* Modal de Criação / Edição */}

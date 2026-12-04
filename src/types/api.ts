@@ -56,6 +56,38 @@ export interface BookingSubmissionPayload {
   respostas_customizadas: Record<string, string>; // campo_id -> valor
 }
 
+export interface ProtocolRespostaItem {
+  id_campo: string;
+  label: string;
+  valor: string;
+}
+
+export interface ProtocolVaultCard {
+  protocolo: string;
+  id_agendamento: string;
+  id_evento: string;
+  slug_evento: string;
+  evento_nome: string;
+  ano: number;
+  sequencia: number;
+  data_agendamento: string;
+  hora_inicio: string;
+  hora_fim: string;
+  status: string;
+  motivo_cancelamento?: string;
+  cancelado_em?: string;
+  criado_em: string;
+  atualizado_em?: string;
+  dados_cliente: {
+    nome: string;
+    whatsapp: string;
+    email: string;
+    local?: string;
+    aluno_ganhador?: string;
+  };
+  respostas: ProtocolRespostaItem[];
+}
+
 export interface BookingSuccessResult {
   protocolo: string;
   id_agendamento: string;
@@ -66,6 +98,8 @@ export interface BookingSuccessResult {
   hora_inicio: string;
   hora_fim: string;
   mensagem_confirmacao: string;
+  respostas?: ProtocolRespostaItem[];
+  protocol_card?: ProtocolVaultCard;
 }
 
 export interface WaitlistSubmissionPayload {
