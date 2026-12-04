@@ -159,6 +159,15 @@ export function buildLeadsCsvContent(ctx: LeadExportContext, delimiter: string =
     let localResolvido = (lead.local || '').trim();
     let alunoGanhadorResolvido = (lead.aluno_ganhador || '').trim();
     if (!localResolvido || !alunoGanhadorResolvido) {
+      for (const agdItem of agendamentosDoLead) {
+        if (!localResolvido && agdItem.local?.trim()) localResolvido = agdItem.local.trim();
+        if (!alunoGanhadorResolvido && agdItem.aluno_ganhador?.trim()) {
+          alunoGanhadorResolvido = agdItem.aluno_ganhador.trim();
+        }
+      }
+    }
+    if (!localResolvido || !alunoGanhadorResolvido) {
+      let bestAlunoScore = 0;
       for (const r of respostasDoLead) {
         const val = String(r.valor || '').trim();
         if (!val) continue;
@@ -167,13 +176,18 @@ export function buildLeadsCsvContent(ctx: LeadExportContext, delimiter: string =
           .toLowerCase()
           .normalize('NFD')
           .replace(/[\u0300-\u036f]/g, '');
-        const isAluno =
+        const isMetaNaoNome =
+          /\b(turma|serie|ano|sala|turno|periodo|classe|nivel|modulo|horario|curso|idade|nascimento|data|cpf|rg|matricula|telefone|whatsapp|celular|email|e-mail|responsavel|pai|mae|escola|colegio|bairro|unidade|local|endereco|cidade)\b/.test(
+            refTxt
+          );
+        const hasAlunoKw =
           refTxt.includes('ganhador') ||
           refTxt.includes('aluno') ||
           refTxt.includes('estudante') ||
           refTxt.includes('bolsista') ||
           refTxt.includes('contemplado') ||
           refTxt.includes('premiado');
+        const isAluno = hasAlunoKw && !isMetaNaoNome;
         const isLocal =
           !isAluno &&
           (refTxt.includes('local') ||
@@ -181,7 +195,15 @@ export function buildLeadsCsvContent(ctx: LeadExportContext, delimiter: string =
             refTxt.includes('bairro') ||
             refTxt.includes('colegio') ||
             refTxt.includes('unidade'));
-        if (!alunoGanhadorResolvido && isAluno) alunoGanhadorResolvido = val;
+        if (!lead.aluno_ganhador && isAluno) {
+          let score = 1;
+          if (refTxt.includes('nome')) score += 3;
+          if (refTxt.includes('ganhador') || refTxt.includes('premiado')) score += 1;
+          if (score > bestAlunoScore) {
+            bestAlunoScore = score;
+            alunoGanhadorResolvido = val;
+          }
+        }
         if (!localResolvido && isLocal) localResolvido = val;
       }
     }

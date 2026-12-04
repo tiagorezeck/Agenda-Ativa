@@ -226,6 +226,7 @@ class StorageService {
 
   // Rastreamento para merge seguro no servidor sem apagar agendamentos concorrentes nem ressuscitar exclusões
   private forceReplaceNextPush: boolean = false;
+  private dbLoadedFromPublicPayload: boolean = false;
   private knownAgendamentoIds = new Set<string>();
   private deletedAgendamentoIds = new Set<string>();
   private knownLeadIds = new Set<string>();
@@ -233,6 +234,7 @@ class StorageService {
   private knownCrmIds = new Set<string>();
   private deletedCrmIds = new Set<string>();
   private deletedCrmAgendamentoOrigins = new Set<string>();
+  private knownRespostaIds = new Set<string>();
   private knownNotificacaoIds = new Set<string>();
 
   private isPublicRoutePath(): boolean {
@@ -245,7 +247,93 @@ class StorageService {
     );
   }
 
-  private captureKnownIds(dbObj: SheetDatabase) {
+  public isUsingPublicPayload(): boolean {
+    return this.dbLoadedFromPublicPayload || this.isPublicRoutePath();
+  }
+
+  public hasPendingCloudSync(): boolean {
+    if (this.isPublicPayloadBlockedFromSave()) return false;
+    return Boolean(this.autoSyncTimer || this.activePushPromise || this.cloudState.syncing);
+  }
+
+  private isPublicPayloadBlockedFromSave(): boolean {
+    return this.isPublicRoutePath() || this.dbLoadedFromPublicPayload;
+  }
+
+  private normalizeLabelForMatch(txt?: string): string {
+    return String(txt || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .trim();
+  }
+
+  private classifyCustomField(campo?: Partial<CampoFormularioEntity>): {
+    isAlunoNome: boolean;
+    alunoScore: number;
+    isLocal: boolean;
+  } {
+    const refTxt = this.normalizeLabelForMatch(`${campo?.nome_campo || ''} ${campo?.label || ''}`);
+    if (!refTxt) return { isAlunoNome: false, alunoScore: 0, isLocal: false };
+
+    const isMetaNaoNomeAluno =
+      /\b(turma|serie|ano|sala|turno|periodo|classe|nivel|modulo|horario|curso|idade|nascimento|data|cpf|rg|matricula|telefone|whatsapp|celular|email|e-mail|responsavel|pai|mae|escola|colegio|bairro|unidade|local|endereco|cidade)\b/.test(
+        refTxt
+      );
+
+    const hasAlunoKeyword =
+      refTxt.includes('ganhador') ||
+      refTxt.includes('aluno') ||
+      refTxt.includes('estudante') ||
+      refTxt.includes('bolsista') ||
+      refTxt.includes('contemplado') ||
+      refTxt.includes('premiado');
+
+    let alunoScore = 0;
+    if (hasAlunoKeyword && !isMetaNaoNomeAluno) {
+      alunoScore = 1;
+      if (refTxt.includes('nome')) alunoScore += 3;
+      if (refTxt.includes('ganhador') || refTxt.includes('premiado')) alunoScore += 1;
+    }
+
+    const isLocal =
+      alunoScore === 0 &&
+      (refTxt.includes('escola') ||
+        refTxt.includes('colegio') ||
+        refTxt.includes('local') ||
+        refTxt.includes('bairro') ||
+        refTxt.includes('unidade'));
+
+    return { isAlunoNome: alunoScore > 0, alunoScore, isLocal };
+  }
+
+  private extractAlunoELocalFromRespostas(
+    camposEvento: CampoFormularioEntity[],
+    respostasMap?: Record<string, string>
+  ): { aluno: string; local: string } {
+    if (!respostasMap) return { aluno: '', local: '' };
+    let bestAluno = '';
+    let bestAlunoScore = 0;
+    let foundLocal = '';
+
+    for (const [cid, val] of Object.entries(respostasMap)) {
+      const valTrim = String(val || '').trim();
+      if (!valTrim) continue;
+      const campo = camposEvento.find(c => c.id_campo === cid);
+      const cls = this.classifyCustomField(campo);
+      if (cls.isAlunoNome && cls.alunoScore > bestAlunoScore) {
+        bestAluno = valTrim;
+        bestAlunoScore = cls.alunoScore;
+      }
+      if (!foundLocal && cls.isLocal) {
+        foundLocal = valTrim;
+      }
+    }
+    return { aluno: bestAluno, local: foundLocal };
+  }
+
+  private captureKnownIds(dbObj: SheetDatabase, isPublicPayload: boolean = false) {
+    if (isPublicPayload) return;
     (dbObj.agendamentos || []).forEach(a => {
       if (a?.id_agendamento) this.knownAgendamentoIds.add(a.id_agendamento);
     });
@@ -254,6 +342,9 @@ class StorageService {
     });
     (dbObj.crm || []).forEach(c => {
       if (c?.id_oportunidade) this.knownCrmIds.add(c.id_oportunidade);
+    });
+    (dbObj.respostas || []).forEach(r => {
+      if (r?.id_resposta) this.knownRespostaIds.add(r.id_resposta);
     });
     (dbObj.notificacoes || []).forEach(n => {
       if (n?.id_notificacao) this.knownNotificacaoIds.add(n.id_notificacao);
@@ -269,12 +360,23 @@ class StorageService {
       deletedLeadIds: Array.from(this.deletedLeadIds),
       knownCrmIds: Array.from(this.knownCrmIds),
       deletedCrmIds: Array.from(this.deletedCrmIds),
-      knownNotificacaoIds: Array.from(this.knownNotificacaoIds)
+      knownRespostaIds: Array.from(this.knownRespostaIds),
+      knownNotificacaoIds: Array.from(this.knownNotificacaoIds),
+      clientContext: this.isPublicPayloadBlockedFromSave() ? 'public' : 'admin'
     };
   }
 
   private pushDbSerialized(): Promise<any> {
     if (!isCloudActive()) return Promise.resolve(null);
+    // BLOQUEIO DE SEGURANÇA: página pública (/agendar) carrega payload resumido (slimLeads / respostas vazias)
+    // e NUNCA pode enviar action: 'save' sobrescrevendo o banco completo na nuvem.
+    if (this.isPublicPayloadBlockedFromSave()) {
+      if (this.autoSyncTimer) {
+        clearTimeout(this.autoSyncTimer);
+        this.autoSyncTimer = null;
+      }
+      return Promise.resolve(null);
+    }
     if (this.autoSyncTimer) {
       clearTimeout(this.autoSyncTimer);
       this.autoSyncTimer = null;
@@ -285,7 +387,7 @@ class StorageService {
       .catch(() => undefined)
       .then(async () => {
         const latestCfg = getDriveConfig();
-        if (!isCloudActive()) return null;
+        if (!isCloudActive() || this.isPublicPayloadBlockedFromSave()) return null;
         this.cloudState = { ...this.cloudState, syncing: true, lastError: null };
         this.notifyListeners();
         try {
@@ -327,12 +429,13 @@ class StorageService {
 
   private scheduleAutoSync() {
     const cfg = getDriveConfig();
-    if (!isCloudActive() || !cfg.autoSync) return;
+    if (!isCloudActive() || !cfg.autoSync || this.isPublicPayloadBlockedFromSave()) return;
     if (this.autoSyncTimer) {
       clearTimeout(this.autoSyncTimer);
     }
     this.autoSyncTimer = setTimeout(() => {
       this.autoSyncTimer = null;
+      if (this.isPublicPayloadBlockedFromSave()) return;
       this.pushDbSerialized().catch(() => {});
     }, 150);
   }
@@ -341,7 +444,7 @@ class StorageService {
     this.pendingMutationId++;
     this.db = db;
     this.notifyListeners();
-    if (!skipAutoSync) {
+    if (!skipAutoSync && !this.isPublicPayloadBlockedFromSave()) {
       this.scheduleAutoSync();
     }
   }
@@ -350,7 +453,7 @@ class StorageService {
     this.pendingMutationId++;
     this.db = db;
     this.notifyListeners();
-    if (isCloudActive()) {
+    if (isCloudActive() && !this.isPublicPayloadBlockedFromSave()) {
       this.pushDbSerialized().catch(() => {});
     }
   }
@@ -789,38 +892,53 @@ class StorageService {
           repaired = true;
         }
 
+        // Redundância bidirecional entre Lead e Agendamentos (recupera local/aluno se salvos no agendamento)
+        if (!lead.local || !lead.aluno_ganhador) {
+          for (let i = leadAgds.length - 1; i >= 0; i--) {
+            const agdRef = leadAgds[i];
+            if (!lead.local && agdRef?.local && String(agdRef.local).trim()) {
+              lead.local = String(agdRef.local).trim();
+              repaired = true;
+            }
+            if (!lead.aluno_ganhador && agdRef?.aluno_ganhador && String(agdRef.aluno_ganhador).trim()) {
+              lead.aluno_ganhador = String(agdRef.aluno_ganhador).trim();
+              repaired = true;
+            }
+          }
+        }
+
         if (!lead.local || !lead.aluno_ganhador) {
           const leadRespostas = rspByLead.get(lead.id_lead) || [];
+          let bestAlunoVal = '';
+          let bestAlunoScore = 0;
           for (const rsp of leadRespostas) {
             const val = String(rsp.valor || '').trim();
             if (!val) continue;
             const campo = camposById.get(rsp.id_campo);
-            const refTxt = `${campo?.nome_campo || ''} ${campo?.label || ''}`
-              .toLowerCase()
-              .normalize('NFD')
-              .replace(/[\u0300-\u036f]/g, '');
-            const isCampoAluno =
-              refTxt.includes('ganhador') ||
-              refTxt.includes('aluno') ||
-              refTxt.includes('estudante') ||
-              refTxt.includes('bolsista') ||
-              refTxt.includes('contemplado') ||
-              refTxt.includes('premiado');
-            const isCampoLocal =
-              !isCampoAluno &&
-              (refTxt.includes('local') ||
-                refTxt.includes('escola') ||
-                refTxt.includes('bairro') ||
-                refTxt.includes('colegio') ||
-                refTxt.includes('unidade'));
-            if (!lead.aluno_ganhador && isCampoAluno) {
-              lead.aluno_ganhador = val;
-              repaired = true;
+            const cls = this.classifyCustomField(campo);
+            if (!lead.aluno_ganhador && cls.isAlunoNome && cls.alunoScore > bestAlunoScore) {
+              bestAlunoVal = val;
+              bestAlunoScore = cls.alunoScore;
             }
-            if (!lead.local && isCampoLocal) {
+            if (!lead.local && cls.isLocal) {
               lead.local = val;
               repaired = true;
             }
+          }
+          if (!lead.aluno_ganhador && bestAlunoVal) {
+            lead.aluno_ganhador = bestAlunoVal;
+            repaired = true;
+          }
+        }
+
+        // Espelha local e aluno_ganhador nos agendamentos que ainda não possuem redundância
+        for (const agdRef of leadAgds) {
+          if (!agdRef) continue;
+          if (!agdRef.local && lead.local && String(lead.local).trim()) {
+            agdRef.local = String(lead.local).trim();
+          }
+          if (!agdRef.aluno_ganhador && lead.aluno_ganhador && String(lead.aluno_ganhador).trim()) {
+            agdRef.aluno_ganhador = String(lead.aluno_ganhador).trim();
           }
         }
       }
@@ -884,8 +1002,11 @@ class StorageService {
 
   public replaceDatabase(
     newDb: SheetDatabase,
-    options?: { skipCrmBackfill?: boolean }
+    options?: { skipCrmBackfill?: boolean; isPublicPayload?: boolean }
   ): SheetDatabase {
+    const isPublicPayload = Boolean(options?.isPublicPayload ?? this.isPublicRoutePath());
+    this.dbLoadedFromPublicPayload = isPublicPayload;
+
     const base = createCleanDatabase();
     const rawUsers: UsuarioEntity[] = Array.isArray(newDb.usuarios) && newDb.usuarios.length > 0 ? newDb.usuarios : base.usuarios;
     const normalizedUsers: UsuarioEntity[] = rawUsers.map(u => {
@@ -919,15 +1040,18 @@ class StorageService {
       metas: Array.isArray(newDb.metas) ? newDb.metas : []
     };
 
-    const { repaired, repairSignature } = this.reconcileDatabaseIntegrity(merged, options);
-    this.captureKnownIds(merged);
+    const { repaired, repairSignature } = this.reconcileDatabaseIntegrity(merged, {
+      skipCrmBackfill: options?.skipCrmBackfill || isPublicPayload
+    });
+    this.captureKnownIds(merged, isPublicPayload);
     this.salvar(merged, true);
 
     // Se houve reparo/backfill no painel administrativo, sobe automaticamente para Drive + Sheets
     if (
       repaired &&
       !options?.skipCrmBackfill &&
-      !this.isPublicRoutePath() &&
+      !isPublicPayload &&
+      !this.isPublicPayloadBlockedFromSave() &&
       isCloudActive() &&
       (!repairSignature || repairSignature !== this.lastAutoRepairSignature)
     ) {
@@ -983,6 +1107,9 @@ class StorageService {
     if (!isCloudActive()) {
       throw new Error('URL do Motor DADOS DRIVE v2.0 não configurada.');
     }
+    if (this.isPublicPayloadBlockedFromSave()) {
+      throw new Error('Sincronização completa bloqueada em modo público para proteger os dados da nuvem.');
+    }
     return this.pushDbSerialized();
   }
 
@@ -995,8 +1122,8 @@ class StorageService {
     }
 
     const pullPromise = (async () => {
-      // Garante que qualquer alteração ou exclusão local pendente seja enviada ANTES do GET
-      if (this.autoSyncTimer || this.activePushPromise) {
+      // Garante que qualquer alteração ou exclusão local pendente seja enviada ANTES do GET (somente no painel admin)
+      if (!this.isPublicPayloadBlockedFromSave() && (this.autoSyncTimer || this.activePushPromise)) {
         try {
           await this.pushDbSerialized();
         } catch {
@@ -1035,7 +1162,8 @@ class StorageService {
             Array.isArray(cloudDb.config))
         ) {
           const updated = this.replaceDatabase(cloudDb as SheetDatabase, {
-            skipCrmBackfill: isPublicRoute
+            skipCrmBackfill: isPublicRoute,
+            isPublicPayload: isPublicRoute
           });
           this.cloudState = { ...this.cloudState, syncing: false, loadedFromCloud: true, lastError: null };
           this.notifyListeners();
@@ -1044,7 +1172,8 @@ class StorageService {
 
         // Planilha nova/vazia conectada com sucesso: inicia limpa com dados da nuvem
         const emptyClean = this.replaceDatabase(createEmptyCloudDatabase(), {
-          skipCrmBackfill: isPublicRoute
+          skipCrmBackfill: isPublicRoute,
+          isPublicPayload: isPublicRoute
         });
         this.cloudState = { ...this.cloudState, syncing: false, loadedFromCloud: true, lastError: null };
         this.notifyListeners();
@@ -1075,6 +1204,7 @@ class StorageService {
     this.knownCrmIds.clear();
     this.deletedCrmIds.clear();
     this.deletedCrmAgendamentoOrigins.clear();
+    this.knownRespostaIds.clear();
     this.knownNotificacaoIds.clear();
     if (typeof window !== 'undefined') {
       try {
@@ -1735,35 +1865,10 @@ class StorageService {
     const nowIso = new Date().toISOString();
     const whatsappNorm = normalizarWhatsApp(payloadLimpo.whatsapp);
     const emailNorm = (payloadLimpo.email || '').trim().toLowerCase();
-    let localNorm = (payloadLimpo.local || '').trim();
-    let alunoGanhadorNorm = '';
-    if (payloadLimpo.respostas_customizadas) {
-      const camposEvento = this.db.campos_formulario.filter(c => c.id_evento === evento.id_evento);
-      for (const [cid, val] of Object.entries(payloadLimpo.respostas_customizadas)) {
-        if (!val || !String(val).trim()) continue;
-        const campo = camposEvento.find(c => c.id_campo === cid);
-        const refTxt = `${campo?.nome_campo || ''} ${campo?.label || ''}`
-          .toLowerCase()
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, '');
-        const isCampoAluno =
-          refTxt.includes('ganhador') ||
-          refTxt.includes('aluno') ||
-          refTxt.includes('estudante') ||
-          refTxt.includes('bolsista') ||
-          refTxt.includes('contemplado') ||
-          refTxt.includes('premiado');
-        const isCampoLocal =
-          !isCampoAluno &&
-          (refTxt.includes('local') || refTxt.includes('escola') || refTxt.includes('bairro') || refTxt.includes('colegio'));
-        if (!localNorm && isCampoLocal) {
-          localNorm = String(val).trim();
-        }
-        if (!alunoGanhadorNorm && isCampoAluno) {
-          alunoGanhadorNorm = String(val).trim();
-        }
-      }
-    }
+    const camposEvento = this.db.campos_formulario.filter(c => c.id_evento === evento.id_evento);
+    const extracted = this.extractAlunoELocalFromRespostas(camposEvento, payloadLimpo.respostas_customizadas);
+    const localNorm = (payloadLimpo.local || '').trim() || extracted.local;
+    const alunoGanhadorNorm = (payloadLimpo.aluno_ganhador || '').trim() || extracted.aluno;
 
     // Desduplicação do Lead (ignora leads que estejam na lixeira)
     let lead = this.db.leads.find(
@@ -1817,6 +1922,8 @@ class StorageService {
       hora_inicio: horaIniNorm,
       hora_fim: horaFimNorm,
       status: 'CONFIRMADO',
+      local: localNorm || undefined,
+      aluno_ganhador: alunoGanhadorNorm || undefined,
       criado_em: nowIso
     };
     this.db.agendamentos.unshift(novoAgendamento);
@@ -1865,7 +1972,8 @@ class StorageService {
     this.adicionarNotificacao(
       'AGENDAMENTO',
       'Novo Agendamento Confirmado',
-      `${payloadLimpo.nome} agendou "${evento.nome}" para ${formatarDataBR(dataNorm)} às ${horaIniNorm} (Protocolo: ${protocolo})`
+      `${payloadLimpo.nome} agendou "${evento.nome}" para ${formatarDataBR(dataNorm)} às ${horaIniNorm} (Protocolo: ${protocolo})`,
+      true
     );
 
     // Histórico de CRM
@@ -1909,10 +2017,23 @@ class StorageService {
     const respostasSanitizadas = eventoLocal
       ? this.validateRequiredBookingFields(eventoLocal, payload)
       : (payload.respostas_customizadas || {});
+    const camposEventoLocal = eventoLocal
+      ? this.db.campos_formulario.filter(c => c.id_evento === eventoLocal.id_evento)
+      : [];
+    const extractedFields = this.extractAlunoELocalFromRespostas(camposEventoLocal, respostasSanitizadas);
+    const localFinal = (payload.local || '').trim() || extractedFields.local;
+    const alunoFinal = (payload.aluno_ganhador || '').trim() || extractedFields.aluno;
+
+    const fallbackReqId =
+      payload.request_id ||
+      `REQ-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
+
     const payloadLimpo: BookingSubmissionPayload = {
       ...payload,
       nome: (payload.nome || '').trim(),
-      local: (payload.local || '').trim(),
+      local: localFinal,
+      aluno_ganhador: alunoFinal || undefined,
+      request_id: fallbackReqId,
       respostas_customizadas: respostasSanitizadas
     };
 
@@ -1955,18 +2076,31 @@ class StorageService {
     });
 
     if (res.database && Array.isArray(res.database.eventos)) {
-      this.replaceDatabase(res.database);
+      this.replaceDatabase(res.database, {
+        skipCrmBackfill: this.isPublicRoutePath(),
+        isPublicPayload: this.isPublicRoutePath()
+      });
     } else if (res.touched?.agendamento) {
       const t = res.touched;
       if (t.lead) {
-        const idx = this.db.leads.findIndex(l => l.id_lead === t.lead!.id_lead);
-        if (idx >= 0) this.db.leads[idx] = t.lead;
-        else this.db.leads.unshift(t.lead);
+        const enrichedLead: LeadEntity = {
+          ...t.lead,
+          local: (t.lead.local || '').trim() || localFinal || undefined,
+          aluno_ganhador: (t.lead.aluno_ganhador || '').trim() || alunoFinal || undefined
+        };
+        const idx = this.db.leads.findIndex(l => l.id_lead === enrichedLead.id_lead);
+        if (idx >= 0) this.db.leads[idx] = enrichedLead;
+        else this.db.leads.unshift(enrichedLead);
       }
       if (t.agendamento) {
+        const enrichedAgd: AgendamentoEntity = {
+          ...t.agendamento,
+          local: (t.agendamento.local || '').trim() || localFinal || undefined,
+          aluno_ganhador: (t.agendamento.aluno_ganhador || '').trim() || alunoFinal || undefined
+        };
         this.db.agendamentos = [
-          t.agendamento,
-          ...this.db.agendamentos.filter(a => a.id_agendamento !== t.agendamento!.id_agendamento)
+          enrichedAgd,
+          ...this.db.agendamentos.filter(a => a.id_agendamento !== enrichedAgd.id_agendamento)
         ];
       }
       if (Array.isArray(t.respostas) && t.respostas.length > 0) {
@@ -1999,7 +2133,8 @@ class StorageService {
         this.adicionarNotificacao(
           'AGENDAMENTO',
           'Novo Agendamento Confirmado',
-          `${payloadLimpo.nome} agendou "${res.data.evento_nome}" para ${formatarDataBR(res.data.data)} às ${res.data.hora_inicio} (Protocolo: ${res.data.protocolo})`
+          `${payloadLimpo.nome} agendou "${res.data.evento_nome}" para ${formatarDataBR(res.data.data)} às ${res.data.hora_inicio} (Protocolo: ${res.data.protocolo})`,
+          true
         );
       }
       if (t.log) {
@@ -2405,7 +2540,8 @@ class StorageService {
     this.adicionarNotificacao(
       'AGENDAMENTO',
       'Agendamento Cancelado pelo Cliente',
-      `${leadCancel?.nome || 'Participante'} cancelou "${evento.nome}" de ${formatarDataBR(agendamento.data_agendamento)} às ${agendamento.hora_inicio} (Protocolo: ${agendamento.protocolo})`
+      `${leadCancel?.nome || 'Participante'} cancelou "${evento.nome}" de ${formatarDataBR(agendamento.data_agendamento)} às ${agendamento.hora_inicio} (Protocolo: ${agendamento.protocolo})`,
+      true
     );
     this.log('INFO', 'BOOKING_CANCELLED', `Protocolo ${agendamento.protocolo} cancelado pelo cliente.`);
     this.salvar(this.db);
@@ -2465,7 +2601,8 @@ class StorageService {
     this.adicionarNotificacao(
       'AGENDAMENTO',
       'Agendamento Remarcado pelo Cliente',
-      `${leadResch?.nome || 'Participante'} remarcou "${evento.nome}" para ${formatarDataBR(novaDataNorm)} às ${novaHoraInicioNorm} (Protocolo: ${agendamento.protocolo})`
+      `${leadResch?.nome || 'Participante'} remarcou "${evento.nome}" para ${formatarDataBR(novaDataNorm)} às ${novaHoraInicioNorm} (Protocolo: ${agendamento.protocolo})`,
+      true
     );
     this.log('INFO', 'BOOKING_RESCHEDULED', `Protocolo ${agendamento.protocolo} remarcado de ${oldDate} para ${novaDataNorm} ${novaHoraInicioNorm}.`);
     this.salvar(this.db);
@@ -2654,7 +2791,8 @@ class StorageService {
     this.adicionarNotificacao(
       'LEAD',
       'Novo Interessado na Lista de Espera',
-      `${payload.nome.trim()} solicitou aviso para quando a agenda do evento "${evento.nome}" reabrir.`
+      `${payload.nome.trim()} solicitou aviso para quando a agenda do evento "${evento.nome}" reabrir.`,
+      true
     );
 
     this.log('INFO', 'WAITLIST_REGISTERED', `${payload.nome.trim()} entrou na lista de espera de ${evento.nome}`);
@@ -2689,7 +2827,10 @@ class StorageService {
 
       if (res?.waitlist && res.data) {
         if (res.database && Array.isArray(res.database.eventos)) {
-          this.replaceDatabase(res.database);
+          this.replaceDatabase(res.database, {
+            skipCrmBackfill: this.isPublicRoutePath(),
+            isPublicPayload: this.isPublicRoutePath()
+          });
         } else {
           try {
             this.createWaitlistLead(payload, true);
@@ -2700,10 +2841,16 @@ class StorageService {
         saveDriveConfig({ syncStatus: 'synced', lastSyncTimestamp: Date.now() });
         return res.data;
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (this.isPublicPayloadBlockedFromSave()) {
+        throw new Error(err?.message || 'Não foi possível registrar seu interesse na nuvem agora. Tente novamente em instantes.');
+      }
       console.warn('Falha ao acionar REGISTER_WAITLIST na nuvem, realizando gravação e sync padrão:', err);
     }
 
+    if (this.isPublicPayloadBlockedFromSave()) {
+      throw new Error('Não foi possível confirmar seu cadastro na lista de espera agora. Tente novamente.');
+    }
     return this.createWaitlistLead(payload);
   }
 
@@ -3000,7 +3147,27 @@ class StorageService {
   public updateLead(lead: LeadEntity) {
     const index = this.db.leads.findIndex(l => l.id_lead === lead.id_lead);
     if (index >= 0) {
-      this.db.leads[index] = { ...lead, atualizado_em: new Date().toISOString() };
+      const prev = this.db.leads[index];
+      const updatedLead: LeadEntity = {
+        ...prev,
+        ...lead,
+        origem_primeiro_evento: lead.origem_primeiro_evento || prev.origem_primeiro_evento,
+        responsavel_id: lead.responsavel_id || prev.responsavel_id,
+        criado_em: lead.criado_em || prev.criado_em,
+        total_agendamentos:
+          typeof lead.total_agendamentos === 'number' && lead.total_agendamentos > 0
+            ? lead.total_agendamentos
+            : prev.total_agendamentos,
+        atualizado_em: new Date().toISOString()
+      };
+      this.db.leads[index] = updatedLead;
+      // Atualiza redundância nos agendamentos do lead quando preenchido pelo admin
+      for (const agd of this.db.agendamentos) {
+        if (agd.id_lead === updatedLead.id_lead) {
+          if (updatedLead.local) agd.local = updatedLead.local;
+          if (updatedLead.aluno_ganhador) agd.aluno_ganhador = updatedLead.aluno_ganhador;
+        }
+      }
       this.salvar(this.db);
     }
   }
@@ -3413,7 +3580,12 @@ class StorageService {
     this.salvar(this.db);
   }
 
-  public adicionarNotificacao(tipo: 'AGENDAMENTO' | 'CRM_GANHO' | 'LEAD' | 'SISTEMA', titulo: string, mensagem: string) {
+  public adicionarNotificacao(
+    tipo: 'AGENDAMENTO' | 'CRM_GANHO' | 'LEAD' | 'SISTEMA',
+    titulo: string,
+    mensagem: string,
+    skipAutoSync: boolean = false
+  ) {
     if (!this.db.notificacoes) this.db.notificacoes = [];
     this.db.notificacoes.unshift({
       id_notificacao: `NOT-${gerarCodigoAleatorio(6)}`,
@@ -3426,7 +3598,7 @@ class StorageService {
     if (this.db.notificacoes.length > 50) {
       this.db.notificacoes = this.db.notificacoes.slice(0, 50);
     }
-    this.salvar(this.db);
+    this.salvar(this.db, skipAutoSync || this.isPublicPayloadBlockedFromSave());
   }
 
   public registerPendingUser(
@@ -3471,7 +3643,8 @@ class StorageService {
     this.adicionarNotificacao(
       'SISTEMA',
       'Novo Cadastro Pendente de Aprovação',
-      `O usuário ${newUser.nome} (${newUser.email}) solicitou acesso como ${newUser.perfil} e aguarda aprovação do Administrador.`
+      `O usuário ${newUser.nome} (${newUser.email}) solicitou acesso como ${newUser.perfil} e aguarda aprovação do Administrador.`,
+      true
     );
     this.log('AUDIT', 'USER_REGISTRATION_PENDING', `Novo usuário ${newUser.nome} (${newUser.email}) aguardando aprovação do Admin como ${newUser.perfil}.`);
     this.salvar(this.db, skipAutoSync);

@@ -130,6 +130,8 @@ export interface AgendamentoEntity {
   hora_inicio: string; // HH:mm
   hora_fim: string; // HH:mm
   status: StatusAgendamento;
+  local?: string; // Redundância do Local/Escola escolhido neste agendamento
+  aluno_ganhador?: string; // Redundância do Nome do Aluno informado neste agendamento
   motivo_cancelamento?: string;
   cancelado_em?: string;
   criado_em: string;

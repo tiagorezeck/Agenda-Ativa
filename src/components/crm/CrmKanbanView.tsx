@@ -285,9 +285,12 @@ export const CrmKanbanView: React.FC = () => {
     const alunoFromAgd = getBestRespostaByScore(respostasAgendamento, scoreCampoAlunoGanhador);
     const alunoFromLeadRespostas = getBestRespostaByScore(respostasLead, scoreCampoAlunoGanhador);
     const alunoGanhador =
-      alunoFromAgd || (lead?.aluno_ganhador || '').trim() || alunoFromLeadRespostas;
+      alunoFromAgd ||
+      (agendamento?.aluno_ganhador || '').trim() ||
+      (lead?.aluno_ganhador || '').trim() ||
+      alunoFromLeadRespostas;
 
-    // Local vem exclusivamente do campo Local/Escola do lead (nunca da 1ª pergunta de aluno)
+    // Local vem exclusivamente do campo Local/Escola do agendamento ou lead (nunca da 1ª pergunta de aluno)
     const escolaFromAgd = getBestRespostaByScore(
       respostasAgendamento.filter((r) => scoreCampoAlunoGanhador(camposById.get(r.id_campo)) === 0),
       scoreCampoEscolaLocal
@@ -297,7 +300,10 @@ export const CrmKanbanView: React.FC = () => {
       scoreCampoEscolaLocal
     );
     const escolaLocal =
-      (lead?.local || lead?.empresa || '').trim() || escolaFromAgd || escolaFromLeadRespostas;
+      (agendamento?.local || '').trim() ||
+      (lead?.local || lead?.empresa || '').trim() ||
+      escolaFromAgd ||
+      escolaFromLeadRespostas;
 
     const cleanedTitulo = card.titulo
       .replace(/^Atendimento:\s*/i, '')

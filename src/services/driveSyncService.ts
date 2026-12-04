@@ -592,7 +592,9 @@ export interface DriveSyncMeta {
   deletedLeadIds?: string[];
   knownCrmIds?: string[];
   deletedCrmIds?: string[];
+  knownRespostaIds?: string[];
   knownNotificacaoIds?: string[];
+  clientContext?: 'admin' | 'public';
 }
 
 export const executeDriveRequest = async <T = any>(payload: {
@@ -622,29 +624,82 @@ export const executeDriveRequest = async <T = any>(payload: {
     cleanPayload.targetUrl = check.normalizedUrl || cleanPayload.targetUrl.trim();
   }
 
-  const res = await fetch('/api/drive-proxy', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(cleanPayload)
-  });
+  const canRetry =
+    cleanPayload.action === 'get' ||
+    cleanPayload.action === 'ping' ||
+    cleanPayload.action === 'GET_DATABASE' ||
+    cleanPayload.action === 'GET_PUBLIC_BOOKING' ||
+    cleanPayload.action === 'GET_EVENT_BY_SLUG' ||
+    cleanPayload.action === 'save' ||
+    (cleanPayload.action === 'CREATE_BOOKING' && Boolean(cleanPayload.data?.request_id));
 
-  const text = await res.text();
-  let data: any;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    if (text.includes('A server error has occurred') || text.includes('server error')) {
-      throw new Error(
-        'O servidor proxy ou o Google Apps Script retornou "A server error has occurred". Se estiver na Vercel, faça o Redeploy com a versão atualizada do projeto e verifique se a URL do Apps Script termina em "/exec", com "Executar como: Eu" e "Quem tem acesso: Qualquer pessoa".'
-      );
+  const maxAttempts = canRetry ? 4 : 1;
+  let lastError: Error | null = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    let res: Response;
+    try {
+      res = await fetch('/api/drive-proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cleanPayload)
+      });
+    } catch (netErr: any) {
+      lastError = new Error(netErr?.message || 'Falha de conexão com o servidor.');
+      if (attempt < maxAttempts) {
+        const delayMs = Math.min(8000, 1000 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 600));
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+      throw lastError;
     }
-    throw new Error(text || `Falha na sincronização (HTTP ${res.status}).`);
+
+    const text = await res.text();
+    let data: any;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      const isTransientHtml = res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
+      if (isTransientHtml && attempt < maxAttempts) {
+        const delayMs = Math.min(8000, 1200 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 700));
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+      if (text.includes('A server error has occurred') || text.includes('server error')) {
+        throw new Error(
+          'O servidor proxy ou o Google Apps Script retornou "A server error has occurred". Se estiver na Vercel, faça o Redeploy com a versão atualizada do projeto e verifique se a URL do Apps Script termina em "/exec", com "Executar como: Eu" e "Quem tem acesso: Qualquer pessoa".'
+        );
+      }
+      throw new Error(text || `Falha na sincronização (HTTP ${res.status}).`);
+    }
+
+    const msgStr = String(data?.message || data?.error || '');
+    const isBusyOrTransient =
+      res.status === 429 ||
+      res.status === 502 ||
+      res.status === 503 ||
+      res.status === 504 ||
+      data?.statusCode === 429 ||
+      /servidor ocupado|opera[çc][õo]es simult[âa]neas|tempo limite excedido/i.test(msgStr);
+
+    if (!res.ok || data.status === 'error' || data.status === 'unauthorized' || data.success === false) {
+      lastError = new Error(msgStr || `Falha na sincronização (HTTP ${res.status}).`);
+      if (isBusyOrTransient && attempt < maxAttempts) {
+        const delayMs = Math.min(9000, 1500 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 800));
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+      throw lastError;
+    }
+
+    if (Array.isArray(data.sheetsWarnings) && data.sheetsWarnings.length > 0) {
+      console.warn('Aviso na gravação incremental do Google Sheets:', data.sheetsWarnings);
+    }
+
+    return data;
   }
 
-  if (!res.ok || data.status === 'error' || data.status === 'unauthorized' || data.success === false) {
-    throw new Error(data.message || data.error || `Falha na sincronização (HTTP ${res.status}).`);
-  }
-  return data;
+  throw lastError || new Error('Falha na sincronização com o Google Sheets.');
 };
 
 /**

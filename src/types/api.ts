@@ -51,6 +51,8 @@ export interface BookingSubmissionPayload {
   email: string;
   empresa?: string;
   local?: string; // Local / Campanha informada no formulário (ex: Escola, Bairro)
+  aluno_ganhador?: string; // Nome completo do aluno ganhador/premiado extraído do formulário
+  request_id?: string; // Chave única de idempotência por tentativa de agendamento
   respostas_customizadas: Record<string, string>; // campo_id -> valor
 }
 

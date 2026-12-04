@@ -193,6 +193,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [resultadoSucesso, setResultadoSucesso] = useState<BookingSuccessResult | null>(null);
   const [thankYouSecondsLeft, setThankYouSecondsLeft] = useState<number>(8);
+  const bookingRequestIdRef = useRef<{ signature: string; id: string } | null>(null);
 
   // Filtro da Landing Page Pública
   const [landingFilter, setLandingFilter] = useState<'TODOS' | 'DISPONIVEIS' | 'INDISPONIVEIS'>('TODOS');
@@ -278,9 +279,16 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     setEventoImgErro(false);
   }, [eventoAtual?.imagem_url]);
 
+  const prevEventoIdRef = useRef<string | null>(null);
   useEffect(() => {
-    setRespostasCustom({});
-    setLocalResposta('');
+    const currentId = eventoAtual?.id_evento || null;
+    if (prevEventoIdRef.current && currentId && prevEventoIdRef.current !== currentId) {
+      setRespostasCustom({});
+      setLocalResposta('');
+    }
+    if (currentId) {
+      prevEventoIdRef.current = currentId;
+    }
   }, [eventoAtual?.id_evento]);
 
   const handleOpenEventBooking = (slug: string) => {
@@ -534,6 +542,52 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     setIsSubmitting(true);
 
     try {
+      let alunoGanhadorExtraido = '';
+      let bestAlunoScore = 0;
+      for (const campo of camposDoEvento) {
+        const val = respostasSanitizadas[campo.id_campo];
+        if (!val) continue;
+        const refTxt = `${campo.nome_campo || ''} ${campo.label || ''}`
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+        const isMetaNaoNome =
+          /\b(turma|serie|ano|sala|turno|periodo|classe|nivel|modulo|horario|curso|idade|nascimento|data|cpf|rg|matricula|telefone|whatsapp|celular|email|e-mail|responsavel|pai|mae|escola|colegio|bairro|unidade|local|endereco|cidade)\b/.test(
+            refTxt
+          );
+        const hasAlunoKw =
+          refTxt.includes('ganhador') ||
+          refTxt.includes('aluno') ||
+          refTxt.includes('estudante') ||
+          refTxt.includes('bolsista') ||
+          refTxt.includes('contemplado') ||
+          refTxt.includes('premiado');
+        if (hasAlunoKw && !isMetaNaoNome) {
+          let score = 1;
+          if (refTxt.includes('nome')) score += 3;
+          if (refTxt.includes('ganhador') || refTxt.includes('premiado')) score += 1;
+          if (score > bestAlunoScore) {
+            bestAlunoScore = score;
+            alunoGanhadorExtraido = val;
+          }
+        }
+      }
+
+      const attemptSig = [
+        eventoAtual.slug,
+        dataSelecionada,
+        slotSelecionado.horaInicio,
+        whatsapp.replace(/\D/g, ''),
+        email.trim().toLowerCase()
+      ].join('|');
+
+      if (!bookingRequestIdRef.current || bookingRequestIdRef.current.signature !== attemptSig) {
+        bookingRequestIdRef.current = {
+          signature: attemptSig,
+          id: `BK-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 10).toUpperCase()}`
+        };
+      }
+
       const payload: BookingSubmissionPayload = {
         slug_evento: eventoAtual.slug,
         data: dataSelecionada,
@@ -543,10 +597,13 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
         whatsapp: whatsapp.trim(),
         email: email.trim().toLowerCase(),
         local: valorLocalFinal,
+        aluno_ganhador: alunoGanhadorExtraido || undefined,
+        request_id: bookingRequestIdRef.current.id,
         respostas_customizadas: respostasSanitizadas
       };
 
       const result = await storage.createBookingWithCloud(payload);
+      bookingRequestIdRef.current = null;
 
       const newSavedItem: SavedPublicBooking = {
         protocolo: result.protocolo,

@@ -69,7 +69,7 @@ export default async function handler(req: any, res: any) {
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 35000);
+  const timeout = setTimeout(() => controller.abort(), 55000);
 
   try {
     const queryParams = (req.query || {}) as Record<string, unknown>;
@@ -230,7 +230,7 @@ export default async function handler(req: any, res: any) {
       status: 'error',
       statusCode: isTimeout ? 504 : 500,
       message: isTimeout
-        ? 'Tempo limite excedido (35s) ao aguardar resposta do Google Apps Script.'
+        ? 'Tempo limite excedido (55s) ao aguardar resposta do Google Apps Script.'
         : err?.message || 'Erro interno no proxy do Google Drive.'
     });
   }

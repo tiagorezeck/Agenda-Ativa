@@ -100,6 +100,7 @@ var SHEETS_SCHEMA = {
   AGENDAMENTOS: [
     "id_agendamento", "protocolo", "id_evento", "id_lead",
     "data_agendamento", "hora_inicio", "hora_fim", "status",
+    "local", "aluno_ganhador", "turma",
     "motivo_cancelamento", "cancelado_em", "criado_em"
   ],
   LEADS: [
@@ -111,7 +112,7 @@ var SHEETS_SCHEMA = {
     "id_campo", "id_evento", "nome_campo", "label", "tipo",
     "obrigatorio", "placeholder", "opcoes", "ordem", "ativo"
   ],
-  RESPOSTAS: ["id_resposta", "id_agendamento", "id_lead", "id_campo", "valor", "criado_em"],
+  RESPOSTAS: ["id_resposta", "id_agendamento", "id_lead", "id_campo", "label_campo", "valor", "criado_em"],
   CRM: [
     "id_oportunidade", "id_lead", "id_agendamento_origem", "titulo", "produto_nome",
     "produto_valor_mensal", "produto_parcelas",
@@ -125,7 +126,16 @@ var SHEETS_SCHEMA = {
   ],
   TAREFAS: [
     "id_tarefa", "id_oportunidade", "id_lead", "titulo", "descricao",
-    "data_vencimento", "concluida", "responsavel_id", "criada_em", "concluida_em"
+    "data_vencimento", "hora", "concluida", "cancelada",
+    "responsavel_id", "criada_em", "concluida_em", "cancelada_em"
+  ],
+  NOTIFICACOES: [
+    "id_notificacao", "tipo", "titulo", "mensagem", "lida", "criado_em"
+  ],
+  METAS: [
+    "id_meta", "responsavel_id", "titulo", "tipo", "meta_alvo",
+    "valor_manual", "periodo", "id_evento", "meta_visitas",
+    "meta_leads", "meta_conversao", "criado_em"
   ],
   LOGS: ["id_log", "nivel", "origem", "acao", "detalhes", "ip_ou_user_agent", "timestamp"]
 };
@@ -396,10 +406,40 @@ function doPost(e) {
       return jsonResponse({ status: "success", data: parsedContent, content: parsedContent, message: "Checkpoint restaurado como banco principal." });
     }
 
-    // 4. OPERAÇÃO ATÔMICA DE AGENDAMENTO PÚBLICO (ANTI-OVERBOOKING SOB LOCK + GRAVAÇÃO INCREMENTAL RÁPIDA)
+    // 4. OPERAÇÃO ATÔMICA DE AGENDAMENTO PÚBLICO (ANTI-OVERBOOKING SOB LOCK + IDEMPOTÊNCIA + DELTA RÁPIDO)
     if (action === "CREATE_BOOKING") {
-      var currentDb = loadAuthoritativeDatabaseFast(folder, true);
       var bookingInput = payload.data || payload.payload || payload;
+      var reqId = String((bookingInput && bookingInput.request_id) || payload.request_id || "").trim();
+
+      // Checagem rápida de idempotência em cache (caso retry após queda de conexão/timeout)
+      if (reqId) {
+        var cachedIdemp = getBookingIdempotencyCache_(reqId);
+        if (cachedIdemp) {
+          return jsonResponse({
+            status: "success",
+            idempotent: true,
+            data: cachedIdemp,
+            spreadsheetUrl: spreadsheet.getUrl()
+          });
+        }
+      }
+
+      var currentDb = loadAuthoritativeDatabaseFast(folder, true);
+
+      // Checagem de idempotência no banco persistido (sobrevive à expiração do cache)
+      if (reqId && Array.isArray(currentDb.agendamentos)) {
+        var existingByReq = findBookingByRequestId_(currentDb, reqId);
+        if (existingByReq) {
+          setBookingIdempotencyCache_(reqId, existingByReq);
+          return jsonResponse({
+            status: "success",
+            idempotent: true,
+            data: existingByReq,
+            spreadsheetUrl: spreadsheet.getUrl()
+          });
+        }
+      }
+
       var bookingOutcome = executeAtomicBookingOnDb(currentDb, bookingInput);
       if (!bookingOutcome.success) {
         var errStatusCode = bookingOutcome.code === "MISSING_REQUIRED_FIELDS" ? 400 : 409;
@@ -410,13 +450,18 @@ function doPost(e) {
       var serializedBookingDb = JSON.stringify(currentDb);
       upsertRootJsonFileFast(folder, serializedBookingDb);
       putToCache(CACHE_KEY_ROOT, serializedBookingDb, CACHE_TTL_SECONDS);
-      syncBookingDeltaToSheets(spreadsheet, bookingOutcome.touched);
+      if (reqId) {
+        setBookingIdempotencyCache_(reqId, bookingOutcome.data);
+      }
+      var deltaStatus = syncBookingDeltaToSheets(spreadsheet, bookingOutcome.touched, currentDb);
       setupDailyBackupTrigger();
 
       return jsonResponse({
         status: "success",
         data: bookingOutcome.data,
         touched: bookingOutcome.touched,
+        sheetsSynced: deltaStatus.ok,
+        sheetsWarnings: deltaStatus.warnings,
         spreadsheetUrl: spreadsheet.getUrl()
       });
     }
@@ -510,12 +555,14 @@ function doPost(e) {
       var serializedWaitDb = JSON.stringify(dbWait);
       upsertRootJsonFileFast(folder, serializedWaitDb);
       putToCache(CACHE_KEY_ROOT, serializedWaitDb, CACHE_TTL_SECONDS);
-      syncBookingDeltaToSheets(spreadsheet, waitOutcome.touched);
+      var waitDeltaStatus = syncBookingDeltaToSheets(spreadsheet, waitOutcome.touched, dbWait);
 
       return jsonResponse({
         status: "success",
         waitlist: true,
         data: waitOutcome.data,
+        sheetsSynced: waitDeltaStatus.ok,
+        sheetsWarnings: waitDeltaStatus.warnings,
         database: dbWait
       });
     }
@@ -528,6 +575,17 @@ function doPost(e) {
       delete incomingData.__syncMeta;
     }
     var existingData = loadAuthoritativeDatabaseFast(folder, true);
+    // Bloqueio de segurança no servidor: nunca aceitar 'save' completo vindo de contexto público (/agendar)
+    if (syncMeta && syncMeta.clientContext === "public" && existingData && Array.isArray(existingData.eventos)) {
+      return jsonResponse({
+        status: "success",
+        ignoredPublicSave: true,
+        timestamp: new Date().getTime(),
+        spreadsheetUrl: spreadsheet.getUrl(),
+        spreadsheetName: spreadsheet.getName(),
+        exportXlsxUrl: "https://docs.google.com/spreadsheets/d/" + spreadsheet.getId() + "/export?format=xlsx"
+      });
+    }
     var mergedData = mergeDatabaseObjects(existingData, incomingData, syncMeta);
     ensureNativeUuids(mergedData);
     reconcileDatabaseIntegrityOnServer_(mergedData);
@@ -535,7 +593,8 @@ function doPost(e) {
 
     var serializedMerged = JSON.stringify(mergedData);
     upsertRootJsonFileFast(folder, serializedMerged);
-    syncDataToGoogleSheets(spreadsheet, mergedData);
+    var forceFullSheetSync = Boolean(syncMeta && syncMeta.forceReplace === true);
+    syncDataToGoogleSheets(spreadsheet, mergedData, forceFullSheetSync ? null : existingData);
     putToCache(CACHE_KEY_ROOT, serializedMerged, CACHE_TTL_SECONDS);
     setupDailyBackupTrigger();
 
@@ -706,6 +765,49 @@ function pushUniqueNotification_(db, notifObj) {
   if (db.notificacoes.length > 50) {
     db.notificacoes = db.notificacoes.slice(0, 50);
   }
+}
+
+function normalizeLabelServer_(txt) {
+  var s = String(txt || "").toLowerCase();
+  try {
+    s = s.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  } catch (eNorm) {
+    s = s
+      .replace(/[áàâãä]/g, "a")
+      .replace(/[éèêë]/g, "e")
+      .replace(/[íìîï]/g, "i")
+      .replace(/[óòôõö]/g, "o")
+      .replace(/[úùûü]/g, "u")
+      .replace(/ç/g, "c");
+  }
+  return s.trim();
+}
+
+function classifyAlunoLocalFieldServer_(campoObj) {
+  var refTxt = normalizeLabelServer_(campoObj ? (campoObj.nome_campo + " " + campoObj.label) : "");
+  if (!refTxt) return { isAlunoNome: false, alunoScore: 0, isLocal: false };
+  var isMetaNaoNome = /\b(turma|serie|ano|sala|turno|periodo|classe|nivel|modulo|horario|curso|idade|nascimento|data|cpf|rg|matricula|telefone|whatsapp|celular|email|e-mail|responsavel|pai|mae|escola|colegio|bairro|unidade|local|endereco|cidade)\b/.test(refTxt);
+  var hasAlunoKw =
+    refTxt.indexOf("ganhador") >= 0 ||
+    refTxt.indexOf("aluno") >= 0 ||
+    refTxt.indexOf("estudante") >= 0 ||
+    refTxt.indexOf("bolsista") >= 0 ||
+    refTxt.indexOf("contemplado") >= 0 ||
+    refTxt.indexOf("premiado") >= 0;
+  var alunoScore = 0;
+  if (hasAlunoKw && !isMetaNaoNome) {
+    alunoScore = 1;
+    if (refTxt.indexOf("nome") >= 0) alunoScore += 3;
+    if (refTxt.indexOf("ganhador") >= 0 || refTxt.indexOf("premiado") >= 0) alunoScore += 1;
+  }
+  var isLocal =
+    alunoScore === 0 &&
+    (refTxt.indexOf("local") >= 0 ||
+      refTxt.indexOf("escola") >= 0 ||
+      refTxt.indexOf("bairro") >= 0 ||
+      refTxt.indexOf("colegio") >= 0 ||
+      refTxt.indexOf("unidade") >= 0);
+  return { isAlunoNome: alunoScore > 0, alunoScore: alunoScore, isLocal: isLocal };
 }
 
 // =========================================================================
@@ -886,6 +988,7 @@ function executeAtomicBookingOnDb(db, bookingData) {
   var localNorm = localCheckTrim;
   var alunoGanhadorNorm = String(bookingData.aluno_ganhador || "").trim();
   if (respostasCustomMap && Array.isArray(db.campos_formulario)) {
+    var bestAlunoScoreBook = alunoGanhadorNorm ? 999 : 0;
     for (var cidKey in respostasCustomMap) {
       var valCustom = respostasCustomMap[cidKey];
       if (!valCustom || !String(valCustom).trim()) continue;
@@ -896,10 +999,13 @@ function executeAtomicBookingOnDb(db, bookingData) {
           break;
         }
       }
-      var refLabel = ((campoObj ? (campoObj.nome_campo + " " + campoObj.label) : "") || "").toLowerCase();
-      var isAlunoField = refLabel.indexOf("ganhador") >= 0 || refLabel.indexOf("aluno") >= 0 || refLabel.indexOf("estudante") >= 0 || refLabel.indexOf("bolsista") >= 0 || refLabel.indexOf("contemplado") >= 0 || refLabel.indexOf("premiado") >= 0;
-      if (!alunoGanhadorNorm && isAlunoField) {
+      var clsBook = classifyAlunoLocalFieldServer_(campoObj);
+      if (clsBook.isAlunoNome && clsBook.alunoScore > bestAlunoScoreBook) {
+        bestAlunoScoreBook = clsBook.alunoScore;
         alunoGanhadorNorm = String(valCustom).trim();
+      }
+      if (!localNorm && clsBook.isLocal) {
+        localNorm = String(valCustom).trim();
       }
     }
   }
@@ -955,6 +1061,7 @@ function executeAtomicBookingOnDb(db, bookingData) {
   var protocolo = "PROT-" + dataFmt + "-" + rand4;
   var idAgendamento = "AGD-" + dataFmt + "-" + Utilities.getUuid().slice(0, 6).toUpperCase();
 
+  var reqIdNorm = String(bookingData.request_id || "").trim();
   var newAgendamento = {
     id_agendamento: idAgendamento,
     protocolo: protocolo,
@@ -964,10 +1071,15 @@ function executeAtomicBookingOnDb(db, bookingData) {
     hora_inicio: bookingHoraIniNorm,
     hora_fim: bookingHoraFimNorm,
     status: "CONFIRMADO",
+    local: localNorm,
+    aluno_ganhador: alunoGanhadorNorm,
     motivo_cancelamento: "",
     cancelado_em: "",
     criado_em: nowIso
   };
+  if (reqIdNorm) {
+    newAgendamento.request_id = reqIdNorm;
+  }
   db.agendamentos.unshift(newAgendamento);
 
   var newRespostas = [];
@@ -1384,15 +1496,16 @@ function executeAtomicWaitlistOnDb(db, waitInput) {
   }
 
   var nome = String(waitInput.nome || "").trim();
-  var whatsappNorm = String(waitInput.whatsapp || "").replace(/\D/g, "");
+  var whatsappRawDigitsWait = String(waitInput.whatsapp || "").replace(/\D/g, "");
+  var whatsappNorm = normalizePhoneBrForCompare_(waitInput.whatsapp) || whatsappRawDigitsWait;
   var emailNorm = String(waitInput.email || "").trim().toLowerCase();
   var localNorm = String(waitInput.local || "").trim();
   var alunoNorm = String(waitInput.aluno_ganhador || "").trim();
   var motivoTxt = String(waitInput.motivo || "Agenda fechada / sem vagas").trim();
   var obsExtra = String(waitInput.observacoes || "").trim();
 
-  if (!nome || !whatsappNorm) {
-    return { success: false, error: "Nome completo e WhatsApp são obrigatórios." };
+  if (!nome || whatsappRawDigitsWait.length < 10) {
+    return { success: false, error: "Nome completo e WhatsApp válido com DDD são obrigatórios." };
   }
 
   var nowIso = new Date().toISOString();
@@ -1402,9 +1515,9 @@ function executeAtomicWaitlistOnDb(db, waitInput) {
   for (var l = 0; l < db.leads.length; l++) {
     var existing = db.leads[l];
     if (!existing || existing.excluido === true) continue;
-    var existingZap = String(existing.whatsapp || "").replace(/\D/g, "");
+    var existingZap = normalizePhoneBrForCompare_(existing.whatsapp);
     var existingEmail = String(existing.email || "").trim().toLowerCase();
-    if ((whatsappNorm && existingZap === whatsappNorm) || (emailNorm && existingEmail === emailNorm)) {
+    if ((whatsappNorm && existingZap && existingZap === whatsappNorm) || (emailNorm && existingEmail === emailNorm)) {
       lead = existing;
       break;
     }
@@ -1513,136 +1626,342 @@ function executeAtomicWaitlistOnDb(db, waitInput) {
 }
 
 // =========================================================================
-// ESPELHAMENTO EM BLOCO DAS 13 ABAS NO SHEETS (BATCH PROCESSING)
+// HELPERS DE IDEMPOTÊNCIA E RESUMO DE CAMPOS (TURMA / LABEL) PARA O SHEETS
 // =========================================================================
-function syncDataToGoogleSheets(ss, data) {
+function getBookingIdempotencyCache_(reqId) {
+  if (!reqId) return null;
+  try {
+    var raw = CacheService.getScriptCache().get("IDEMP_BOOKING_" + reqId.slice(0, 80));
+    return raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function setBookingIdempotencyCache_(reqId, resultData) {
+  if (!reqId || !resultData) return;
+  try {
+    CacheService.getScriptCache().put("IDEMP_BOOKING_" + reqId.slice(0, 80), JSON.stringify(resultData), 21600);
+  } catch (e) {}
+}
+
+function findBookingByRequestId_(db, reqId) {
+  if (!db || !reqId || !Array.isArray(db.agendamentos)) return null;
+  for (var i = 0; i < db.agendamentos.length; i++) {
+    var a = db.agendamentos[i];
+    if (a && String(a.request_id || "").trim() === reqId) {
+      var ev = null;
+      if (Array.isArray(db.eventos)) {
+        for (var e = 0; e < db.eventos.length; e++) {
+          if (db.eventos[e] && db.eventos[e].id_evento === a.id_evento) {
+            ev = db.eventos[e];
+            break;
+          }
+        }
+      }
+      var crmId = "";
+      if (Array.isArray(db.crm)) {
+        for (var c = 0; c < db.crm.length; c++) {
+          if (db.crm[c] && db.crm[c].id_agendamento_origem === a.id_agendamento) {
+            crmId = db.crm[c].id_oportunidade || "";
+            break;
+          }
+        }
+      }
+      return {
+        protocolo: a.protocolo || "",
+        id_agendamento: a.id_agendamento || "",
+        id_lead: a.id_lead || "",
+        id_oportunidade_crm: crmId,
+        evento_nome: (ev && ev.nome) || "",
+        data: a.data_agendamento || "",
+        hora_inicio: a.hora_inicio || "",
+        hora_fim: a.hora_fim || "",
+        mensagem_confirmacao: (ev && ev.mensagem_confirmacao) || "Seu agendamento foi confirmado com sucesso!"
+      };
+    }
+  }
+  return null;
+}
+
+function buildCampoLabelMap_(camposList) {
+  var map = {};
+  if (!Array.isArray(camposList)) return map;
+  for (var i = 0; i < camposList.length; i++) {
+    var f = camposList[i];
+    if (f && f.id_campo) {
+      map[String(f.id_campo)] = trimAsterisk_(f.label || f.nome_campo || "");
+    }
+  }
+  return map;
+}
+
+function isTurmaCampo_(campoObj) {
+  if (!campoObj) return false;
+  var raw = String((campoObj.nome_campo || "") + " " + (campoObj.label || "")).toLowerCase();
+  var txt = typeof raw.normalize === "function"
+    ? raw.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    : raw;
+  return /\b(turma|serie|ano|sala|classe)\b/.test(txt);
+}
+
+function buildTurmaByAgendamentoMap_(db) {
+  var map = {};
+  if (!db || !Array.isArray(db.respostas) || !Array.isArray(db.campos_formulario)) return map;
+  var turmaFieldIds = {};
+  for (var i = 0; i < db.campos_formulario.length; i++) {
+    var cf = db.campos_formulario[i];
+    if (cf && cf.id_campo && isTurmaCampo_(cf)) {
+      turmaFieldIds[String(cf.id_campo)] = true;
+    }
+  }
+  for (var r = 0; r < db.respostas.length; r++) {
+    var rsp = db.respostas[r];
+    if (!rsp || !rsp.id_agendamento || !rsp.id_campo) continue;
+    if (turmaFieldIds[String(rsp.id_campo)] && String(rsp.valor || "").trim()) {
+      map[String(rsp.id_agendamento)] = String(rsp.valor).trim();
+    }
+  }
+  return map;
+}
+
+function mapAgendamentoRow_(a, turmaMap, leadsById) {
+  var agdId = String(a.id_agendamento || "");
+  var leadObj = leadsById && a.id_lead ? leadsById[String(a.id_lead)] : null;
+  var localVal = String(a.local || (leadObj && leadObj.local) || "");
+  var alunoVal = String(a.aluno_ganhador || (leadObj && leadObj.aluno_ganhador) || "");
+  var turmaVal = String((turmaMap && turmaMap[agdId]) || "");
+  return [
+    a.id_agendamento || Utilities.getUuid(), a.protocolo || "", a.id_evento || "", a.id_lead || "",
+    a.data_agendamento || "", a.hora_inicio || "", a.hora_fim || "", a.status || "CONFIRMADO",
+    localVal, alunoVal, turmaVal,
+    a.motivo_cancelamento || "", a.cancelado_em || "", a.criado_em || ""
+  ];
+}
+
+function mapLeadRow_(l) {
+  return [
+    l.id_lead || Utilities.getUuid(), l.nome || "", l.whatsapp || "", l.email || "",
+    l.local || "", l.aluno_ganhador || "", l.status_cliente || "LEAD", l.origem_primeiro_evento || "",
+    Number(l.total_agendamentos) || 0, l.data_ultimo_agendamento || "",
+    l.responsavel_id || "", l.observacoes || "", Boolean(l.excluido), l.excluido_em || "",
+    l.criado_em || "", l.atualizado_em || ""
+  ];
+}
+
+function mapRespostaRow_(r, campoLabelMap) {
+  var lbl = (campoLabelMap && r.id_campo && campoLabelMap[String(r.id_campo)]) || "";
+  return [
+    r.id_resposta || Utilities.getUuid(), r.id_agendamento || "", r.id_lead || "",
+    r.id_campo || "", lbl, r.valor || "", r.criado_em || ""
+  ];
+}
+
+function mapTarefaRow_(t) {
+  return [
+    t.id_tarefa || Utilities.getUuid(), t.id_oportunidade || "", t.id_lead || "",
+    t.titulo || "", t.descricao || "", t.data_vencimento || "", t.hora || "",
+    Boolean(t.concluida), Boolean(t.cancelada),
+    t.responsavel_id || "", t.criada_em || "", t.concluida_em || "", t.cancelada_em || ""
+  ];
+}
+
+function mapNotificacaoRow_(n) {
+  return [
+    n.id_notificacao || Utilities.getUuid(), n.tipo || "SISTEMA", n.titulo || "",
+    n.mensagem || "", Boolean(n.lida), n.criado_em || ""
+  ];
+}
+
+function mapMetaRow_(m) {
+  return [
+    m.id_meta || Utilities.getUuid(), m.responsavel_id || "", m.titulo || "",
+    m.tipo || "NUMERO", Number(m.meta_alvo) || 0,
+    m.valor_manual !== undefined && m.valor_manual !== null ? Number(m.valor_manual) : "",
+    m.periodo || "", m.id_evento || "",
+    m.meta_visitas !== undefined && m.meta_visitas !== null ? Number(m.meta_visitas) : "",
+    m.meta_leads !== undefined && m.meta_leads !== null ? Number(m.meta_leads) : "",
+    m.meta_conversao !== undefined && m.meta_conversao !== null ? Number(m.meta_conversao) : "",
+    m.criado_em || ""
+  ];
+}
+
+function sheetCollectionChanged_(ss, sheetName, headers, prevArr, nextArr) {
+  var sheet = ss.getSheetByName(sheetName);
+  if (!sheet || !sheetHeadersMatch_(sheet, headers)) return true;
+  if (!prevArr) return true;
+  try {
+    return JSON.stringify(prevArr || []) !== JSON.stringify(nextArr || []);
+  } catch (e) {
+    return true;
+  }
+}
+
+// =========================================================================
+// ESPELHAMENTO EM BLOCO DAS ABAS NO SHEETS (BATCH PROCESSING INTELIGENTE)
+// =========================================================================
+function syncDataToGoogleSheets(ss, data, previousData) {
   if (!data || typeof data !== "object") return;
 
-  mirrorArrayToSheet(ss, "CONFIG", SHEETS_SCHEMA.CONFIG, data.config, function(c) {
-    return [c.chave || "", c.valor || "", c.descricao || "", c.atualizado_em || ""];
-  });
+  var prev = (previousData && typeof previousData === "object") ? previousData : null;
+  var campoLabelMap = buildCampoLabelMap_(data.campos_formulario);
+  var turmaMap = buildTurmaByAgendamentoMap_(data);
+  var leadsById = {};
+  if (Array.isArray(data.leads)) {
+    for (var li = 0; li < data.leads.length; li++) {
+      if (data.leads[li] && data.leads[li].id_lead) {
+        leadsById[String(data.leads[li].id_lead)] = data.leads[li];
+      }
+    }
+  }
 
-  mirrorArrayToSheet(ss, "USUARIOS", SHEETS_SCHEMA.USUARIOS, data.usuarios, function(u) {
-    return [
-      u.id_usuario || Utilities.getUuid(), u.nome || "", u.email || "", u.senha || "",
-      u.foto_url || "", u.telefone || "", u.cargo || "", u.departamento || "",
-      u.observacoes || "", u.perfil || "AGENTE",
-      u.permissoes ? JSON.stringify(u.permissoes) : "{}",
-      u.ativo !== false, u.criado_em || "", u.atualizado_em || ""
-    ];
-  });
+  if (sheetCollectionChanged_(ss, "CONFIG", SHEETS_SCHEMA.CONFIG, prev && prev.config, data.config)) {
+    mirrorArrayToSheet(ss, "CONFIG", SHEETS_SCHEMA.CONFIG, data.config, function(c) {
+      return [c.chave || "", c.valor || "", c.descricao || "", c.atualizado_em || ""];
+    });
+  }
 
-  mirrorArrayToSheet(ss, "EVENTOS", SHEETS_SCHEMA.EVENTOS, data.eventos, function(ev) {
-    return [
-      ev.id_evento || Utilities.getUuid(), ev.slug || "", ev.nome || "", ev.descricao || "", ev.imagem_url || "",
-      ev.produto_nome || "", Number(ev.produto_valor_mensal) || 0, Number(ev.produto_parcelas) || 1,
-      Number(ev.produto_valor) || 0, Boolean(ev.exibir_produto_publico),
-      Boolean(ev.solicitar_local), ev.label_local || "", JSON.stringify(ev.local_opcoes || []),
-      ev.modo_datas || (ev.recorrencia_ativa ? "RECORRENTE" : "PERIODO"),
-      Boolean(ev.recorrencia_ativa), JSON.stringify(ev.datas_especificas || []),
-      ev.data_inicio || "", ev.data_fim || "", JSON.stringify(ev.dias_semana || []),
-      Number(ev.duracao_minutos) || 60, Number(ev.intervalo_minutos) || 0, Number(ev.capacidade_padrao) || 1,
-      ev.responsavel_id || "", ev.status || "PUBLICADO",
-      ev.agenda_publica_ativa !== false, ev.motivo_indisponivel || "", ev.mensagem_indisponivel || "",
-      ev.permitir_lista_espera !== false,
-      ev.mensagem_confirmacao || "",
-      ev.permite_cancelamento !== false, Number(ev.horas_antecedencia_cancelamento) || 24,
-      Number(ev.visitas) || 0, ev.criado_em || "", ev.atualizado_em || ""
-    ];
-  });
+  if (sheetCollectionChanged_(ss, "USUARIOS", SHEETS_SCHEMA.USUARIOS, prev && prev.usuarios, data.usuarios)) {
+    mirrorArrayToSheet(ss, "USUARIOS", SHEETS_SCHEMA.USUARIOS, data.usuarios, function(u) {
+      return [
+        u.id_usuario || Utilities.getUuid(), u.nome || "", u.email || "", u.senha || "",
+        u.foto_url || "", u.telefone || "", u.cargo || "", u.departamento || "",
+        u.observacoes || "", u.perfil || "AGENTE",
+        u.permissoes ? JSON.stringify(u.permissoes) : "{}",
+        u.ativo !== false, u.criado_em || "", u.atualizado_em || ""
+      ];
+    });
+  }
 
-  mirrorArrayToSheet(ss, "HORARIOS", SHEETS_SCHEMA.HORARIOS, data.horarios, function(h) {
-    return [
-      h.id_horario || Utilities.getUuid(), h.id_evento || "", h.hora_inicio || "", h.hora_fim || "",
-      Number(h.capacidade) || 1, JSON.stringify(h.dias_aplicaveis || []), h.ativo !== false
-    ];
-  });
+  if (sheetCollectionChanged_(ss, "EVENTOS", SHEETS_SCHEMA.EVENTOS, prev && prev.eventos, data.eventos)) {
+    mirrorArrayToSheet(ss, "EVENTOS", SHEETS_SCHEMA.EVENTOS, data.eventos, function(ev) {
+      return [
+        ev.id_evento || Utilities.getUuid(), ev.slug || "", ev.nome || "", ev.descricao || "", ev.imagem_url || "",
+        ev.produto_nome || "", Number(ev.produto_valor_mensal) || 0, Number(ev.produto_parcelas) || 1,
+        Number(ev.produto_valor) || 0, Boolean(ev.exibir_produto_publico),
+        Boolean(ev.solicitar_local), ev.label_local || "", JSON.stringify(ev.local_opcoes || []),
+        ev.modo_datas || (ev.recorrencia_ativa ? "RECORRENTE" : "PERIODO"),
+        Boolean(ev.recorrencia_ativa), JSON.stringify(ev.datas_especificas || []),
+        ev.data_inicio || "", ev.data_fim || "", JSON.stringify(ev.dias_semana || []),
+        Number(ev.duracao_minutos) || 60, Number(ev.intervalo_minutos) || 0, Number(ev.capacidade_padrao) || 1,
+        ev.responsavel_id || "", ev.status || "PUBLICADO",
+        ev.agenda_publica_ativa !== false, ev.motivo_indisponivel || "", ev.mensagem_indisponivel || "",
+        ev.permitir_lista_espera !== false,
+        ev.mensagem_confirmacao || "",
+        ev.permite_cancelamento !== false, Number(ev.horas_antecedencia_cancelamento) || 24,
+        Number(ev.visitas) || 0, ev.criado_em || "", ev.atualizado_em || ""
+      ];
+    });
+  }
 
-  mirrorArrayToSheet(ss, "BLOQUEIOS", SHEETS_SCHEMA.BLOQUEIOS, data.bloqueios, function(b) {
-    return [
-      b.id_bloqueio || Utilities.getUuid(), b.id_evento || "*", b.data || "", b.hora_inicio || "",
-      b.hora_fim || "", b.motivo || "", b.criado_por || "", b.criado_em || ""
-    ];
-  });
+  if (sheetCollectionChanged_(ss, "HORARIOS", SHEETS_SCHEMA.HORARIOS, prev && prev.horarios, data.horarios)) {
+    mirrorArrayToSheet(ss, "HORARIOS", SHEETS_SCHEMA.HORARIOS, data.horarios, function(h) {
+      return [
+        h.id_horario || Utilities.getUuid(), h.id_evento || "", h.hora_inicio || "", h.hora_fim || "",
+        Number(h.capacidade) || 1, JSON.stringify(h.dias_aplicaveis || []), h.ativo !== false
+      ];
+    });
+  }
 
-  mirrorArrayToSheet(ss, "AGENDAMENTOS", SHEETS_SCHEMA.AGENDAMENTOS, data.agendamentos, function(a) {
-    return [
-      a.id_agendamento || Utilities.getUuid(), a.protocolo || "", a.id_evento || "", a.id_lead || "",
-      a.data_agendamento || "", a.hora_inicio || "", a.hora_fim || "", a.status || "CONFIRMADO",
-      a.motivo_cancelamento || "", a.cancelado_em || "", a.criado_em || ""
-    ];
-  });
+  if (sheetCollectionChanged_(ss, "BLOQUEIOS", SHEETS_SCHEMA.BLOQUEIOS, prev && prev.bloqueios, data.bloqueios)) {
+    mirrorArrayToSheet(ss, "BLOQUEIOS", SHEETS_SCHEMA.BLOQUEIOS, data.bloqueios, function(b) {
+      return [
+        b.id_bloqueio || Utilities.getUuid(), b.id_evento || "*", b.data || "", b.hora_inicio || "",
+        b.hora_fim || "", b.motivo || "", b.criado_por || "", b.criado_em || ""
+      ];
+    });
+  }
 
-  mirrorArrayToSheet(ss, "LEADS", SHEETS_SCHEMA.LEADS, data.leads, function(l) {
-    return [
-      l.id_lead || Utilities.getUuid(), l.nome || "", l.whatsapp || "", l.email || "",
-      l.local || "", l.aluno_ganhador || "", l.status_cliente || "LEAD", l.origem_primeiro_evento || "",
-      Number(l.total_agendamentos) || 0, l.data_ultimo_agendamento || "",
-      l.responsavel_id || "", l.observacoes || "", Boolean(l.excluido), l.excluido_em || "",
-      l.criado_em || "", l.atualizado_em || ""
-    ];
-  });
+  var agdOrDepsChanged =
+    sheetCollectionChanged_(ss, "AGENDAMENTOS", SHEETS_SCHEMA.AGENDAMENTOS, prev && prev.agendamentos, data.agendamentos) ||
+    sheetCollectionChanged_(ss, "RESPOSTAS", SHEETS_SCHEMA.RESPOSTAS, prev && prev.respostas, data.respostas) ||
+    sheetCollectionChanged_(ss, "LEADS", SHEETS_SCHEMA.LEADS, prev && prev.leads, data.leads);
 
-  mirrorArrayToSheet(ss, "CAMPOS_FORMULARIO", SHEETS_SCHEMA.CAMPOS_FORMULARIO, data.campos_formulario, function(f) {
-    return [
-      f.id_campo || Utilities.getUuid(), f.id_evento || "", f.nome_campo || "", f.label || "",
-      f.tipo || "TEXTO_CURTO", Boolean(f.obrigatorio), f.placeholder || "",
-      JSON.stringify(f.opcoes || []), Number(f.ordem) || 1, f.ativo !== false
-    ];
-  });
+  if (agdOrDepsChanged) {
+    mirrorArrayToSheet(ss, "AGENDAMENTOS", SHEETS_SCHEMA.AGENDAMENTOS, data.agendamentos, function(a) {
+      return mapAgendamentoRow_(a, turmaMap, leadsById);
+    });
+  }
 
-  mirrorArrayToSheet(ss, "RESPOSTAS", SHEETS_SCHEMA.RESPOSTAS, data.respostas, function(r) {
-    return [
-      r.id_resposta || Utilities.getUuid(), r.id_agendamento || "", r.id_lead || "",
-      r.id_campo || "", r.valor || "", r.criado_em || ""
-    ];
-  });
+  if (sheetCollectionChanged_(ss, "LEADS", SHEETS_SCHEMA.LEADS, prev && prev.leads, data.leads)) {
+    mirrorArrayToSheet(ss, "LEADS", SHEETS_SCHEMA.LEADS, data.leads, mapLeadRow_);
+  }
 
-  mirrorArrayToSheet(ss, "CRM", SHEETS_SCHEMA.CRM, data.crm, function(c) {
-    return [
-      c.id_oportunidade || Utilities.getUuid(), c.id_lead || "", c.id_agendamento_origem || "",
-      c.titulo || "", c.produto_nome || "", Number(c.produto_valor_mensal) || 0, Number(c.produto_parcelas) || 1,
-      c.estagio || "ENTRADA", c.sub_status || "FOLLOW",
-      Number(c.valor_estimado) || 0, Number(c.valor_fechado) || 0, c.responsavel_id || "",
-      c.data_proximo_followup || "", c.motivo_perda || "", c.data_fechamento || "",
-      Number(c.ordem_coluna) || 1, c.criado_em || "", c.atualizado_em || ""
-    ];
-  });
+  var camposChanged = sheetCollectionChanged_(ss, "CAMPOS_FORMULARIO", SHEETS_SCHEMA.CAMPOS_FORMULARIO, prev && prev.campos_formulario, data.campos_formulario);
+  if (camposChanged) {
+    mirrorArrayToSheet(ss, "CAMPOS_FORMULARIO", SHEETS_SCHEMA.CAMPOS_FORMULARIO, data.campos_formulario, function(f) {
+      return [
+        f.id_campo || Utilities.getUuid(), f.id_evento || "", f.nome_campo || "", f.label || "",
+        f.tipo || "TEXTO_CURTO", Boolean(f.obrigatorio), f.placeholder || "",
+        JSON.stringify(f.opcoes || []), Number(f.ordem) || 1, f.ativo !== false
+      ];
+    });
+  }
 
-  mirrorArrayToSheet(ss, "HISTORICO_CRM", SHEETS_SCHEMA.HISTORICO_CRM, data.historico_crm, function(hc) {
-    return [
-      hc.id_historico || Utilities.getUuid(), hc.id_oportunidade || "", hc.tipo || "NOTA",
-      hc.estagio_anterior || "", hc.estagio_novo || "", hc.descricao || "",
-      hc.usuario_id || "", hc.criado_em || ""
-    ];
-  });
+  if (camposChanged || sheetCollectionChanged_(ss, "RESPOSTAS", SHEETS_SCHEMA.RESPOSTAS, prev && prev.respostas, data.respostas)) {
+    mirrorArrayToSheet(ss, "RESPOSTAS", SHEETS_SCHEMA.RESPOSTAS, data.respostas, function(r) {
+      return mapRespostaRow_(r, campoLabelMap);
+    });
+  }
 
-  mirrorArrayToSheet(ss, "TAREFAS", SHEETS_SCHEMA.TAREFAS, data.tarefas, function(t) {
-    return [
-      t.id_tarefa || Utilities.getUuid(), t.id_oportunidade || "", t.id_lead || "",
-      t.titulo || "", t.descricao || "", t.data_vencimento || "",
-      Boolean(t.concluida), t.responsavel_id || "", t.criada_em || "", t.concluida_em || ""
-    ];
-  });
+  if (sheetCollectionChanged_(ss, "CRM", SHEETS_SCHEMA.CRM, prev && prev.crm, data.crm)) {
+    mirrorArrayToSheet(ss, "CRM", SHEETS_SCHEMA.CRM, data.crm, function(c) {
+      return [
+        c.id_oportunidade || Utilities.getUuid(), c.id_lead || "", c.id_agendamento_origem || "",
+        c.titulo || "", c.produto_nome || "", Number(c.produto_valor_mensal) || 0, Number(c.produto_parcelas) || 1,
+        c.estagio || "ENTRADA", c.sub_status || "FOLLOW",
+        Number(c.valor_estimado) || 0, Number(c.valor_fechado) || 0, c.responsavel_id || "",
+        c.data_proximo_followup || "", c.motivo_perda || "", c.data_fechamento || "",
+        Number(c.ordem_coluna) || 1, c.criado_em || "", c.atualizado_em || ""
+      ];
+    });
+  }
 
-  mirrorArrayToSheet(ss, "LOGS", SHEETS_SCHEMA.LOGS, data.logs, function(lg) {
-    return [
-      lg.id_log || Utilities.getUuid(), lg.nivel || "INFO", lg.origem || "",
-      lg.acao || "", lg.detalhes || "", lg.ip_ou_user_agent || "", lg.timestamp || ""
-    ];
-  });
+  if (sheetCollectionChanged_(ss, "HISTORICO_CRM", SHEETS_SCHEMA.HISTORICO_CRM, prev && prev.historico_crm, data.historico_crm)) {
+    mirrorArrayToSheet(ss, "HISTORICO_CRM", SHEETS_SCHEMA.HISTORICO_CRM, data.historico_crm, function(hc) {
+      return [
+        hc.id_historico || Utilities.getUuid(), hc.id_oportunidade || "", hc.tipo || "NOTA",
+        hc.estagio_anterior || "", hc.estagio_novo || "", hc.descricao || "",
+        hc.usuario_id || "", hc.criado_em || ""
+      ];
+    });
+  }
+
+  if (sheetCollectionChanged_(ss, "TAREFAS", SHEETS_SCHEMA.TAREFAS, prev && prev.tarefas, data.tarefas)) {
+    mirrorArrayToSheet(ss, "TAREFAS", SHEETS_SCHEMA.TAREFAS, data.tarefas, mapTarefaRow_);
+  }
+
+  if (sheetCollectionChanged_(ss, "NOTIFICACOES", SHEETS_SCHEMA.NOTIFICACOES, prev && prev.notificacoes, data.notificacoes)) {
+    mirrorArrayToSheet(ss, "NOTIFICACOES", SHEETS_SCHEMA.NOTIFICACOES, data.notificacoes || [], mapNotificacaoRow_);
+  }
+
+  if (sheetCollectionChanged_(ss, "METAS", SHEETS_SCHEMA.METAS, prev && prev.metas, data.metas)) {
+    mirrorArrayToSheet(ss, "METAS", SHEETS_SCHEMA.METAS, data.metas || [], mapMetaRow_);
+  }
+
+  if (sheetCollectionChanged_(ss, "LOGS", SHEETS_SCHEMA.LOGS, prev && prev.logs, data.logs)) {
+    mirrorArrayToSheet(ss, "LOGS", SHEETS_SCHEMA.LOGS, data.logs, function(lg) {
+      return [
+        lg.id_log || Utilities.getUuid(), lg.nivel || "INFO", lg.origem || "",
+        lg.acao || "", lg.detalhes || "", lg.ip_ou_user_agent || "", lg.timestamp || ""
+      ];
+    });
+  }
+
+  try { SpreadsheetApp.flush(); } catch (eFlush) {}
 }
 
 // Colunas 1-indexadas que devem permanecer como Texto Simples ("@") no Google Sheets
-// para impedir que o Sheets converta "09:00" em 1899-12-30 ou datas em Date serial.
+// para impedir que o Sheets converta "09:00" em 1899-12-30, turmas em datas ou telefones em notação científica.
 var SHEET_TEXT_COLS = {
-  EVENTOS: [16, 17, 18],        // datas_especificas, data_inicio, data_fim
-  HORARIOS: [3, 4],             // hora_inicio, hora_fim
-  BLOQUEIOS: [3, 4, 5],         // data, hora_inicio, hora_fim
-  AGENDAMENTOS: [5, 6, 7],      // data_agendamento, hora_inicio, hora_fim
-  LEADS: [3, 10],               // whatsapp, data_ultimo_agendamento
-  CRM: [13, 15],                // data_proximo_followup, data_fechamento
-  TAREFAS: [6]                  // data_vencimento
+  EVENTOS: [16, 17, 18],              // datas_especificas, data_inicio, data_fim
+  HORARIOS: [3, 4],                   // hora_inicio, hora_fim
+  BLOQUEIOS: [3, 4, 5],               // data, hora_inicio, hora_fim
+  AGENDAMENTOS: [5, 6, 7, 9, 10, 11], // data_agendamento, hora_inicio, hora_fim, local, aluno_ganhador, turma
+  LEADS: [3, 5, 6, 10],               // whatsapp, local, aluno_ganhador, data_ultimo_agendamento
+  RESPOSTAS: [5, 6],                  // label_campo, valor
+  CRM: [13, 15],                      // data_proximo_followup, data_fechamento
+  TAREFAS: [6, 7]                     // data_vencimento, hora
 };
 
 function applyTextFormatToRange_(sheet, startRow, numRows, textCols) {
@@ -1704,82 +2023,150 @@ function upsertLeadRowFast(ss, leadRow) {
   sheet.getRange(appendRowNum, 1, 1, leadRow.length).setValues([leadRow]);
 }
 
-function syncBookingDeltaToSheets(ss, touched) {
-  if (!touched) return;
+function syncBookingDeltaToSheets(ss, touched, fullDb) {
+  var warnings = [];
+  if (!touched) return { ok: true, warnings: warnings };
+
+  var campoLabelMap = fullDb ? buildCampoLabelMap_(fullDb.campos_formulario) : {};
+  var turmaMap = fullDb ? buildTurmaByAgendamentoMap_(fullDb) : {};
+  var leadsById = {};
+  if (fullDb && Array.isArray(fullDb.leads)) {
+    for (var li = 0; li < fullDb.leads.length; li++) {
+      if (fullDb.leads[li] && fullDb.leads[li].id_lead) {
+        leadsById[String(fullDb.leads[li].id_lead)] = fullDb.leads[li];
+      }
+    }
+  }
 
   if (touched.agendamento) {
     try {
-      var a = touched.agendamento;
-      appendRowsToSheetFast(ss, "AGENDAMENTOS", SHEETS_SCHEMA.AGENDAMENTOS, [[
-        a.id_agendamento || Utilities.getUuid(), a.protocolo || "", a.id_evento || "", a.id_lead || "",
-        a.data_agendamento || "", a.hora_inicio || "", a.hora_fim || "", a.status || "CONFIRMADO",
-        a.motivo_cancelamento || "", a.cancelado_em || "", a.criado_em || ""
-      ]]);
+      var agdInfo = ensureSheetSchema_(ss, "AGENDAMENTOS", SHEETS_SCHEMA.AGENDAMENTOS);
+      if (agdInfo.schemaChanged && fullDb && Array.isArray(fullDb.agendamentos)) {
+        writeRowsToSheet(
+          agdInfo.sheet,
+          fullDb.agendamentos.map(function(a) { return mapAgendamentoRow_(a, turmaMap, leadsById); }),
+          SHEETS_SCHEMA.AGENDAMENTOS.length,
+          SHEET_TEXT_COLS.AGENDAMENTOS
+        );
+      } else {
+        appendRowsToSheetFast(ss, "AGENDAMENTOS", SHEETS_SCHEMA.AGENDAMENTOS, [
+          mapAgendamentoRow_(touched.agendamento, turmaMap, leadsById)
+        ]);
+      }
     } catch (eAgd) {
-      Logger.log("Erro delta AGENDAMENTOS: " + eAgd);
+      var msgAgd = "AGENDAMENTOS: " + eAgd;
+      warnings.push(msgAgd);
+      Logger.log("Erro delta " + msgAgd);
     }
   }
 
   if (touched.lead) {
     try {
-      var l = touched.lead;
-      var leadRow = [
-        l.id_lead || Utilities.getUuid(), l.nome || "", l.whatsapp || "", l.email || "",
-        l.local || "", l.aluno_ganhador || "", l.status_cliente || "LEAD", l.origem_primeiro_evento || "",
-        Number(l.total_agendamentos) || 0, l.data_ultimo_agendamento || "",
-        l.responsavel_id || "", l.observacoes || "", Boolean(l.excluido), l.excluido_em || "",
-        l.criado_em || "", l.atualizado_em || ""
-      ];
-      if (touched.isNewLead) {
-        appendRowsToSheetFast(ss, "LEADS", SHEETS_SCHEMA.LEADS, [leadRow]);
+      var leadInfo = ensureSheetSchema_(ss, "LEADS", SHEETS_SCHEMA.LEADS);
+      if (leadInfo.schemaChanged && fullDb && Array.isArray(fullDb.leads)) {
+        writeRowsToSheet(
+          leadInfo.sheet,
+          fullDb.leads.map(mapLeadRow_),
+          SHEETS_SCHEMA.LEADS.length,
+          SHEET_TEXT_COLS.LEADS
+        );
       } else {
-        upsertLeadRowFast(ss, leadRow);
+        var leadRow = mapLeadRow_(touched.lead);
+        if (touched.isNewLead) {
+          appendRowsToSheetFast(ss, "LEADS", SHEETS_SCHEMA.LEADS, [leadRow]);
+        } else {
+          upsertLeadRowFast(ss, leadRow);
+        }
       }
     } catch (eLead) {
-      Logger.log("Erro delta LEADS: " + eLead);
+      var msgLead = "LEADS: " + eLead;
+      warnings.push(msgLead);
+      Logger.log("Erro delta " + msgLead);
     }
   }
 
   if (Array.isArray(touched.respostas) && touched.respostas.length > 0) {
     try {
-      var rspRows = touched.respostas.map(function(r) {
-        return [
-          r.id_resposta || Utilities.getUuid(), r.id_agendamento || "", r.id_lead || "",
-          r.id_campo || "", r.valor || "", r.criado_em || ""
-        ];
-      });
-      appendRowsToSheetFast(ss, "RESPOSTAS", SHEETS_SCHEMA.RESPOSTAS, rspRows);
+      var rspInfo = ensureSheetSchema_(ss, "RESPOSTAS", SHEETS_SCHEMA.RESPOSTAS);
+      if (rspInfo.schemaChanged && fullDb && Array.isArray(fullDb.respostas)) {
+        writeRowsToSheet(
+          rspInfo.sheet,
+          fullDb.respostas.map(function(r) { return mapRespostaRow_(r, campoLabelMap); }),
+          SHEETS_SCHEMA.RESPOSTAS.length,
+          SHEET_TEXT_COLS.RESPOSTAS
+        );
+      } else {
+        var rspRows = touched.respostas.map(function(r) {
+          return mapRespostaRow_(r, campoLabelMap);
+        });
+        appendRowsToSheetFast(ss, "RESPOSTAS", SHEETS_SCHEMA.RESPOSTAS, rspRows);
+      }
     } catch (eRsp) {
-      Logger.log("Erro delta RESPOSTAS: " + eRsp);
+      var msgRsp = "RESPOSTAS: " + eRsp;
+      warnings.push(msgRsp);
+      Logger.log("Erro delta " + msgRsp);
     }
   }
 
   if (touched.crm) {
     try {
-      var c = touched.crm;
-      appendRowsToSheetFast(ss, "CRM", SHEETS_SCHEMA.CRM, [[
-        c.id_oportunidade || Utilities.getUuid(), c.id_lead || "", c.id_agendamento_origem || "",
-        c.titulo || "", c.produto_nome || "", Number(c.produto_valor_mensal) || 0, Number(c.produto_parcelas) || 1,
-        c.estagio || "ENTRADA", c.sub_status || "FOLLOW",
-        Number(c.valor_estimado) || 0, Number(c.valor_fechado) || 0, c.responsavel_id || "",
-        c.data_proximo_followup || "", c.motivo_perda || "", c.data_fechamento || "",
-        Number(c.ordem_coluna) || 1, c.criado_em || "", c.atualizado_em || ""
-      ]]);
+      var crmInfo = ensureSheetSchema_(ss, "CRM", SHEETS_SCHEMA.CRM);
+      var cMapper = function(c) {
+        return [
+          c.id_oportunidade || Utilities.getUuid(), c.id_lead || "", c.id_agendamento_origem || "",
+          c.titulo || "", c.produto_nome || "", Number(c.produto_valor_mensal) || 0, Number(c.produto_parcelas) || 1,
+          c.estagio || "ENTRADA", c.sub_status || "FOLLOW",
+          Number(c.valor_estimado) || 0, Number(c.valor_fechado) || 0, c.responsavel_id || "",
+          c.data_proximo_followup || "", c.motivo_perda || "", c.data_fechamento || "",
+          Number(c.ordem_coluna) || 1, c.criado_em || "", c.atualizado_em || ""
+        ];
+      };
+      if (crmInfo.schemaChanged && fullDb && Array.isArray(fullDb.crm)) {
+        writeRowsToSheet(crmInfo.sheet, fullDb.crm.map(cMapper), SHEETS_SCHEMA.CRM.length, SHEET_TEXT_COLS.CRM);
+      } else {
+        appendRowsToSheetFast(ss, "CRM", SHEETS_SCHEMA.CRM, [cMapper(touched.crm)]);
+      }
     } catch (eCrm) {
-      Logger.log("Erro delta CRM: " + eCrm);
+      var msgCrm = "CRM: " + eCrm;
+      warnings.push(msgCrm);
+      Logger.log("Erro delta " + msgCrm);
     }
   }
 
   if (touched.historico) {
     try {
-      var hc = touched.historico;
-      appendRowsToSheetFast(ss, "HISTORICO_CRM", SHEETS_SCHEMA.HISTORICO_CRM, [[
-        hc.id_historico || Utilities.getUuid(), hc.id_oportunidade || "", hc.tipo || "NOTA",
-        hc.estagio_anterior || "", hc.estagio_novo || "", hc.descricao || "",
-        hc.usuario_id || "", hc.criado_em || ""
-      ]]);
+      var histInfo = ensureSheetSchema_(ss, "HISTORICO_CRM", SHEETS_SCHEMA.HISTORICO_CRM);
+      var hMapper = function(hc) {
+        return [
+          hc.id_historico || Utilities.getUuid(), hc.id_oportunidade || "", hc.tipo || "NOTA",
+          hc.estagio_anterior || "", hc.estagio_novo || "", hc.descricao || "",
+          hc.usuario_id || "", hc.criado_em || ""
+        ];
+      };
+      if (histInfo.schemaChanged && fullDb && Array.isArray(fullDb.historico_crm)) {
+        writeRowsToSheet(histInfo.sheet, fullDb.historico_crm.map(hMapper), SHEETS_SCHEMA.HISTORICO_CRM.length, SHEET_TEXT_COLS.HISTORICO_CRM);
+      } else {
+        appendRowsToSheetFast(ss, "HISTORICO_CRM", SHEETS_SCHEMA.HISTORICO_CRM, [hMapper(touched.historico)]);
+      }
     } catch (eHist) {
-      Logger.log("Erro delta HISTORICO_CRM: " + eHist);
+      var msgHist = "HISTORICO_CRM: " + eHist;
+      warnings.push(msgHist);
+      Logger.log("Erro delta " + msgHist);
+    }
+  }
+
+  if (touched.notificacao) {
+    try {
+      var ntfInfo = ensureSheetSchema_(ss, "NOTIFICACOES", SHEETS_SCHEMA.NOTIFICACOES);
+      if (ntfInfo.schemaChanged && fullDb && Array.isArray(fullDb.notificacoes)) {
+        writeRowsToSheet(ntfInfo.sheet, fullDb.notificacoes.map(mapNotificacaoRow_), SHEETS_SCHEMA.NOTIFICACOES.length, SHEET_TEXT_COLS.NOTIFICACOES);
+      } else {
+        appendRowsToSheetFast(ss, "NOTIFICACOES", SHEETS_SCHEMA.NOTIFICACOES, [mapNotificacaoRow_(touched.notificacao)]);
+      }
+    } catch (eNtf) {
+      var msgNtf = "NOTIFICACOES: " + eNtf;
+      warnings.push(msgNtf);
+      Logger.log("Erro delta " + msgNtf);
     }
   }
 
@@ -1791,19 +2178,34 @@ function syncBookingDeltaToSheets(ss, touched) {
         lg.acao || "", lg.detalhes || "", lg.ip_ou_user_agent || "", lg.timestamp || ""
       ]]);
     } catch (eLog) {
-      Logger.log("Erro delta LOGS: " + eLog);
+      var msgLog = "LOGS: " + eLog;
+      warnings.push(msgLog);
+      Logger.log("Erro delta " + msgLog);
     }
   }
+
+  try {
+    SpreadsheetApp.flush();
+  } catch (eFlushDelta) {
+    warnings.push("FLUSH: " + eFlushDelta);
+  }
+
+  return { ok: warnings.length === 0, warnings: warnings };
 }
 
 function syncBookingStatusDeltaToSheets(ss, data) {
   if (!data || typeof data !== "object") return;
+  var turmaMap = buildTurmaByAgendamentoMap_(data);
+  var leadsById = {};
+  if (Array.isArray(data.leads)) {
+    for (var li = 0; li < data.leads.length; li++) {
+      if (data.leads[li] && data.leads[li].id_lead) {
+        leadsById[String(data.leads[li].id_lead)] = data.leads[li];
+      }
+    }
+  }
   mirrorArrayToSheet(ss, "AGENDAMENTOS", SHEETS_SCHEMA.AGENDAMENTOS, data.agendamentos, function(a) {
-    return [
-      a.id_agendamento || Utilities.getUuid(), a.protocolo || "", a.id_evento || "", a.id_lead || "",
-      a.data_agendamento || "", a.hora_inicio || "", a.hora_fim || "", a.status || "CONFIRMADO",
-      a.motivo_cancelamento || "", a.cancelado_em || "", a.criado_em || ""
-    ];
+    return mapAgendamentoRow_(a, turmaMap, leadsById);
   });
   mirrorArrayToSheet(ss, "CRM", SHEETS_SCHEMA.CRM, data.crm, function(c) {
     return [
@@ -1822,12 +2224,14 @@ function syncBookingStatusDeltaToSheets(ss, data) {
       hc.usuario_id || "", hc.criado_em || ""
     ];
   });
+  mirrorArrayToSheet(ss, "NOTIFICACOES", SHEETS_SCHEMA.NOTIFICACOES, data.notificacoes || [], mapNotificacaoRow_);
   mirrorArrayToSheet(ss, "LOGS", SHEETS_SCHEMA.LOGS, data.logs, function(lg) {
     return [
       lg.id_log || Utilities.getUuid(), lg.nivel || "INFO", lg.origem || "",
       lg.acao || "", lg.detalhes || "", lg.ip_ou_user_agent || "", lg.timestamp || ""
     ];
   });
+  try { SpreadsheetApp.flush(); } catch (eFlushSt) {}
 }
 
 // =========================================================================
@@ -1975,6 +2379,8 @@ function readDatabaseFromSheets(folder) {
     var crmRaw = readSheetObjects(ss, "CRM");
     var histCrmRaw = readSheetObjects(ss, "HISTORICO_CRM");
     var tarefasRaw = readSheetObjects(ss, "TAREFAS");
+    var notificacoesRaw = readSheetObjects(ss, "NOTIFICACOES");
+    var metasRaw = readSheetObjects(ss, "METAS");
     var logsRaw = readSheetObjects(ss, "LOGS");
 
     if (
@@ -2089,6 +2495,8 @@ function readDatabaseFromSheets(folder) {
           hora_inicio: formatSheetTime_(a.hora_inicio, ssTz),
           hora_fim: formatSheetTime_(a.hora_fim, ssTz),
           status: String(a.status || "CONFIRMADO"),
+          local: a.local ? String(a.local) : undefined,
+          aluno_ganhador: a.aluno_ganhador ? String(a.aluno_ganhador) : undefined,
           motivo_cancelamento: a.motivo_cancelamento ? String(a.motivo_cancelamento) : undefined,
           cancelado_em: a.cancelado_em ? String(a.cancelado_em) : undefined,
           criado_em: String(a.criado_em || "")
@@ -2182,10 +2590,39 @@ function readDatabaseFromSheets(folder) {
           titulo: String(t.titulo || ""),
           descricao: t.descricao ? String(t.descricao) : undefined,
           data_vencimento: formatSheetDate_(t.data_vencimento, ssTz),
+          hora: t.hora ? formatSheetTime_(t.hora, ssTz) : undefined,
           concluida: t.concluida === true || String(t.concluida).toLowerCase() === "true",
+          cancelada: t.cancelada === true || String(t.cancelada).toLowerCase() === "true",
           responsavel_id: String(t.responsavel_id || "USR-001"),
           criada_em: String(t.criada_em || ""),
-          concluida_em: t.concluida_em ? String(t.concluida_em) : undefined
+          concluida_em: t.concluida_em ? String(t.concluida_em) : undefined,
+          cancelada_em: t.cancelada_em ? String(t.cancelada_em) : undefined
+        };
+      }),
+      notificacoes: notificacoesRaw.map(function(n) {
+        return {
+          id_notificacao: String(n.id_notificacao || ""),
+          tipo: String(n.tipo || "SISTEMA"),
+          titulo: String(n.titulo || ""),
+          mensagem: String(n.mensagem || ""),
+          lida: n.lida === true || String(n.lida).toLowerCase() === "true",
+          criado_em: String(n.criado_em || "")
+        };
+      }),
+      metas: metasRaw.map(function(m) {
+        return {
+          id_meta: String(m.id_meta || ""),
+          responsavel_id: String(m.responsavel_id || ""),
+          titulo: String(m.titulo || ""),
+          tipo: String(m.tipo || "NUMERO"),
+          meta_alvo: Number(m.meta_alvo) || 0,
+          valor_manual: m.valor_manual !== "" && m.valor_manual !== undefined && m.valor_manual !== null ? Number(m.valor_manual) : undefined,
+          periodo: String(m.periodo || ""),
+          id_evento: m.id_evento ? String(m.id_evento) : undefined,
+          meta_visitas: m.meta_visitas !== "" && m.meta_visitas !== undefined && m.meta_visitas !== null ? Number(m.meta_visitas) : undefined,
+          meta_leads: m.meta_leads !== "" && m.meta_leads !== undefined && m.meta_leads !== null ? Number(m.meta_leads) : undefined,
+          meta_conversao: m.meta_conversao !== "" && m.meta_conversao !== undefined && m.meta_conversao !== null ? Number(m.meta_conversao) : undefined,
+          criado_em: String(m.criado_em || "")
         };
       }),
       logs: logsRaw.map(function(lg) {
@@ -2380,16 +2817,40 @@ function reconcileDatabaseIntegrityOnServer_(db) {
       mutated = true;
     }
     if (!lEnt.local || !lEnt.aluno_ganhador) {
+      for (var la = leadAgds.length - 1; la >= 0; la--) {
+        if (!lEnt.local && leadAgds[la].local && String(leadAgds[la].local).trim()) {
+          lEnt.local = String(leadAgds[la].local).trim();
+          mutated = true;
+        }
+        if (!lEnt.aluno_ganhador && leadAgds[la].aluno_ganhador && String(leadAgds[la].aluno_ganhador).trim()) {
+          lEnt.aluno_ganhador = String(leadAgds[la].aluno_ganhador).trim();
+          mutated = true;
+        }
+      }
+    }
+    if (!lEnt.local || !lEnt.aluno_ganhador) {
       var lRsps = rspByLead[lEnt.id_lead] || [];
+      var bestAlScoreRec = 0;
+      var bestAlValRec = "";
       for (var lr = 0; lr < lRsps.length; lr++) {
         var rVal = String(lRsps[lr].valor || "").trim();
         if (!rVal) continue;
         var cmp = campoById[lRsps[lr].id_campo];
-        var refT = ((cmp ? (cmp.nome_campo + " " + cmp.label) : "") || "").toLowerCase();
-        var isAl = refT.indexOf("ganhador") >= 0 || refT.indexOf("aluno") >= 0 || refT.indexOf("estudante") >= 0 || refT.indexOf("bolsista") >= 0 || refT.indexOf("contemplado") >= 0 || refT.indexOf("premiado") >= 0;
-        var isLoc = !isAl && (refT.indexOf("local") >= 0 || refT.indexOf("escola") >= 0 || refT.indexOf("bairro") >= 0 || refT.indexOf("colegio") >= 0 || refT.indexOf("colégio") >= 0 || refT.indexOf("unidade") >= 0);
-        if (!lEnt.aluno_ganhador && isAl) { lEnt.aluno_ganhador = rVal; mutated = true; }
-        if (!lEnt.local && isLoc) { lEnt.local = rVal; mutated = true; }
+        var clsRec = classifyAlunoLocalFieldServer_(cmp);
+        if (!lEnt.aluno_ganhador && clsRec.isAlunoNome && clsRec.alunoScore > bestAlScoreRec) {
+          bestAlScoreRec = clsRec.alunoScore;
+          bestAlValRec = rVal;
+        }
+        if (!lEnt.local && clsRec.isLocal) { lEnt.local = rVal; mutated = true; }
+      }
+      if (!lEnt.aluno_ganhador && bestAlValRec) { lEnt.aluno_ganhador = bestAlValRec; mutated = true; }
+    }
+    for (var ls = 0; ls < leadAgds.length; ls++) {
+      if (!leadAgds[ls].local && lEnt.local && String(lEnt.local).trim()) {
+        leadAgds[ls].local = String(lEnt.local).trim();
+      }
+      if (!leadAgds[ls].aluno_ganhador && lEnt.aluno_ganhador && String(lEnt.aluno_ganhador).trim()) {
+        leadAgds[ls].aluno_ganhador = String(lEnt.aluno_ganhador).trim();
       }
     }
   }
@@ -2761,10 +3222,26 @@ function getOrCreateSpreadsheet(folder) {
   return newSs;
 }
 
-function getOrCreateSheet(ss, sheetName, headers) {
+function sheetHeadersMatch_(sheet, headers) {
+  if (!sheet || !headers || headers.length === 0) return true;
+  var lastRow = sheet.getLastRow();
+  var lastCol = sheet.getLastColumn();
+  if (lastRow === 0 || lastCol !== headers.length) return false;
+  var current = sheet.getRange(1, 1, 1, headers.length).getValues()[0];
+  for (var i = 0; i < headers.length; i++) {
+    if (String(current[i] || "").trim() !== String(headers[i] || "").trim()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function ensureSheetSchema_(ss, sheetName, headers) {
   var sheet = ss.getSheetByName(sheetName);
+  var schemaChanged = false;
   if (!sheet) {
     sheet = ss.insertSheet(sheetName);
+    schemaChanged = true;
     var def = ss.getSheetByName("Página1") || ss.getSheetByName("Sheet1");
     if (def && ss.getSheets().length > 1) {
       try { ss.deleteSheet(def); } catch (e) {}
@@ -2772,7 +3249,8 @@ function getOrCreateSheet(ss, sheetName, headers) {
   }
   var lastRow = sheet.getLastRow();
   var lastCol = sheet.getLastColumn();
-  if (headers && (lastRow === 0 || lastCol !== headers.length)) {
+  if (headers && !sheetHeadersMatch_(sheet, headers)) {
+    schemaChanged = true;
     if (lastCol > headers.length) {
       sheet.getRange(1, headers.length + 1, Math.max(1, lastRow), lastCol - headers.length).clearContent();
     }
@@ -2780,7 +3258,11 @@ function getOrCreateSheet(ss, sheetName, headers) {
     sheet.getRange(1, 1, 1, headers.length).setFontWeight("bold").setBackground("#0F172A").setFontColor("#FFFFFF");
     sheet.setFrozenRows(1);
   }
-  return sheet;
+  return { sheet: sheet, schemaChanged: schemaChanged };
+}
+
+function getOrCreateSheet(ss, sheetName, headers) {
+  return ensureSheetSchema_(ss, sheetName, headers).sheet;
 }
 
 function toIdLookupMap_(arr) {
@@ -2811,6 +3293,151 @@ function mergeArrayPreservingConcurrent_(existingArr, incomingArr, idKey, knownS
   return result;
 }
 
+function hasNonEmptyStr_(v) {
+  return v !== undefined && v !== null && String(v).trim() !== "";
+}
+
+function isSlimPublicLead_(leadObj) {
+  if (!leadObj || typeof leadObj !== "object") return false;
+  return (
+    !hasNonEmptyStr_(leadObj.origem_primeiro_evento) &&
+    !hasNonEmptyStr_(leadObj.criado_em) &&
+    !hasNonEmptyStr_(leadObj.atualizado_em) &&
+    !hasNonEmptyStr_(leadObj.responsavel_id) &&
+    !hasNonEmptyStr_(leadObj.observacoes) &&
+    !hasNonEmptyStr_(leadObj.local) &&
+    !hasNonEmptyStr_(leadObj.aluno_ganhador)
+  );
+}
+
+function looksLikeStrippedPublicPayload_(existing, incoming) {
+  if (!existing || !incoming) return false;
+  var exUsers = Array.isArray(existing.usuarios) ? existing.usuarios.length : 0;
+  var inUsers = Array.isArray(incoming.usuarios) ? incoming.usuarios.length : 0;
+  if (exUsers > 0 && inUsers === 0) return true;
+
+  var exLeads = Array.isArray(existing.leads) ? existing.leads : [];
+  var inLeads = Array.isArray(incoming.leads) ? incoming.leads : [];
+  if (exLeads.length >= 2 && inLeads.length >= 2) {
+    var slimCount = 0;
+    var existingRichCount = 0;
+    var exById = {};
+    for (var i = 0; i < exLeads.length; i++) {
+      if (exLeads[i] && exLeads[i].id_lead) exById[String(exLeads[i].id_lead)] = exLeads[i];
+    }
+    for (var j = 0; j < inLeads.length; j++) {
+      var il = inLeads[j];
+      if (!il || !il.id_lead) continue;
+      var el = exById[String(il.id_lead)];
+      if (el && (hasNonEmptyStr_(el.local) || hasNonEmptyStr_(el.aluno_ganhador) || hasNonEmptyStr_(el.criado_em))) {
+        existingRichCount++;
+        if (isSlimPublicLead_(il)) slimCount++;
+      }
+    }
+    if (existingRichCount >= 1 && slimCount >= existingRichCount) return true;
+  }
+  return false;
+}
+
+function mergeLeadsPreservingFields_(existingArr, incomingArr, knownSet, deletedSet) {
+  var result = Array.isArray(incomingArr) ? incomingArr.slice() : [];
+  if (!Array.isArray(existingArr) || existingArr.length === 0) return result;
+  var existingById = {};
+  for (var e = 0; e < existingArr.length; e++) {
+    var ex = existingArr[e];
+    if (ex && ex.id_lead) existingById[String(ex.id_lead)] = ex;
+  }
+  var incomingIds = {};
+  for (var i = 0; i < result.length; i++) {
+    var inc = result[i];
+    if (!inc || !inc.id_lead) continue;
+    var id = String(inc.id_lead);
+    incomingIds[id] = true;
+    var prev = existingById[id];
+    if (!prev) continue;
+
+    // Nunca permitir que um slimLead público ou snapshot desatualizado apague campos ricos já salvos
+    var isSlim = isSlimPublicLead_(inc);
+    var incTs = String(inc.atualizado_em || "");
+    var prevTs = String(prev.atualizado_em || "");
+    var isStrictlyNewer = hasNonEmptyStr_(incTs) && (!hasNonEmptyStr_(prevTs) || incTs > prevTs);
+
+    if (isSlim) {
+      result[i] = Object.assign({}, prev, {
+        nome: hasNonEmptyStr_(inc.nome) ? inc.nome : prev.nome,
+        whatsapp: hasNonEmptyStr_(inc.whatsapp) ? inc.whatsapp : prev.whatsapp,
+        email: hasNonEmptyStr_(inc.email) ? inc.email : prev.email
+      });
+      continue;
+    }
+
+    var mergedLead = Object.assign({}, prev, inc);
+    if (!hasNonEmptyStr_(inc.local) && hasNonEmptyStr_(prev.local) && !isStrictlyNewer) {
+      mergedLead.local = prev.local;
+    }
+    if (!hasNonEmptyStr_(inc.aluno_ganhador) && hasNonEmptyStr_(prev.aluno_ganhador) && !isStrictlyNewer) {
+      mergedLead.aluno_ganhador = prev.aluno_ganhador;
+    }
+    if (!hasNonEmptyStr_(inc.origem_primeiro_evento) && hasNonEmptyStr_(prev.origem_primeiro_evento)) {
+      mergedLead.origem_primeiro_evento = prev.origem_primeiro_evento;
+    }
+    if (!hasNonEmptyStr_(inc.responsavel_id) && hasNonEmptyStr_(prev.responsavel_id)) {
+      mergedLead.responsavel_id = prev.responsavel_id;
+    }
+    if (!hasNonEmptyStr_(inc.criado_em) && hasNonEmptyStr_(prev.criado_em)) {
+      mergedLead.criado_em = prev.criado_em;
+    }
+    if (!hasNonEmptyStr_(inc.data_ultimo_agendamento) && hasNonEmptyStr_(prev.data_ultimo_agendamento)) {
+      mergedLead.data_ultimo_agendamento = prev.data_ultimo_agendamento;
+    }
+    if (!hasNonEmptyStr_(inc.observacoes) && hasNonEmptyStr_(prev.observacoes) && !isStrictlyNewer) {
+      mergedLead.observacoes = prev.observacoes;
+    }
+    if ((Number(inc.total_agendamentos) || 0) === 0 && (Number(prev.total_agendamentos) || 0) > 0 && !isStrictlyNewer) {
+      mergedLead.total_agendamentos = prev.total_agendamentos;
+    }
+    if (!hasNonEmptyStr_(inc.status_cliente) && hasNonEmptyStr_(prev.status_cliente)) {
+      mergedLead.status_cliente = prev.status_cliente;
+    }
+    result[i] = mergedLead;
+  }
+
+  for (var j = 0; j < existingArr.length; j++) {
+    var item = existingArr[j];
+    if (!item || !item.id_lead) continue;
+    var itemId = String(item.id_lead);
+    if (incomingIds[itemId]) continue;
+    if (knownSet[itemId] || deletedSet[itemId]) continue;
+    result.push(item);
+    incomingIds[itemId] = true;
+  }
+  return result;
+}
+
+function mergeAgendamentosPreservingFields_(existingArr, incomingArr, knownSet, deletedSet) {
+  var merged = mergeArrayPreservingConcurrent_(existingArr, incomingArr, "id_agendamento", knownSet, deletedSet);
+  if (!Array.isArray(existingArr) || existingArr.length === 0) return merged;
+  var exById = {};
+  for (var i = 0; i < existingArr.length; i++) {
+    if (existingArr[i] && existingArr[i].id_agendamento) {
+      exById[String(existingArr[i].id_agendamento)] = existingArr[i];
+    }
+  }
+  for (var j = 0; j < merged.length; j++) {
+    var item = merged[j];
+    if (!item || !item.id_agendamento) continue;
+    var prev = exById[String(item.id_agendamento)];
+    if (!prev) continue;
+    if (!hasNonEmptyStr_(item.local) && hasNonEmptyStr_(prev.local)) {
+      item.local = prev.local;
+    }
+    if (!hasNonEmptyStr_(item.aluno_ganhador) && hasNonEmptyStr_(prev.aluno_ganhador)) {
+      item.aluno_ganhador = prev.aluno_ganhador;
+    }
+  }
+  return merged;
+}
+
 function mergeDatabaseObjects(existing, incoming, syncMeta) {
   if (!existing) return incoming;
   if (!incoming) return existing;
@@ -2821,18 +3448,36 @@ function mergeDatabaseObjects(existing, incoming, syncMeta) {
   if (syncMeta && syncMeta.forceReplace === true) {
     return result;
   }
-  var meta = syncMeta || {};
-  var knownAgd = toIdLookupMap_(meta.knownAgendamentoIds);
-  var deletedAgd = toIdLookupMap_(meta.deletedAgendamentoIds);
-  var knownLeads = toIdLookupMap_(meta.knownLeadIds);
-  var deletedLeads = toIdLookupMap_(meta.deletedLeadIds);
-  var knownCrm = toIdLookupMap_(meta.knownCrmIds);
-  var deletedCrm = toIdLookupMap_(meta.deletedCrmIds);
-  var knownRsp = toIdLookupMap_(meta.knownRespostaIds);
-  var knownNotif = toIdLookupMap_(meta.knownNotificacaoIds);
 
-  result.agendamentos = mergeArrayPreservingConcurrent_(existing.agendamentos, result.agendamentos, "id_agendamento", knownAgd, deletedAgd);
-  result.leads = mergeArrayPreservingConcurrent_(existing.leads, result.leads, "id_lead", knownLeads, deletedLeads);
+  // Proteção crítica: se payload parece ter vindo de rota pública (GET_PUBLIC_BOOKING), preserva todas as coleções completas existentes
+  var isStripped = looksLikeStrippedPublicPayload_(existing, incoming);
+  if (isStripped) {
+    if (Array.isArray(existing.usuarios) && existing.usuarios.length > 0 && (!Array.isArray(result.usuarios) || result.usuarios.length === 0)) {
+      result.usuarios = existing.usuarios;
+    }
+    if (Array.isArray(existing.tarefas) && existing.tarefas.length > 0 && (!Array.isArray(result.tarefas) || result.tarefas.length === 0)) {
+      result.tarefas = existing.tarefas;
+    }
+    if (Array.isArray(existing.metas) && existing.metas.length > 0 && (!Array.isArray(result.metas) || result.metas.length === 0)) {
+      result.metas = existing.metas;
+    }
+    if (Array.isArray(existing.logs) && existing.logs.length > 0 && (!Array.isArray(result.logs) || result.logs.length === 0)) {
+      result.logs = existing.logs;
+    }
+  }
+
+  var meta = syncMeta || {};
+  var knownAgd = isStripped ? {} : toIdLookupMap_(meta.knownAgendamentoIds);
+  var deletedAgd = isStripped ? {} : toIdLookupMap_(meta.deletedAgendamentoIds);
+  var knownLeads = isStripped ? {} : toIdLookupMap_(meta.knownLeadIds);
+  var deletedLeads = isStripped ? {} : toIdLookupMap_(meta.deletedLeadIds);
+  var knownCrm = isStripped ? {} : toIdLookupMap_(meta.knownCrmIds);
+  var deletedCrm = isStripped ? {} : toIdLookupMap_(meta.deletedCrmIds);
+  var knownRsp = isStripped ? {} : toIdLookupMap_(meta.knownRespostaIds);
+  var knownNotif = isStripped ? {} : toIdLookupMap_(meta.knownNotificacaoIds);
+
+  result.agendamentos = mergeAgendamentosPreservingFields_(existing.agendamentos, result.agendamentos, knownAgd, deletedAgd);
+  result.leads = mergeLeadsPreservingFields_(existing.leads, result.leads, knownLeads, deletedLeads);
   result.crm = mergeArrayPreservingConcurrent_(existing.crm, result.crm, "id_oportunidade", knownCrm, deletedCrm);
   result.respostas = mergeArrayPreservingConcurrent_(existing.respostas, result.respostas, "id_resposta", knownRsp, {});
   result.historico_crm = mergeArrayPreservingConcurrent_(existing.historico_crm, result.historico_crm, "id_historico", {}, {});

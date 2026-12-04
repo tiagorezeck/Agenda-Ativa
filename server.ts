@@ -375,7 +375,7 @@ export const GLOBAL_GAS_CONFIG = {
   // Proxy Anti-CORS / Anti-Iframe para Google Apps Script (DADOS DRIVE v2.0)
   app.all('/api/drive-proxy', async (req: Request, res: Response) => {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 35000);
+    const timeout = setTimeout(() => controller.abort(), 55000);
 
     try {
       const queryParams = (req.query || {}) as Record<string, unknown>;

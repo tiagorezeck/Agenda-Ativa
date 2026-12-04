@@ -99,6 +99,19 @@ export default function App() {
     });
   }, []);
 
+  // Proteção contra fechamento da aba enquanto há salvamento pendente no Google Sheets
+  useEffect(() => {
+    if (isPublicView) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (storage.hasPendingCloudSync()) {
+        e.preventDefault();
+        e.returnValue = 'Ainda existem alterações sendo salvas no Google Sheets. Aguarde alguns segundos antes de fechar.';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isPublicView]);
+
   useEffect(() => {
     if (theme === 'dark') {
       document.documentElement.classList.add('dark');
@@ -196,7 +209,17 @@ export default function App() {
     });
 
     const handlePopState = () => {
+      const prevWasPublic = storage.isUsingPublicPayload();
       syncRouteFromLocation();
+      const rawPath = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
+      const nowIsPublic =
+        rawPath === '/agendar' ||
+        rawPath.startsWith('/agendar/') ||
+        rawPath === '/obrigado' ||
+        rawPath.endsWith('/obrigado');
+      if (prevWasPublic && !nowIsPublic && isCloudActive()) {
+        storage.pullFromCloud(true).catch(() => {});
+      }
     };
     window.addEventListener('popstate', handlePopState);
 
