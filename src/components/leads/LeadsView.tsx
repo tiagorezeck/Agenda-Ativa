@@ -51,9 +51,16 @@ import {
   Upload,
   CheckCircle2,
   XCircle,
-  UserPlus
+  UserPlus,
+  Clock,
+  Plus
 } from 'lucide-react';
 import { NewLeadModal } from './NewLeadModal';
+import {
+  EventSchedulePicker,
+  SchedulePickerValue,
+  createEmptyScheduleValue
+} from './EventSchedulePicker';
 
 export const LeadsView: React.FC = () => {
   const [refreshKey, setRefreshKey] = useState(0);
@@ -130,18 +137,26 @@ export const LeadsView: React.FC = () => {
   const [defaultEventoImportId, setDefaultEventoImportId] = useState('');
   const csvFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Estados de Edição do Lead
+  // Estados de Edição do Lead (Nome do Aluno fica exclusivamente nas perguntas do evento)
   const [editNome, setEditNome] = useState('');
   const [editWhatsapp, setEditWhatsapp] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [editLocal, setEditLocal] = useState('');
-  const [editAlunoGanhador, setEditAlunoGanhador] = useState('');
   const [editOrigemEvento, setEditOrigemEvento] = useState('');
   const [editStatusCliente, setEditStatusCliente] = useState<StatusClienteLead>('LEAD');
   const [editObservacoes, setEditObservacoes] = useState('');
   const [editRespostas, setEditRespostas] = useState<Record<string, string>>({});
   const [editErro, setEditErro] = useState<string | null>(null);
   const [editSucesso, setEditSucesso] = useState<string | null>(null);
+
+  // Editor inline de horário / encaixe / avulso no detalhe do Lead
+  const [scheduleEditorOpen, setScheduleEditorOpen] = useState(false);
+  const [scheduleEditorAgdId, setScheduleEditorAgdId] = useState<string | undefined>(undefined);
+  const [scheduleEditorEventoId, setScheduleEditorEventoId] = useState<string>('');
+  const [scheduleEditorValue, setScheduleEditorValue] = useState<SchedulePickerValue>(() =>
+    createEmptyScheduleValue()
+  );
+  const [scheduleEditorErro, setScheduleEditorErro] = useState<string | null>(null);
 
   const resolveLeadDetails = (lead: LeadEntity) => {
     const agendamentosLead = db.agendamentos
@@ -571,7 +586,6 @@ export const LeadsView: React.FC = () => {
     setEditWhatsapp(aplicarMascaraTelefoneBR(lead.whatsapp));
     setEditEmail(lead.email || '');
     setEditLocal(details.localResolvido || '');
-    setEditAlunoGanhador(details.alunoGanhadorResolvido || '');
     setEditOrigemEvento(origemInicial);
     setEditStatusCliente(resumo.statusComercial);
     setEditObservacoes(lead.observacoes || '');
@@ -590,7 +604,75 @@ export const LeadsView: React.FC = () => {
   const handleOpenDetalhes = (lead: LeadEntity) => {
     setLeadSelecionado(lead);
     setEditSucesso(null);
+    setScheduleEditorOpen(false);
+    setScheduleEditorErro(null);
     populateEditStateForLead(lead);
+  };
+
+  const openScheduleEditorForLead = (lead: LeadEntity, agd?: AgendamentoEntity) => {
+    const evId =
+      agd?.id_evento ||
+      lead.origem_primeiro_evento ||
+      db.eventos[0]?.id_evento ||
+      '';
+    const dates = evId ? storage.getEventSuggestedDates(evId) : [];
+    const dataInicial =
+      (agd ? normalizarDataIso(agd.data_agendamento) || agd.data_agendamento : '') ||
+      dates[0] ||
+      new Date().toISOString().slice(0, 10);
+    const tipoAtual = agd?.tipo_atendimento || 'NORMAL';
+    setScheduleEditorAgdId(agd?.id_agendamento);
+    setScheduleEditorEventoId(evId);
+    setScheduleEditorValue({
+      enabled: true,
+      mode: tipoAtual === 'AVULSO' ? 'AVULSO' : 'AGENDA',
+      data: dataInicial,
+      hora_inicio: agd ? normalizarHoraHHMM(agd.hora_inicio) || agd.hora_inicio : '',
+      hora_fim: agd ? normalizarHoraHHMM(agd.hora_fim) || agd.hora_fim : '',
+      status: agd?.status && agd.status !== 'CANCELADO' ? agd.status : 'CONFIRMADO',
+      tipo_atendimento: tipoAtual
+    });
+    setScheduleEditorErro(null);
+    setScheduleEditorOpen(true);
+  };
+
+  const handleSaveLeadSchedule = () => {
+    if (!leadSelecionado) return;
+    setScheduleEditorErro(null);
+    if (!scheduleEditorEventoId) {
+      setScheduleEditorErro('Selecione o evento para agendar.');
+      return;
+    }
+    if (!scheduleEditorValue.data || !scheduleEditorValue.hora_inicio) {
+      setScheduleEditorErro('Escolha a data e o horário do atendimento.');
+      return;
+    }
+    try {
+      const savedAgd = storage.upsertManualAgendamentoForLead({
+        id_lead: leadSelecionado.id_lead,
+        id_evento: scheduleEditorEventoId,
+        id_agendamento: scheduleEditorAgdId,
+        data_agendamento: scheduleEditorValue.data,
+        hora_inicio: scheduleEditorValue.hora_inicio,
+        hora_fim: scheduleEditorValue.hora_fim || undefined,
+        status: scheduleEditorValue.status,
+        tipo_atendimento: scheduleEditorValue.tipo_atendimento
+      });
+      setScheduleEditorOpen(false);
+      setScheduleEditorAgdId(undefined);
+      const tipoLabel =
+        savedAgd.tipo_atendimento === 'ENCAIXE'
+          ? ' (Encaixe Extra)'
+          : savedAgd.tipo_atendimento === 'AVULSO'
+            ? ' (Avulso)'
+            : '';
+      setEditSucesso(
+        `Horário salvo: ${formatarDataBR(savedAgd.data_agendamento)} às ${savedAgd.hora_inicio}${tipoLabel} — Protocolo ${savedAgd.protocolo}.`
+      );
+      setRefreshKey(k => k + 1);
+    } catch (err) {
+      setScheduleEditorErro(err instanceof Error ? err.message : 'Erro ao salvar horário.');
+    }
   };
 
   const handleOpenEditModal = (lead: LeadEntity) => {
@@ -666,7 +748,6 @@ export const LeadsView: React.FC = () => {
       whatsapp: normalizarWhatsApp(editWhatsapp),
       email: editEmail.trim().toLowerCase(),
       local: editLocal.trim() || undefined,
-      aluno_ganhador: editAlunoGanhador.trim() || undefined,
       origem_primeiro_evento: editOrigemEvento || leadSelecionado.origem_primeiro_evento || '',
       status_cliente: editStatusCliente,
       observacoes: editObservacoes.trim(),
@@ -1546,10 +1627,108 @@ export const LeadsView: React.FC = () => {
 
               {/* Histórico de Agendamentos */}
               <div className="space-y-3">
-                <h5 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400 flex items-center gap-2">
-                  <Calendar className="w-4 h-4 text-orange-500" />
-                  <span>Histórico de Agendamentos ({agendamentosDoLead.length})</span>
-                </h5>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h5 className="text-xs font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400 flex items-center gap-2">
+                    <Calendar className="w-4 h-4 text-orange-500" />
+                    <span>Histórico de Agendamentos ({agendamentosDoLead.length})</span>
+                  </h5>
+                  {db.eventos.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => openScheduleEditorForLead(leadSelecionado)}
+                      className="px-2.5 py-1 bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/40 dark:hover:bg-orange-950/70 border border-orange-200 dark:border-orange-900/60 text-orange-700 dark:text-orange-300 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Definir / Encaixar Horário</span>
+                    </button>
+                  )}
+                </div>
+
+                {scheduleEditorOpen && (
+                  <div className="p-3.5 rounded-xl bg-orange-50/50 dark:bg-orange-950/20 border border-orange-200 dark:border-orange-900/60 space-y-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-neutral-900 dark:text-white">
+                        {scheduleEditorAgdId ? 'Alterar Horário do Agendamento' : 'Novo Horário / Encaixe / Avulso'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScheduleEditorOpen(false);
+                          setScheduleEditorAgdId(undefined);
+                        }}
+                        className="text-neutral-400 hover:text-neutral-800 dark:hover:text-white cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                        Evento
+                      </label>
+                      <select
+                        value={scheduleEditorEventoId}
+                        onChange={(e) => {
+                          const nextEv = e.target.value;
+                          setScheduleEditorEventoId(nextEv);
+                          const dates = nextEv ? storage.getEventSuggestedDates(nextEv) : [];
+                          setScheduleEditorValue(prev => ({
+                            ...prev,
+                            enabled: true,
+                            data: dates[0] || prev.data || new Date().toISOString().slice(0, 10),
+                            hora_inicio: '',
+                            hora_fim: ''
+                          }));
+                        }}
+                        className="w-full px-2.5 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white"
+                      >
+                        <option value="">Selecione um evento...</option>
+                        {db.eventos.map(ev => (
+                          <option key={ev.id_evento} value={ev.id_evento}>
+                            {ev.nome}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {scheduleEditorEventoId && (
+                      <EventSchedulePicker
+                        eventoId={scheduleEditorEventoId}
+                        value={scheduleEditorValue}
+                        onChange={setScheduleEditorValue}
+                        allowNone={false}
+                        title="Escolha o dia e horário (lotados entram como encaixe extra)"
+                      />
+                    )}
+
+                    {scheduleEditorErro && (
+                      <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                        {scheduleEditorErro}
+                      </p>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setScheduleEditorOpen(false);
+                          setScheduleEditorAgdId(undefined);
+                        }}
+                        className="px-3 py-1.5 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveLeadSchedule}
+                        className="px-3.5 py-1.5 bg-orange-600 hover:bg-orange-500 text-white font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Salvar Horário</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {agendamentosDoLead.length === 0 ? (
                   <p className="text-xs text-neutral-400">Nenhum agendamento registrado.</p>
@@ -1565,10 +1744,22 @@ export const LeadsView: React.FC = () => {
                       return (
                         <div
                           key={agd.id_agendamento}
-                          className="p-3 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-lg flex items-center justify-between gap-3 text-xs"
+                          className="p-3 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-lg flex flex-wrap items-center justify-between gap-3 text-xs"
                         >
                           <div className="min-w-0">
-                            <p className="font-semibold text-neutral-900 dark:text-white">{ev?.nome || agd.id_evento}</p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="font-semibold text-neutral-900 dark:text-white">{ev?.nome || agd.id_evento}</p>
+                              {agd.tipo_atendimento === 'ENCAIXE' && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 text-[9px] font-bold">
+                                  ENCAIXE EXTRA
+                                </span>
+                              )}
+                              {agd.tipo_atendimento === 'AVULSO' && (
+                                <span className="px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-950/60 border border-purple-300 dark:border-purple-700 text-purple-800 dark:text-purple-200 text-[9px] font-bold">
+                                  AVULSO
+                                </span>
+                              )}
+                            </div>
                             <p className="text-neutral-400 font-mono mt-0.5">
                               Protocolo: {agd.protocolo}
                             </p>
@@ -1588,6 +1779,15 @@ export const LeadsView: React.FC = () => {
                               {formatarDataBR(normalizarDataIso(agd.data_agendamento) || agd.data_agendamento)} às {normalizarHoraHHMM(agd.hora_inicio) || agd.hora_inicio || '-'}
                             </p>
                             <div className="flex flex-wrap items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openScheduleEditorForLead(leadSelecionado, agd)}
+                                title="Alterar data, horário ou tipo (normal/encaixe/avulso)"
+                                className="px-2 py-0.5 bg-white dark:bg-neutral-900 hover:border-orange-400 border border-neutral-300 dark:border-neutral-700 rounded text-[10px] font-semibold text-neutral-700 dark:text-neutral-200 inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Clock className="w-2.5 h-2.5 text-orange-500" />
+                                <span>Alterar</span>
+                              </button>
                               <select
                                 value={agd.status}
                                 onChange={(e) => {
@@ -1855,39 +2055,25 @@ export const LeadsView: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                        Escola / Local (Escola, Bairro, Unidade)
-                      </label>
-                      <input
-                        type="text"
-                        list="lead-edit-locais-list"
-                        value={editLocal}
-                        onChange={(e) => setEditLocal(e.target.value)}
-                        placeholder="Deixe em branco ou selecione/digite..."
-                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white"
-                      />
-                      {localOpcoesSugeridas.length > 0 && (
-                        <datalist id="lead-edit-locais-list">
-                          {localOpcoesSugeridas.map((opt) => (
-                            <option key={opt} value={opt} />
-                          ))}
-                        </datalist>
-                      )}
-                    </div>
-                    <div>
-                      <label className="block font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                        Nome Completo do Aluno Ganhador
-                      </label>
-                      <input
-                        type="text"
-                        value={editAlunoGanhador}
-                        onChange={(e) => setEditAlunoGanhador(e.target.value)}
-                        placeholder="Deixe em branco se ainda não informado"
-                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white"
-                      />
-                    </div>
+                  <div>
+                    <label className="block font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                      Escola / Local (Escola, Bairro, Unidade)
+                    </label>
+                    <input
+                      type="text"
+                      list="lead-edit-locais-list"
+                      value={editLocal}
+                      onChange={(e) => setEditLocal(e.target.value)}
+                      placeholder="Deixe em branco ou selecione/digite..."
+                      className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white"
+                    />
+                    {localOpcoesSugeridas.length > 0 && (
+                      <datalist id="lead-edit-locais-list">
+                        {localOpcoesSugeridas.map((opt) => (
+                          <option key={opt} value={opt} />
+                        ))}
+                      </datalist>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1988,16 +2174,7 @@ export const LeadsView: React.FC = () => {
                                   campo.tipo === 'TEXTO_LONGO' || campo.tipo === 'SELECAO_MULTIPLA';
 
                                 const handleFieldChange = (novoValor: string) => {
-                                  const prevValor = editRespostas[key] ?? '';
                                   setEditRespostas(prev => ({ ...prev, [key]: novoValor }));
-                                  // Sincroniza suavemente com Nome do Aluno Ganhador quando for campo de nome do aluno
-                                  const txt = `${campo.label} ${campo.nome_campo}`;
-                                  if (
-                                    isAlunoNomeCampoLabel(txt) &&
-                                    (!editAlunoGanhador.trim() || editAlunoGanhador.trim() === prevValor.trim())
-                                  ) {
-                                    setEditAlunoGanhador(novoValor);
-                                  }
                                 };
 
                                 const opcoesLista = campo.opcoes || [];

@@ -2,11 +2,17 @@ import React, { useState, useMemo } from 'react';
 import { storage } from '../../services/storageService';
 import { getLoggedInUser } from '../../services/authService';
 import {
+  AgendamentoEntity,
   CrmOportunidadeEntity,
   EstagioCrm,
   LeadEntity,
   StatusClienteLead
 } from '../../types/database';
+import {
+  EventSchedulePicker,
+  SchedulePickerValue,
+  createEmptyScheduleValue
+} from './EventSchedulePicker';
 import {
   aplicarMascaraTelefoneBR,
   isEmailValido,
@@ -30,21 +36,11 @@ interface NewLeadModalProps {
   onClose: () => void;
   onCreated?: (result: {
     lead: LeadEntity;
+    agendamento?: AgendamentoEntity;
     crmCard?: CrmOportunidadeEntity;
     action: 'created' | 'updated';
   }) => void;
 }
-
-const isTurmaCampoLabel = (txt: string) => {
-  const n = txt.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  return /\b(turma|serie|ano escolar|classe|sala|turno|periodo|grau)\b/.test(n);
-};
-
-const isAlunoNomeCampoLabel = (txt: string) => {
-  if (isTurmaCampoLabel(txt)) return false;
-  const n = txt.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  return /(aluno|ganhador|premiado|estudante|filho|crianca)/.test(n);
-};
 
 export const NewLeadModal: React.FC<NewLeadModalProps> = ({
   defaultCreateInCrm = false,
@@ -56,13 +52,13 @@ export const NewLeadModal: React.FC<NewLeadModalProps> = ({
 
   // 1. Evento que participa (PRIMEIRO campo — em branco por padrão)
   const [eventoId, setEventoId] = useState('');
+  const [schedule, setSchedule] = useState<SchedulePickerValue>(() => createEmptyScheduleValue());
 
-  // 2. Dados completos do lead (mesma estrutura do Editar Lead)
+  // 2. Dados completos do lead (Nome do Aluno fica exclusivamente nas perguntas do evento)
   const [nome, setNome] = useState('');
   const [whatsapp, setWhatsapp] = useState('');
   const [email, setEmail] = useState('');
   const [local, setLocal] = useState('');
-  const [alunoGanhador, setAlunoGanhador] = useState('');
   const [statusCliente, setStatusCliente] = useState<StatusClienteLead>('LEAD');
   const [responsavelId, setResponsavelId] = useState(
     currentUser?.id_usuario || db.usuarios[0]?.id_usuario || 'USR-001'
@@ -134,6 +130,7 @@ export const NewLeadModal: React.FC<NewLeadModalProps> = ({
   const handleSelectEvento = (nextEventoId: string) => {
     setEventoId(nextEventoId);
     setRespostas({});
+    setSchedule(createEmptyScheduleValue());
     if (nextEventoId) {
       const ev = db.eventos.find(e => e.id_evento === nextEventoId);
       if (ev) {
@@ -144,6 +141,16 @@ export const NewLeadModal: React.FC<NewLeadModalProps> = ({
           setCrmValorEstimado(String(total));
         }
       }
+      const dates = storage.getEventSuggestedDates(nextEventoId);
+      setSchedule({
+        enabled: true,
+        mode: 'AGENDA',
+        data: dates[0] || new Date().toISOString().slice(0, 10),
+        hora_inicio: '',
+        hora_fim: '',
+        status: 'CONFIRMADO',
+        tipo_atendimento: 'NORMAL'
+      });
     }
   };
 
@@ -171,13 +178,23 @@ export const NewLeadModal: React.FC<NewLeadModalProps> = ({
         ? Number(crmValorEstimado.replace(',', '.'))
         : undefined;
 
+    const agendamentoPayload =
+      eventoId && schedule.enabled && schedule.data && schedule.hora_inicio
+        ? {
+            data_agendamento: schedule.data,
+            hora_inicio: schedule.hora_inicio,
+            hora_fim: schedule.hora_fim || undefined,
+            status: schedule.status,
+            tipo_atendimento: schedule.tipo_atendimento
+          }
+        : undefined;
+
     try {
       const result = storage.createManualLead({
         nome: nome.trim(),
         whatsapp,
         email: email.trim(),
         local: local.trim() || undefined,
-        aluno_ganhador: alunoGanhador.trim() || undefined,
         origem_primeiro_evento: eventoId || '',
         status_cliente: statusCliente,
         responsavel_id: responsavelId,
@@ -188,6 +205,7 @@ export const NewLeadModal: React.FC<NewLeadModalProps> = ({
               valor: (respostas[c.id_campo] ?? '').trim()
             }))
           : [],
+        agendamento: agendamentoPayload,
         createCrmCard,
         crmEstagio,
         crmValorEstimado:
@@ -262,6 +280,17 @@ export const NewLeadModal: React.FC<NewLeadModalProps> = ({
                 ))}
               </select>
             </div>
+
+            {/* 1B. AGENDA / HORÁRIO DO EVENTO (Normal, Encaixe Extra ou Avulso) */}
+            {eventoId && (
+              <EventSchedulePicker
+                eventoId={eventoId}
+                value={schedule}
+                onChange={setSchedule}
+                allowNone={true}
+                title={`Agenda de ${eventoSelecionado?.nome || 'Atendimento'} (opcional)`}
+              />
+            )}
 
             {/* 2. DADOS PRINCIPAIS (IDENTICO AO EDITAR LEAD) */}
             <div className="space-y-3">
@@ -339,39 +368,25 @@ export const NewLeadModal: React.FC<NewLeadModalProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                    Escola / Local (Escola, Bairro, Unidade)
-                  </label>
-                  <input
-                    type="text"
-                    list="new-lead-locais-list"
-                    value={local}
-                    onChange={(e) => setLocal(e.target.value)}
-                    placeholder="Deixe em branco ou selecione/digite..."
-                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white"
-                  />
-                  {localOpcoesSugeridas.length > 0 && (
-                    <datalist id="new-lead-locais-list">
-                      {localOpcoesSugeridas.map((opt) => (
-                        <option key={opt} value={opt} />
-                      ))}
-                    </datalist>
-                  )}
-                </div>
-                <div>
-                  <label className="block font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                    Nome Completo do Aluno Ganhador
-                  </label>
-                  <input
-                    type="text"
-                    value={alunoGanhador}
-                    onChange={(e) => setAlunoGanhador(e.target.value)}
-                    placeholder="Deixe em branco se ainda não informado"
-                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white"
-                  />
-                </div>
+              <div>
+                <label className="block font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                  {eventoSelecionado?.label_local || 'Escola / Local (Escola, Bairro, Unidade)'}
+                </label>
+                <input
+                  type="text"
+                  list="new-lead-locais-list"
+                  value={local}
+                  onChange={(e) => setLocal(e.target.value)}
+                  placeholder="Deixe em branco ou selecione/digite..."
+                  className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white"
+                />
+                {localOpcoesSugeridas.length > 0 && (
+                  <datalist id="new-lead-locais-list">
+                    {localOpcoesSugeridas.map((opt) => (
+                      <option key={opt} value={opt} />
+                    ))}
+                  </datalist>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -450,15 +465,7 @@ export const NewLeadModal: React.FC<NewLeadModalProps> = ({
                         : [];
 
                       const handleFieldChange = (novoValor: string) => {
-                        const prevValor = respostas[campo.id_campo] ?? '';
                         setRespostas(prev => ({ ...prev, [campo.id_campo]: novoValor }));
-                        const txt = `${campo.label} ${campo.nome_campo}`;
-                        if (
-                          isAlunoNomeCampoLabel(txt) &&
-                          (!alunoGanhador.trim() || alunoGanhador.trim() === prevValor.trim())
-                        ) {
-                          setAlunoGanhador(novoValor);
-                        }
                       };
 
                       return (

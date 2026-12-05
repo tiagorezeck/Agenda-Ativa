@@ -22,7 +22,9 @@ import {
   PerfilUsuario,
   SlotDisponibilidade,
   EstagioCrm,
+  StatusAgendamento,
   StatusClienteLead,
+  TipoAtendimentoAgendamento,
   MotivoIndisponivelEvento
 } from '../types/database';
 import {
@@ -3810,25 +3812,42 @@ class StorageService {
           });
         }
 
-        // Mantém redundância do nome do aluno se o campo de aluno foi preenchido e estava vazio
+        // Sincroniza redundância do nome do aluno a partir da pergunta do evento
         const campo = this.db.campos_formulario.find(c => c.id_campo === idCampo);
         const campoTexto = `${campo?.label || ''} ${campo?.nome_campo || ''}`;
         if (campo && isAlunoNomeText(campoTexto)) {
           const leadRef = this.db.leads.find(l => l.id_lead === idLead);
-          if (leadRef && !(leadRef.aluno_ganhador || '').trim()) {
+          if (leadRef) {
             leadRef.aluno_ganhador = valorNorm;
             leadRef.atualizado_em = agora;
           }
           if (idAgd) {
             const agdRef = this.db.agendamentos.find(a => a.id_agendamento === idAgd);
-            if (agdRef && !(agdRef.aluno_ganhador || '').trim()) {
+            if (agdRef) {
               agdRef.aluno_ganhador = valorNorm;
             }
           }
         }
       } else if (existingIdx >= 0) {
+        const oldVal = (this.db.respostas[existingIdx]?.valor || '').trim();
         // Permite deixar explicitamente em branco removendo a resposta vazia
         this.db.respostas.splice(existingIdx, 1);
+
+        const campo = this.db.campos_formulario.find(c => c.id_campo === idCampo);
+        const campoTexto = `${campo?.label || ''} ${campo?.nome_campo || ''}`;
+        if (campo && isAlunoNomeText(campoTexto)) {
+          const leadRef = this.db.leads.find(l => l.id_lead === idLead);
+          if (leadRef && (leadRef.aluno_ganhador || '').trim() === oldVal) {
+            leadRef.aluno_ganhador = undefined;
+            leadRef.atualizado_em = agora;
+          }
+          if (idAgd) {
+            const agdRef = this.db.agendamentos.find(a => a.id_agendamento === idAgd);
+            if (agdRef && (agdRef.aluno_ganhador || '').trim() === oldVal) {
+              agdRef.aluno_ganhador = undefined;
+            }
+          }
+        }
       }
     }
 
@@ -3882,6 +3901,380 @@ class StorageService {
     return this.db.leads.find(l => l.id_lead === lead.id_lead) || updated;
   }
 
+  public computeHoraFim(horaInicio: string, duracaoMinutos: number = 30): string {
+    const hi = normalizarHoraHHMM(horaInicio) || horaInicio;
+    const match = /^(\d{2}):(\d{2})$/.exec(hi);
+    if (!match) return hi;
+    const totalMin = Number(match[1]) * 60 + Number(match[2]) + Math.max(5, duracaoMinutos || 30);
+    const wrapped = totalMin % (24 * 60);
+    const hh = String(Math.floor(wrapped / 60)).padStart(2, '0');
+    const mm = String(wrapped % 60).padStart(2, '0');
+    return `${hh}:${mm}`;
+  }
+
+  /**
+   * Lista todos os horários configurados de um evento para uma data (modo administrativo):
+   * inclui horários lotados e bloqueados para permitir encaixe / atendimento extra.
+   */
+  public getAdminSlotsForEventDate(
+    idEvento: string,
+    dataIso: string
+  ): Array<{
+    hora_inicio: string;
+    hora_fim: string;
+    capacidade: number;
+    ocupados: number;
+    vagas_restantes: number;
+    lotado: boolean;
+    bloqueado: boolean;
+    motivo_bloqueio?: string;
+    fora_dia_semana?: boolean;
+  }> {
+    const evento = this.db.eventos.find(e => e.id_evento === idEvento);
+    if (!evento || !dataIso) return [];
+    const dataNorm = normalizarDataIso(dataIso) || dataIso;
+    const diaSemanaAbrev = obterDiaSemanaAbrev(dataNorm);
+
+    const todosAtivos = this.db.horarios.filter(h => h.id_evento === idEvento && h.ativo);
+    const doDia = todosAtivos.filter(h => {
+      if (!Array.isArray(h.dias_aplicaveis) || h.dias_aplicaveis.length === 0) return true;
+      return h.dias_aplicaveis.includes(diaSemanaAbrev);
+    });
+
+    const usarTodosComoFallback = doDia.length === 0 && todosAtivos.length > 0;
+    const baseSlots = usarTodosComoFallback ? todosAtivos : doDia;
+
+    const seen = new Map<string, (typeof baseSlots)[number]>();
+    for (const s of baseSlots) {
+      const hi = normalizarHoraHHMM(s.hora_inicio) || s.hora_inicio;
+      if (hi && !seen.has(hi)) seen.set(hi, s);
+    }
+
+    return Array.from(seen.values())
+      .map(slot => {
+        const hi = normalizarHoraHHMM(slot.hora_inicio) || slot.hora_inicio;
+        const hf =
+          normalizarHoraHHMM(slot.hora_fim) ||
+          this.computeHoraFim(hi, evento.duracao_minutos || 30);
+
+        const bloqueio = this.db.bloqueios.find(
+          b =>
+            (b.id_evento === '*' || b.id_evento === idEvento) &&
+            normalizarDataIso(b.data) === dataNorm &&
+            (b.hora_inicio === 'ALL_DAY' || normalizarHoraHHMM(b.hora_inicio) === hi)
+        );
+
+        const ocupados = this.db.agendamentos.filter(
+          a =>
+            a.id_evento === idEvento &&
+            normalizarDataIso(a.data_agendamento) === dataNorm &&
+            normalizarHoraHHMM(a.hora_inicio) === hi &&
+            (a.status === 'CONFIRMADO' || a.status === 'REALIZADO')
+        ).length;
+
+        const capacidade = slot.capacidade || evento.capacidade_padrao || 1;
+        const vagasRestantes = Math.max(0, capacidade - ocupados);
+
+        return {
+          hora_inicio: hi,
+          hora_fim: hf,
+          capacidade,
+          ocupados,
+          vagas_restantes: vagasRestantes,
+          lotado: ocupados >= capacidade,
+          bloqueado: Boolean(bloqueio),
+          motivo_bloqueio: bloqueio?.motivo,
+          fora_dia_semana: usarTodosComoFallback
+        };
+      })
+      .sort((a, b) => a.hora_inicio.localeCompare(b.hora_inicio));
+  }
+
+  /**
+   * Retorna datas sugeridas (rápidas) de um evento para escolha na agenda interna.
+   */
+  public getEventSuggestedDates(idEvento: string): string[] {
+    const evento = this.db.eventos.find(e => e.id_evento === idEvento);
+    if (!evento) return [];
+    const set = new Set<string>();
+
+    if (Array.isArray(evento.datas_especificas)) {
+      for (const d of evento.datas_especificas) {
+        const norm = normalizarDataIso(d);
+        if (norm) set.add(norm);
+      }
+    }
+
+    // Inclui datas que já possuem agendamentos desse evento
+    for (const agd of this.db.agendamentos) {
+      if (agd.id_evento === idEvento) {
+        const norm = normalizarDataIso(agd.data_agendamento);
+        if (norm) set.add(norm);
+      }
+    }
+
+    // Se ainda houver poucas datas, busca próximos dias válidos a partir de hoje ou data_inicio
+    if (set.size < 8 && evento.modo_datas !== 'DATAS_ESPECIFICAS') {
+      const diasPermitidos =
+        Array.isArray(evento.dias_semana) && evento.dias_semana.length > 0
+          ? evento.dias_semana
+          : ['SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB', 'DOM'];
+      const now = new Date();
+      const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const startIso = evento.data_inicio && evento.data_inicio > todayIso ? evento.data_inicio : todayIso;
+      const [sy, sm, sd] = startIso.split('-').map(Number);
+      for (let i = 0; i < 35 && set.size < 12; i++) {
+        const dt = new Date(sy, (sm || 1) - 1, (sd || 1) + i);
+        const iso = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+        if (evento.data_fim && iso > evento.data_fim) break;
+        if (diasPermitidos.includes(obterDiaSemanaAbrev(iso))) {
+          set.add(iso);
+        }
+      }
+    }
+
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }
+
+  private upsertManualAgendamentoInternal(input: {
+    id_lead: string;
+    id_evento: string;
+    id_agendamento?: string;
+    id_oportunidade_crm?: string;
+    data_agendamento: string;
+    hora_inicio: string;
+    hora_fim?: string;
+    status?: StatusAgendamento;
+    tipo_atendimento?: TipoAtendimentoAgendamento;
+    local?: string;
+    aluno_ganhador?: string;
+  }): AgendamentoEntity {
+    const nowIso = new Date().toISOString();
+    const lead = this.db.leads.find(l => l.id_lead === input.id_lead);
+    if (!lead) throw new Error('Lead não encontrado.');
+    const evento = this.db.eventos.find(e => e.id_evento === input.id_evento);
+    if (!evento) throw new Error('Evento não encontrado.');
+
+    const dataNorm = normalizarDataIso(input.data_agendamento) || input.data_agendamento.trim();
+    const hiNorm = normalizarHoraHHMM(input.hora_inicio) || input.hora_inicio.trim();
+    if (!dataNorm || !hiNorm) {
+      throw new Error('Informe data e horário do atendimento.');
+    }
+    const hfNorm =
+      (input.hora_fim ? normalizarHoraHHMM(input.hora_fim) || input.hora_fim.trim() : '') ||
+      this.computeHoraFim(hiNorm, evento.duracao_minutos || 30);
+
+    // Determina automaticamente se entra como ENCAIXE (extra além da capacidade)
+    let tipoFinal: TipoAtendimentoAgendamento = input.tipo_atendimento || 'NORMAL';
+    if (tipoFinal === 'NORMAL') {
+      const adminSlots = this.getAdminSlotsForEventDate(evento.id_evento, dataNorm);
+      const matchedSlot = adminSlots.find(s => s.hora_inicio === hiNorm);
+      if (matchedSlot) {
+        const ocupadosSemEste = this.db.agendamentos.filter(
+          a =>
+            a.id_agendamento !== input.id_agendamento &&
+            a.id_evento === evento.id_evento &&
+            normalizarDataIso(a.data_agendamento) === dataNorm &&
+            normalizarHoraHHMM(a.hora_inicio) === hiNorm &&
+            (a.status === 'CONFIRMADO' || a.status === 'REALIZADO')
+        ).length;
+        if (ocupadosSemEste >= matchedSlot.capacidade || matchedSlot.bloqueado) {
+          tipoFinal = 'ENCAIXE';
+        }
+      }
+    }
+
+    const statusFinal: StatusAgendamento = input.status || 'CONFIRMADO';
+    const localFinal = (input.local ?? lead.local ?? '').trim() || undefined;
+    const alunoFinal = (input.aluno_ganhador ?? lead.aluno_ganhador ?? '').trim() || undefined;
+
+    let agd: AgendamentoEntity;
+    const existingIdx = input.id_agendamento
+      ? this.db.agendamentos.findIndex(a => a.id_agendamento === input.id_agendamento)
+      : -1;
+
+    if (existingIdx >= 0) {
+      const prev = this.db.agendamentos[existingIdx];
+      agd = {
+        ...prev,
+        id_evento: evento.id_evento,
+        data_agendamento: dataNorm,
+        hora_inicio: hiNorm,
+        hora_fim: hfNorm,
+        status: statusFinal,
+        tipo_atendimento: tipoFinal,
+        local: localFinal ?? prev.local,
+        aluno_ganhador: alunoFinal ?? prev.aluno_ganhador,
+        motivo_cancelamento: statusFinal === 'CANCELADO' ? prev.motivo_cancelamento : undefined,
+        cancelado_em: statusFinal === 'CANCELADO' ? prev.cancelado_em : undefined
+      };
+      this.db.agendamentos[existingIdx] = agd;
+    } else {
+      let idAgd = `AGD-${dataNorm.replace(/-/g, '').slice(0, 6)}-${gerarCodigoAleatorio(4)}`;
+      while (this.db.agendamentos.some(a => a.id_agendamento === idAgd)) {
+        idAgd = `AGD-${dataNorm.replace(/-/g, '').slice(0, 6)}-${gerarCodigoAleatorio(4)}`;
+      }
+      const existingProtocols = [
+        ...this.db.agendamentos.filter(a => a.id_evento === evento.id_evento).map(a => a.protocolo),
+        ...this.getArchivedProtocolCards()
+          .filter(c => c.id_evento === evento.id_evento)
+          .map(c => c.protocolo)
+      ];
+      const { protocolo } = generateNextEventProtocol(evento.nome, dataNorm, existingProtocols);
+
+      agd = {
+        id_agendamento: idAgd,
+        protocolo,
+        id_evento: evento.id_evento,
+        id_lead: lead.id_lead,
+        data_agendamento: dataNorm,
+        hora_inicio: hiNorm,
+        hora_fim: hfNorm,
+        status: statusFinal,
+        tipo_atendimento: tipoFinal,
+        local: localFinal,
+        aluno_ganhador: alunoFinal,
+        criado_em: nowIso
+      };
+      this.db.agendamentos = [agd, ...this.db.agendamentos];
+
+      // Vincula respostas soltas (sem id_agendamento) deste lead pertencentes a este evento
+      const camposEventoIds = new Set(
+        this.db.campos_formulario.filter(c => c.id_evento === evento.id_evento).map(c => c.id_campo)
+      );
+      for (const r of this.db.respostas) {
+        if (r.id_lead === lead.id_lead && !r.id_agendamento && camposEventoIds.has(r.id_campo)) {
+          r.id_agendamento = agd.id_agendamento;
+        }
+      }
+
+      lead.total_agendamentos = this.db.agendamentos.filter(a => a.id_lead === lead.id_lead).length;
+    }
+
+    if (!lead.origem_primeiro_evento) {
+      lead.origem_primeiro_evento = evento.id_evento;
+    }
+    lead.data_ultimo_agendamento = `${dataNorm}T${hiNorm}:00`;
+    lead.atualizado_em = nowIso;
+
+    // Vincula ao card CRM especificado (ou ao card aberto do lead que ainda esteja sem agendamento)
+    if (input.id_oportunidade_crm) {
+      const crmCard = this.db.crm.find(c => c.id_oportunidade === input.id_oportunidade_crm);
+      if (crmCard) {
+        crmCard.id_agendamento_origem = agd.id_agendamento;
+        crmCard.data_proximo_followup = dataNorm;
+        crmCard.atualizado_em = nowIso;
+        if (!crmCard.produto_nome) {
+          crmCard.produto_nome = evento.produto_nome || evento.nome;
+        }
+      }
+    } else if (existingIdx < 0) {
+      const openCardSemAgd = this.db.crm.find(
+        c =>
+          c.id_lead === lead.id_lead &&
+          !c.id_agendamento_origem &&
+          c.estagio !== 'CANCELADO' &&
+          c.estagio !== 'PERDIDO'
+      );
+      if (openCardSemAgd) {
+        openCardSemAgd.id_agendamento_origem = agd.id_agendamento;
+        openCardSemAgd.data_proximo_followup = dataNorm;
+        openCardSemAgd.atualizado_em = nowIso;
+      }
+    }
+
+    // Arquiva card de protocolo atualizado para a Página Pública Interna
+    const camposMap = new Map(
+      this.db.campos_formulario
+        .filter(c => c.id_evento === evento.id_evento)
+        .map(c => [c.id_campo, String(c.label || c.nome_campo || '').replace(/\s*\*+\s*$/, '').trim()])
+    );
+    const respsCard: ProtocolRespostaItem[] = this.db.respostas
+      .filter(r => r.id_agendamento === agd.id_agendamento)
+      .map(r => ({
+        id_campo: r.id_campo,
+        label: camposMap.get(r.id_campo) || r.id_campo,
+        valor: String(r.valor || '').trim()
+      }));
+    const ano = extractYearFromDateIso(dataNorm);
+    this.archiveProtocolCards([
+      {
+        protocolo: agd.protocolo,
+        id_agendamento: agd.id_agendamento,
+        id_evento: evento.id_evento,
+        slug_evento: evento.slug || '',
+        evento_nome: evento.nome,
+        ano,
+        sequencia: extractSequenceFromProtocol(agd.protocolo, ano),
+        data_agendamento: dataNorm,
+        hora_inicio: hiNorm,
+        hora_fim: hfNorm,
+        status: agd.status,
+        criado_em: agd.criado_em,
+        dados_cliente: {
+          nome: lead.nome,
+          whatsapp: lead.whatsapp,
+          email: lead.email || '',
+          local: agd.local || lead.local || '',
+          aluno_ganhador: agd.aluno_ganhador || lead.aluno_ganhador || ''
+        },
+        respostas: respsCard
+      }
+    ]);
+
+    return agd;
+  }
+
+  /**
+   * Cria ou atualiza um horário de atendimento (normal, encaixe/extra além da capacidade ou avulso)
+   * diretamente pelo admin em Leads ou CRM Kanban.
+   */
+  public upsertManualAgendamentoForLead(input: {
+    id_lead: string;
+    id_evento: string;
+    id_agendamento?: string;
+    id_oportunidade_crm?: string;
+    data_agendamento: string;
+    hora_inicio: string;
+    hora_fim?: string;
+    status?: StatusAgendamento;
+    tipo_atendimento?: TipoAtendimentoAgendamento;
+    local?: string;
+    aluno_ganhador?: string;
+  }): AgendamentoEntity {
+    const isUpdate = Boolean(
+      input.id_agendamento && this.db.agendamentos.some(a => a.id_agendamento === input.id_agendamento)
+    );
+    const agd = this.upsertManualAgendamentoInternal(input);
+    const tipoTag =
+      agd.tipo_atendimento === 'ENCAIXE'
+        ? ' [ENCAIXE EXTRA]'
+        : agd.tipo_atendimento === 'AVULSO'
+          ? ' [AVULSO]'
+          : '';
+    const lead = this.db.leads.find(l => l.id_lead === input.id_lead);
+    this.log(
+      'INFO',
+      isUpdate ? 'BOOKING_ADMIN_UPDATED' : 'BOOKING_ADMIN_CREATED',
+      `Horário ${isUpdate ? 'atualizado' : 'definido'} para ${lead?.nome || input.id_lead}: ${formatarDataBR(agd.data_agendamento)} às ${agd.hora_inicio}${tipoTag} (${agd.protocolo}).`
+    );
+
+    const linkedCard = input.id_oportunidade_crm
+      ? this.db.crm.find(c => c.id_oportunidade === input.id_oportunidade_crm)
+      : this.db.crm.find(c => c.id_agendamento_origem === agd.id_agendamento);
+    if (linkedCard) {
+      this.addCrmHistory(
+        linkedCard.id_oportunidade,
+        'NOTA',
+        `Horário de atendimento ${isUpdate ? 'atualizado' : 'agendado'}: ${formatarDataBR(agd.data_agendamento)} às ${agd.hora_inicio}${tipoTag} (${agd.protocolo}).`,
+        getLoggedInUser()?.id_usuario || 'USR-001'
+      );
+    }
+
+    this.salvar(this.db);
+    return agd;
+  }
+
   public createManualLead(input: {
     nome: string;
     whatsapp: string;
@@ -3893,11 +4286,23 @@ class StorageService {
     observacoes?: string;
     responsavel_id?: string;
     respostas?: Array<{ id_campo: string; valor: string }>;
+    agendamento?: {
+      data_agendamento: string;
+      hora_inicio: string;
+      hora_fim?: string;
+      status?: StatusAgendamento;
+      tipo_atendimento?: TipoAtendimentoAgendamento;
+    };
     createCrmCard?: boolean;
     crmEstagio?: EstagioCrm;
     crmValorEstimado?: number;
     mergeIfPhoneExists?: boolean;
-  }): { lead: LeadEntity; crmCard?: CrmOportunidadeEntity; action: 'created' | 'updated' } {
+  }): {
+    lead: LeadEntity;
+    agendamento?: AgendamentoEntity;
+    crmCard?: CrmOportunidadeEntity;
+    action: 'created' | 'updated';
+  } {
     const nowIso = new Date().toISOString();
     const nomeNorm = (input.nome || '').trim();
     if (!nomeNorm) {
@@ -3993,6 +4398,28 @@ class StorageService {
       }
     }
 
+    // Cria agendamento (normal, encaixe extra ou avulso) se informado junto com o evento
+    let agendamentoCriado: AgendamentoEntity | undefined;
+    if (
+      eventoObj &&
+      input.agendamento &&
+      input.agendamento.data_agendamento &&
+      input.agendamento.hora_inicio
+    ) {
+      const latestLead = this.db.leads.find(l => l.id_lead === lead.id_lead) || lead;
+      agendamentoCriado = this.upsertManualAgendamentoInternal({
+        id_lead: lead.id_lead,
+        id_evento: eventoObj.id_evento,
+        data_agendamento: input.agendamento.data_agendamento,
+        hora_inicio: input.agendamento.hora_inicio,
+        hora_fim: input.agendamento.hora_fim,
+        status: input.agendamento.status || 'CONFIRMADO',
+        tipo_atendimento: input.agendamento.tipo_atendimento || 'NORMAL',
+        local: latestLead.local,
+        aluno_ganhador: latestLead.aluno_ganhador
+      });
+    }
+
     let crmCard: CrmOportunidadeEntity | undefined;
     if (input.createCrmCard) {
       let idOp = `CRM-${gerarCodigoAleatorio(6)}`;
@@ -4012,6 +4439,7 @@ class StorageService {
       crmCard = {
         id_oportunidade: idOp,
         id_lead: lead.id_lead,
+        id_agendamento_origem: agendamentoCriado?.id_agendamento,
         titulo: lead.nome,
         produto_nome: eventoObj?.produto_nome || eventoObj?.nome || undefined,
         produto_valor_mensal: valorMensal > 0 ? valorMensal : undefined,
@@ -4021,17 +4449,24 @@ class StorageService {
         valor_estimado: valorFinal,
         valor_fechado: estagio === 'GANHO' ? valorFinal : 0,
         responsavel_id: responsavelId,
-        data_proximo_followup: nowIso.slice(0, 10),
+        data_proximo_followup: agendamentoCriado?.data_agendamento || nowIso.slice(0, 10),
         ordem_coluna: 1,
         criado_em: nowIso,
         atualizado_em: nowIso
       };
       this.db.crm = [crmCard, ...this.db.crm];
+
+      const tipoTag =
+        agendamentoCriado?.tipo_atendimento === 'ENCAIXE'
+          ? ' (Encaixe Extra)'
+          : agendamentoCriado?.tipo_atendimento === 'AVULSO'
+            ? ' (Avulso)'
+            : '';
       this.addCrmHistory(
         idOp,
         'MUDANCA_ESTAGIO',
         eventoObj
-          ? `Lead cadastrado manualmente com vínculo ao evento "${eventoObj.nome}".`
+          ? `Lead cadastrado manualmente no evento "${eventoObj.nome}"${agendamentoCriado ? ` — ${formatarDataBR(agendamentoCriado.data_agendamento)} às ${agendamentoCriado.hora_inicio}${tipoTag}` : ''}.`
           : 'Lead cadastrado manualmente no sistema.',
         responsavelId
       );
@@ -4040,20 +4475,20 @@ class StorageService {
     this.log(
       'INFO',
       action === 'created' ? 'LEAD_CREATED_MANUAL' : 'LEAD_UPDATED_MANUAL',
-      `Lead ${lead.nome} (${lead.id_lead}) ${action === 'created' ? 'cadastrado' : 'atualizado'} manualmente${eventoObj ? ` no evento "${eventoObj.nome}"` : ''}${crmCard ? ` + card ${crmCard.id_oportunidade} no CRM` : ''}.`
+      `Lead ${lead.nome} (${lead.id_lead}) ${action === 'created' ? 'cadastrado' : 'atualizado'} manualmente${eventoObj ? ` no evento "${eventoObj.nome}"` : ''}${agendamentoCriado ? ` (${agendamentoCriado.protocolo} - ${agendamentoCriado.tipo_atendimento || 'NORMAL'})` : ''}${crmCard ? ` + card ${crmCard.id_oportunidade} no CRM` : ''}.`
     );
 
     if (action === 'created') {
       this.adicionarNotificacao(
-        'LEAD',
-        'Novo Lead Cadastrado',
-        `${lead.nome} foi cadastrado manualmente${eventoObj ? ` (${eventoObj.nome})` : ''}.`
+        agendamentoCriado ? 'AGENDAMENTO' : 'LEAD',
+        agendamentoCriado ? 'Novo Lead Agendado (Manual)' : 'Novo Lead Cadastrado',
+        `${lead.nome} foi cadastrado manualmente${eventoObj ? ` (${eventoObj.nome})` : ''}${agendamentoCriado ? ` para ${formatarDataBR(agendamentoCriado.data_agendamento)} às ${agendamentoCriado.hora_inicio}` : ''}.`
       );
     }
 
     this.salvar(this.db);
     const refreshedLead = this.db.leads.find(l => l.id_lead === lead.id_lead) || lead;
-    return { lead: refreshedLead, crmCard, action };
+    return { lead: refreshedLead, agendamento: agendamentoCriado, crmCard, action };
   }
 
   public updateLeadClientStatus(idLead: string, novoStatus: StatusClienteLead) {

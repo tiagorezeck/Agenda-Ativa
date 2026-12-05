@@ -42,9 +42,17 @@ import {
   Trash2,
   XCircle,
   CheckCircle2,
-  UserPlus
+  UserPlus,
+  Check,
+  Edit
 } from 'lucide-react';
 import { NewLeadModal } from '../leads/NewLeadModal';
+import { EditLeadModal } from '../leads/EditLeadModal';
+import {
+  EventSchedulePicker,
+  SchedulePickerValue,
+  createEmptyScheduleValue
+} from '../leads/EventSchedulePicker';
 
 export type ColunaCrmId = 'ENTRADA' | 'REUNIAO' | 'FOLLOW_UP_STAND_BY' | 'GANHO' | 'PERDIDO' | 'CANCELADO';
 
@@ -97,6 +105,7 @@ export const CrmKanbanView: React.FC = () => {
   const [cardEmEdicao, setCardEmEdicao] = useState<CrmOportunidadeEntity | null>(null);
   const [modalNovoCard, setModalNovoCard] = useState(false);
   const [modalNovoLeadOpen, setModalNovoLeadOpen] = useState(false);
+  const [leadEmEdicaoCompleta, setLeadEmEdicaoCompleta] = useState<LeadEntity | null>(null);
   const [modalPerda, setModalPerda] = useState<{ idOportunidade: string; estagio: EstagioCrm } | null>(null);
   const [motivoPerdaInput, setMotivoPerdaInput] = useState('');
   const [modalGanho, setModalGanho] = useState<{ idOportunidade: string; estagio: EstagioCrm } | null>(null);
@@ -118,6 +127,88 @@ export const CrmKanbanView: React.FC = () => {
   const [refreshKey, setRefreshKey] = useState(0);
   const [confirmDeleteCardId, setConfirmDeleteCardId] = useState<string | null>(null);
   const [confirmCancelAgdId, setConfirmCancelAgdId] = useState<string | null>(null);
+
+  // Editor inline de horário / encaixe / avulso no modal do card CRM
+  const [crmScheduleOpen, setCrmScheduleOpen] = useState(false);
+  const [crmScheduleEventoId, setCrmScheduleEventoId] = useState('');
+  const [crmScheduleValue, setCrmScheduleValue] = useState<SchedulePickerValue>(() =>
+    createEmptyScheduleValue()
+  );
+  const [crmScheduleErro, setCrmScheduleErro] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCrmScheduleOpen(false);
+    setCrmScheduleErro(null);
+  }, [cardEmEdicao?.id_oportunidade]);
+
+  const openCrmScheduleEditor = (
+    lead: LeadEntity | undefined,
+    agd: AgendamentoEntity | undefined
+  ) => {
+    const evId =
+      agd?.id_evento ||
+      lead?.origem_primeiro_evento ||
+      db.eventos[0]?.id_evento ||
+      '';
+    const dates = evId ? storage.getEventSuggestedDates(evId) : [];
+    const dataInicial =
+      (agd ? normalizarDataIso(agd.data_agendamento) || agd.data_agendamento : '') ||
+      dates[0] ||
+      new Date().toISOString().slice(0, 10);
+    const tipoAtual = agd?.tipo_atendimento || 'NORMAL';
+    setCrmScheduleEventoId(evId);
+    setCrmScheduleValue({
+      enabled: true,
+      mode: tipoAtual === 'AVULSO' ? 'AVULSO' : 'AGENDA',
+      data: dataInicial,
+      hora_inicio: agd ? normalizarHoraHHMM(agd.hora_inicio) || agd.hora_inicio : '',
+      hora_fim: agd ? normalizarHoraHHMM(agd.hora_fim) || agd.hora_fim : '',
+      status: agd?.status && agd.status !== 'CANCELADO' ? agd.status : 'CONFIRMADO',
+      tipo_atendimento: tipoAtual
+    });
+    setCrmScheduleErro(null);
+    setCrmScheduleOpen(true);
+  };
+
+  const handleSaveCrmSchedule = (
+    card: CrmOportunidadeEntity,
+    lead: LeadEntity | undefined,
+    existingAgd: AgendamentoEntity | undefined
+  ) => {
+    if (!lead) return;
+    setCrmScheduleErro(null);
+    if (!crmScheduleEventoId) {
+      setCrmScheduleErro('Selecione o evento para agendar.');
+      return;
+    }
+    if (!crmScheduleValue.data || !crmScheduleValue.hora_inicio) {
+      setCrmScheduleErro('Escolha a data e o horário do atendimento.');
+      return;
+    }
+    try {
+      const savedAgd = storage.upsertManualAgendamentoForLead({
+        id_lead: lead.id_lead,
+        id_evento: crmScheduleEventoId,
+        id_agendamento: existingAgd?.id_agendamento,
+        id_oportunidade_crm: card.id_oportunidade,
+        data_agendamento: crmScheduleValue.data,
+        hora_inicio: crmScheduleValue.hora_inicio,
+        hora_fim: crmScheduleValue.hora_fim || undefined,
+        status: crmScheduleValue.status,
+        tipo_atendimento: crmScheduleValue.tipo_atendimento
+      });
+      setCrmScheduleOpen(false);
+      const updatedCard = storage
+        .getDatabase()
+        .crm.find(c => c.id_oportunidade === card.id_oportunidade);
+      if (updatedCard) {
+        setCardEmEdicao({ ...updatedCard, id_agendamento_origem: savedAgd.id_agendamento });
+      }
+      setRefreshKey(k => k + 1);
+    } catch (err) {
+      setCrmScheduleErro(err instanceof Error ? err.message : 'Erro ao salvar horário.');
+    }
+  };
 
   useEffect(() => {
     const unsub = storage.subscribe(() => {
@@ -670,13 +761,13 @@ export const CrmKanbanView: React.FC = () => {
   const formatStatusAgendamentoLabel = (status?: StatusAgendamento) => {
     switch (status) {
       case 'REALIZADO':
-        return { label: 'Realizado', cls: 'bg-sky-100 text-sky-800 dark:bg-sky-900/50 dark:text-sky-300 border-sky-300/70 dark:border-sky-700/60' };
+        return { label: 'Realizado', cls: 'bg-emerald-600 text-white border-emerald-600 shadow-2xs' };
       case 'CANCELADO':
-        return { label: 'Cancelado', cls: 'bg-rose-100 text-rose-800 dark:bg-rose-900/50 dark:text-rose-300 border-rose-300/70 dark:border-rose-700/60' };
+        return { label: 'Cancelou', cls: 'bg-red-600 text-white border-red-600 shadow-2xs' };
       case 'NO_SHOW':
-        return { label: 'Não compareceu', cls: 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300 border-amber-300/70 dark:border-amber-700/60' };
+        return { label: 'Não compareceu', cls: 'bg-amber-400 text-amber-950 border-amber-500 shadow-2xs' };
       default:
-        return { label: 'Confirmado', cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 border-emerald-300/70 dark:border-emerald-700/60' };
+        return { label: 'Confirmado', cls: 'bg-white text-neutral-900 border-neutral-400 shadow-2xs' };
     }
   };
 
@@ -939,15 +1030,37 @@ export const CrmKanbanView: React.FC = () => {
                       const isCardExpanded = Boolean(expandedCardIds[card.id_oportunidade]);
                       const agStatusInfo = agendamento ? formatStatusAgendamentoLabel(agendamento.status) : null;
 
-                      // Cor amarela (Follow-up) / cinza (Stand By) aplicada somente na coluna correspondente
-                      let cardStyle = 'bg-neutral-50 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-neutral-900 dark:text-neutral-100';
+                      // Cor de fundo suave conforme a coluna (Follow-up/Stand By, Ganho, Perdido, Cancelado)
+                      // ou, em Entrada/Reunião, conforme o status do atendimento do lead
+                      let cardStyle =
+                        'bg-white dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-neutral-900 dark:text-neutral-100 hover:border-neutral-300 dark:hover:border-neutral-700';
 
                       if (isFollowUpCol) {
                         if (subStatus === 'FOLLOW') {
-                          cardStyle = 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700/80 text-amber-950 dark:text-amber-100 shadow-amber-500/5 hover:border-amber-400 dark:hover:border-amber-600';
+                          cardStyle =
+                            'bg-amber-50/85 dark:bg-amber-950/35 border-amber-300/90 dark:border-amber-700/70 text-neutral-900 dark:text-amber-100 hover:border-amber-400 dark:hover:border-amber-600';
                         } else {
-                          cardStyle = 'bg-neutral-100 dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 shadow-neutral-500/5 hover:border-neutral-400 dark:hover:border-neutral-600';
+                          cardStyle =
+                            'bg-neutral-100 dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 hover:border-neutral-400 dark:hover:border-neutral-600';
                         }
+                      } else if (coluna.id === 'GANHO') {
+                        cardStyle =
+                          'bg-emerald-50/80 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800/70 text-neutral-900 dark:text-emerald-100 hover:border-emerald-400 dark:hover:border-emerald-600';
+                      } else if (coluna.id === 'PERDIDO') {
+                        cardStyle =
+                          'bg-red-50/80 dark:bg-red-950/35 border-red-200 dark:border-red-800/70 text-neutral-900 dark:text-red-100 hover:border-red-400 dark:hover:border-red-600';
+                      } else if (coluna.id === 'CANCELADO') {
+                        cardStyle =
+                          'bg-neutral-100 dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 hover:border-neutral-400 dark:hover:border-neutral-600';
+                      } else if (agendamento?.status === 'REALIZADO') {
+                        cardStyle =
+                          'bg-emerald-50/75 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70 text-neutral-900 dark:text-emerald-100 hover:border-emerald-400 dark:hover:border-emerald-600';
+                      } else if (agendamento?.status === 'NO_SHOW') {
+                        cardStyle =
+                          'bg-amber-50/85 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/70 text-neutral-900 dark:text-amber-100 hover:border-amber-400 dark:hover:border-amber-600';
+                      } else if (agendamento?.status === 'CANCELADO') {
+                        cardStyle =
+                          'bg-red-50/75 dark:bg-red-950/30 border-red-200 dark:border-red-800/70 text-neutral-900 dark:text-red-100 hover:border-red-400 dark:hover:border-red-600';
                       }
 
                       return (
@@ -967,9 +1080,7 @@ export const CrmKanbanView: React.FC = () => {
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                setConfirmDeleteCardId(prev =>
-                                  prev === card.id_oportunidade ? null : card.id_oportunidade
-                                );
+                                setConfirmDeleteCardId(card.id_oportunidade);
                               }}
                               title="Excluir card da linha de atendimento"
                               aria-label="Excluir card do Kanban"
@@ -978,39 +1089,6 @@ export const CrmKanbanView: React.FC = () => {
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
-
-                          {confirmDeleteCardId === card.id_oportunidade && (
-                            <div
-                              onClick={(e) => e.stopPropagation()}
-                              className="p-1.5 rounded-md bg-rose-50 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800 flex items-center justify-between gap-1.5 text-[10px]"
-                            >
-                              <span className="font-semibold text-rose-700 dark:text-rose-300 truncate">
-                                Excluir da linha?
-                              </span>
-                              <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleExcluirCardKanban(card.id_oportunidade);
-                                  }}
-                                  className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
-                                >
-                                  Sim
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setConfirmDeleteCardId(null);
-                                  }}
-                                  className="px-1.5 py-0.5 rounded bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 font-semibold cursor-pointer"
-                                >
-                                  Não
-                                </button>
-                              </div>
-                            </div>
-                          )}
 
                           {/* 2. Evento agendado + Data e Horário sempre visíveis no card */}
                           <div className="space-y-1">
@@ -1037,6 +1115,16 @@ export const CrmKanbanView: React.FC = () => {
                                       {agdHoraFimNorm && agdHoraIniNorm && agdHoraFimNorm !== agdHoraIniNorm ? `–${agdHoraFimNorm}` : ''}
                                     </span>
                                   </span>
+                                  {agendamento.tipo_atendimento === 'ENCAIXE' && (
+                                    <span className="px-1 py-px rounded border text-[9px] font-sans font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-200 border-amber-300 dark:border-amber-700">
+                                      Encaixe
+                                    </span>
+                                  )}
+                                  {agendamento.tipo_atendimento === 'AVULSO' && (
+                                    <span className="px-1 py-px rounded border text-[9px] font-sans font-bold bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-200 border-purple-300 dark:border-purple-700">
+                                      Avulso
+                                    </span>
+                                  )}
                                   {agStatusInfo && (
                                     <span className={`px-1 py-px rounded border text-[9px] font-sans font-semibold ${agStatusInfo.cls}`}>
                                       {agStatusInfo.label}
@@ -1432,35 +1520,26 @@ export const CrmKanbanView: React.FC = () => {
                 </p>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                {confirmDeleteCardId === cardEmEdicao.id_oportunidade ? (
-                  <div className="flex items-center gap-1.5 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 rounded-lg px-2.5 py-1 text-[11px]">
-                    <span className="font-semibold text-rose-700 dark:text-rose-300">Excluir card?</span>
-                    <button
-                      type="button"
-                      onClick={() => handleExcluirCardKanban(cardEmEdicao.id_oportunidade)}
-                      className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white rounded font-semibold cursor-pointer"
-                    >
-                      Sim
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteCardId(null)}
-                      className="px-2 py-0.5 bg-neutral-200 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded cursor-pointer"
-                    >
-                      Não
-                    </button>
-                  </div>
-                ) : (
+                {modalLead && (
                   <button
                     type="button"
-                    onClick={() => setConfirmDeleteCardId(cardEmEdicao.id_oportunidade)}
-                    title="Excluir card da linha de atendimento"
-                    className="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                    onClick={() => setLeadEmEdicaoCompleta(modalLead)}
+                    title="Editar cadastro do lead e perguntas faltantes"
+                    className="px-2.5 py-1.5 bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/40 dark:hover:bg-orange-900/50 border border-orange-200 dark:border-orange-800 text-orange-700 dark:text-orange-300 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Excluir Card</span>
+                    <Edit className="w-3.5 h-3.5" />
+                    <span>Editar</span>
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteCardId(cardEmEdicao.id_oportunidade)}
+                  title="Excluir card da linha de atendimento"
+                  aria-label="Excluir card da linha de atendimento"
+                  className="p-1.5 text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 border border-transparent hover:border-rose-200 dark:hover:border-rose-800/70 rounded-lg cursor-pointer transition-colors"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
                 <button
                   onClick={() => {
                     setCardEmEdicao(null);
@@ -1509,10 +1588,10 @@ export const CrmKanbanView: React.FC = () => {
               )}
 
               {/* Controle de Data, Hora e Status do Agendamento */}
-              {modalAgd && (
+              {modalAgd ? (
                 <div className="p-4 bg-orange-50/70 dark:bg-orange-950/20 border border-orange-200 dark:border-orange-900/50 rounded-xl space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <div className="flex flex-wrap items-center gap-2.5 text-xs">
                       <span className="inline-flex items-center gap-1.5 font-bold text-neutral-900 dark:text-white font-mono">
                         <Calendar className="w-4 h-4 text-orange-500" />
                         {formatarDataBR(normalizarDataIso(modalAgd.data_agendamento) || modalAgd.data_agendamento)}
@@ -1525,11 +1604,100 @@ export const CrmKanbanView: React.FC = () => {
                           return `${hi || 'Sem horário'}${hf && hi && hf !== hi ? ` às ${hf}` : ''}`;
                         })()}
                       </span>
+                      {modalAgd.tipo_atendimento === 'ENCAIXE' && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-200 text-[10px] font-bold">
+                          ENCAIXE EXTRA
+                        </span>
+                      )}
+                      {modalAgd.tipo_atendimento === 'AVULSO' && (
+                        <span className="px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-950/70 border border-purple-300 dark:border-purple-700 text-purple-800 dark:text-purple-200 text-[10px] font-bold">
+                          AVULSO
+                        </span>
+                      )}
                       <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
                         {modalAgd.protocolo}
                       </span>
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        crmScheduleOpen
+                          ? setCrmScheduleOpen(false)
+                          : openCrmScheduleEditor(modalLead, modalAgd)
+                      }
+                      className="px-2.5 py-1 bg-white dark:bg-neutral-900 hover:border-orange-500 border border-orange-300 dark:border-orange-800 text-orange-700 dark:text-orange-300 rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Clock className="w-3 h-3" />
+                      <span>{crmScheduleOpen ? 'Fechar' : 'Alterar horário'}</span>
+                    </button>
                   </div>
+
+                  {crmScheduleOpen && (
+                    <div className="pt-2 border-t border-orange-200/70 dark:border-orange-900/40 space-y-2.5 text-xs">
+                      <div>
+                        <label className="block text-[11px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                          Evento
+                        </label>
+                        <select
+                          value={crmScheduleEventoId}
+                          onChange={(e) => {
+                            const nextEv = e.target.value;
+                            setCrmScheduleEventoId(nextEv);
+                            const dates = nextEv ? storage.getEventSuggestedDates(nextEv) : [];
+                            setCrmScheduleValue(prev => ({
+                              ...prev,
+                              enabled: true,
+                              data: dates[0] || prev.data || new Date().toISOString().slice(0, 10),
+                              hora_inicio: '',
+                              hora_fim: ''
+                            }));
+                          }}
+                          className="w-full px-2.5 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white"
+                        >
+                          {db.eventos.map(ev => (
+                            <option key={ev.id_evento} value={ev.id_evento}>
+                              {ev.nome}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {crmScheduleEventoId && (
+                        <EventSchedulePicker
+                          eventoId={crmScheduleEventoId}
+                          value={crmScheduleValue}
+                          onChange={setCrmScheduleValue}
+                          allowNone={false}
+                          title="Novo dia / horário (lotados entram como encaixe extra)"
+                        />
+                      )}
+
+                      {crmScheduleErro && (
+                        <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                          {crmScheduleErro}
+                        </p>
+                      )}
+
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setCrmScheduleOpen(false)}
+                          className="px-3 py-1.5 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveCrmSchedule(cardEmEdicao, modalLead, modalAgd)}
+                          className="px-3.5 py-1.5 bg-orange-600 hover:bg-orange-500 text-white font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Salvar Horário</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-orange-200/70 dark:border-orange-900/40">
                     <span className="text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
@@ -1542,17 +1710,33 @@ export const CrmKanbanView: React.FC = () => {
                           CONFIRMADO: 'Confirmado',
                           REALIZADO: 'Realizado',
                           NO_SHOW: 'Não compareceu',
-                          CANCELADO: 'Cancelado'
+                          CANCELADO: 'Cancelou'
+                        };
+                        const styleMap: Record<StatusAgendamento, { active: string; inactive: string }> = {
+                          CONFIRMADO: {
+                            active: 'bg-white text-neutral-900 border-neutral-400 ring-2 ring-neutral-400/50 shadow-xs',
+                            inactive: 'bg-white/75 hover:bg-white text-neutral-700 border-neutral-300 dark:bg-neutral-900 dark:hover:bg-neutral-800 dark:text-neutral-200 dark:border-neutral-600'
+                          },
+                          REALIZADO: {
+                            active: 'bg-emerald-600 text-white border-emerald-600 ring-2 ring-emerald-500/40 shadow-xs',
+                            inactive: 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/60 dark:text-emerald-300 dark:border-emerald-800'
+                          },
+                          NO_SHOW: {
+                            active: 'bg-amber-400 text-amber-950 border-amber-500 ring-2 ring-amber-400/50 shadow-xs',
+                            inactive: 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/40 dark:hover:bg-amber-900/60 dark:text-amber-300 dark:border-amber-800'
+                          },
+                          CANCELADO: {
+                            active: 'bg-red-600 text-white border-red-600 ring-2 ring-red-500/40 shadow-xs',
+                            inactive: 'bg-red-50 hover:bg-red-100 text-red-800 border-red-300 dark:bg-red-950/40 dark:hover:bg-red-900/60 dark:text-red-300 dark:border-red-800'
+                          }
                         };
                         return (
                           <button
                             key={st}
                             type="button"
                             onClick={() => handleAlterarStatusAgendamento(modalAgd.id_agendamento, st)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
-                              ativo
-                                ? 'bg-orange-600 text-white border-orange-600 shadow-xs'
-                                : 'bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700 hover:border-orange-400'
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-all cursor-pointer ${
+                              ativo ? styleMap[st].active : styleMap[st].inactive
                             }`}
                           >
                             {labelMap[st]}
@@ -1610,7 +1794,95 @@ export const CrmKanbanView: React.FC = () => {
                     )}
                   </div>
                 </div>
-              )}
+              ) : modalLead && db.eventos.length > 0 ? (
+                <div className="p-4 bg-neutral-50 dark:bg-neutral-950 border border-dashed border-neutral-300 dark:border-neutral-700 rounded-xl space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-neutral-600 dark:text-neutral-300">
+                      <Calendar className="w-4 h-4 text-orange-500" />
+                      <span className="font-medium">Este card ainda não possui horário na agenda.</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        crmScheduleOpen
+                          ? setCrmScheduleOpen(false)
+                          : openCrmScheduleEditor(modalLead, undefined)
+                      }
+                      className="px-3 py-1.5 bg-orange-600 hover:bg-orange-500 text-white rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{crmScheduleOpen ? 'Fechar' : 'Definir Horário / Encaixe'}</span>
+                    </button>
+                  </div>
+
+                  {crmScheduleOpen && (
+                    <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 space-y-2.5">
+                      <div>
+                        <label className="block text-[11px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">
+                          Evento
+                        </label>
+                        <select
+                          value={crmScheduleEventoId}
+                          onChange={(e) => {
+                            const nextEv = e.target.value;
+                            setCrmScheduleEventoId(nextEv);
+                            const dates = nextEv ? storage.getEventSuggestedDates(nextEv) : [];
+                            setCrmScheduleValue(prev => ({
+                              ...prev,
+                              enabled: true,
+                              data: dates[0] || prev.data || new Date().toISOString().slice(0, 10),
+                              hora_inicio: '',
+                              hora_fim: ''
+                            }));
+                          }}
+                          className="w-full px-2.5 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white"
+                        >
+                          <option value="">Selecione um evento...</option>
+                          {db.eventos.map(ev => (
+                            <option key={ev.id_evento} value={ev.id_evento}>
+                              {ev.nome}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      {crmScheduleEventoId && (
+                        <EventSchedulePicker
+                          eventoId={crmScheduleEventoId}
+                          value={crmScheduleValue}
+                          onChange={setCrmScheduleValue}
+                          allowNone={false}
+                          title="Agenda de atendimento (Normal, Encaixe Extra ou Avulso)"
+                        />
+                      )}
+
+                      {crmScheduleErro && (
+                        <p className="text-[11px] text-rose-600 dark:text-rose-400 font-medium">
+                          {crmScheduleErro}
+                        </p>
+                      )}
+
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setCrmScheduleOpen(false)}
+                          className="px-3 py-1.5 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSaveCrmSchedule(cardEmEdicao, modalLead, undefined)}
+                          className="px-3.5 py-1.5 bg-orange-600 hover:bg-orange-500 text-white font-semibold rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Salvar Horário</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ) : null}
 
               {/* Respostas do Formulário */}
               {modalCtx.respostasCard.length > 0 && (
@@ -1806,6 +2078,68 @@ export const CrmKanbanView: React.FC = () => {
           }}
         />
       )}
+
+      {leadEmEdicaoCompleta && (
+        <EditLeadModal
+          lead={leadEmEdicaoCompleta}
+          onClose={() => setLeadEmEdicaoCompleta(null)}
+          onSaved={() => {
+            setRefreshKey(k => k + 1);
+          }}
+        />
+      )}
+
+      {/* Modal de Confirmação de Exclusão do Card CRM */}
+      {confirmDeleteCardId && (() => {
+        const cardParaExcluir = db.crm.find(c => c.id_oportunidade === confirmDeleteCardId);
+        const ctxExcluir = cardParaExcluir ? getCardContext(cardParaExcluir) : null;
+        return (
+          <div
+            className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-black/65 dark:bg-black/80 backdrop-blur-sm"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setConfirmDeleteCardId(null);
+            }}
+          >
+            <div className="bg-white dark:bg-neutral-900 border border-rose-200 dark:border-rose-900/60 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl text-neutral-900 dark:text-neutral-100">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-800/80 flex items-center justify-center text-rose-600 dark:text-rose-400 shrink-0">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div className="space-y-1 min-w-0">
+                  <h3 className="text-sm font-bold text-neutral-900 dark:text-white">
+                    Tem certeza que deseja excluir este card?
+                  </h3>
+                  <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
+                    Você está removendo{' '}
+                    <strong className="text-neutral-900 dark:text-white">
+                      {ctxExcluir?.leadNomeDisplay || 'esta oportunidade'}
+                    </strong>{' '}
+                    da linha de atendimento do CRM Kanban. Essa ação não pode ser desfeita, mas o cadastro do lead continuará salvo na aba <strong>Leads</strong>.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-neutral-200 dark:border-neutral-800">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteCardId(null)}
+                  className="px-3.5 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 rounded-lg text-xs font-semibold cursor-pointer transition-colors"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExcluirCardKanban(confirmDeleteCardId)}
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Sim, excluir card</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

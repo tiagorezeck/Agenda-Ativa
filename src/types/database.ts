@@ -121,6 +121,8 @@ export interface BloqueioEntity {
 
 export type StatusAgendamento = 'CONFIRMADO' | 'REALIZADO' | 'CANCELADO' | 'NO_SHOW';
 
+export type TipoAtendimentoAgendamento = 'NORMAL' | 'ENCAIXE' | 'AVULSO';
+
 export interface AgendamentoEntity {
   id_agendamento: string; // ex: AGD-202611-0001
   protocolo: string; // ex: PROT-202611-X7K9
@@ -130,6 +132,7 @@ export interface AgendamentoEntity {
   hora_inicio: string; // HH:mm
   hora_fim: string; // HH:mm
   status: StatusAgendamento;
+  tipo_atendimento?: TipoAtendimentoAgendamento; // NORMAL, ENCAIXE (extra além da capacidade) ou AVULSO (horário livre)
   local?: string; // Redundância do Local/Escola escolhido neste agendamento
   aluno_ganhador?: string; // Redundância do Nome do Aluno informado neste agendamento
   motivo_cancelamento?: string;
