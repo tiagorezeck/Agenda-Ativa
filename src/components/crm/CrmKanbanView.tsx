@@ -118,6 +118,7 @@ export const CrmKanbanView: React.FC = () => {
   const [dataFiltro, setDataFiltro] = useState('todas');
   const [horarioFiltro, setHorarioFiltro] = useState('todos');
   const [responsavelFiltro, setResponsavelFiltro] = useState('todos');
+  const [followStandFiltro, setFollowStandFiltro] = useState<'FOLLOW' | 'STAND' | null>(null);
   const [draggedCardId, setDraggedCardId] = useState<string | null>(null);
   const [expandedCardIds, setExpandedCardIds] = useState<Record<string, boolean>>({});
 
@@ -490,6 +491,7 @@ export const CrmKanbanView: React.FC = () => {
     setDataFiltro('todas');
     setHorarioFiltro('todos');
     setResponsavelFiltro('todos');
+    setFollowStandFiltro(null);
   };
 
   const temFiltroAtivo =
@@ -497,7 +499,8 @@ export const CrmKanbanView: React.FC = () => {
     eventoFiltro !== 'todos' ||
     dataFiltro !== 'todas' ||
     horarioFiltro !== 'todos' ||
-    responsavelFiltro !== 'todos';
+    responsavelFiltro !== 'todos' ||
+    followStandFiltro !== null;
 
   // Contagem de cards por Evento para o seletor
   const contagemPorEvento = useMemo(() => {
@@ -873,6 +876,12 @@ export const CrmKanbanView: React.FC = () => {
     } else {
       storage.updateAgendamentoStatus(idAgendamento, novoStatus);
     }
+    if (cardEmEdicao) {
+      const atualizado = storage
+        .getDatabase()
+        .crm.find((c) => c.id_oportunidade === cardEmEdicao.id_oportunidade);
+      if (atualizado) setCardEmEdicao({ ...atualizado });
+    }
     setRefreshKey(k => k + 1);
   };
 
@@ -1097,7 +1106,7 @@ export const CrmKanbanView: React.FC = () => {
       <div className="w-full overflow-x-auto pb-4 custom-scrollbar">
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2.5 min-w-[980px] xl:min-w-0 w-full">
           {COLUNAS_CRM.map((coluna) => {
-            const cardsDaColuna = cardsFiltrados
+            const cardsDaColunaBase = cardsFiltrados
               .filter(c => isCardInColumn(c, coluna.id))
               .sort((a, b) => {
                 const agA = findAgendamentoForCard(a);
@@ -1111,6 +1120,10 @@ export const CrmKanbanView: React.FC = () => {
                 if (agB) return 1;
                 return (a.ordem_coluna || 0) - (b.ordem_coluna || 0);
               });
+            const cardsDaColuna =
+              coluna.id === 'FOLLOW_UP_STAND_BY' && followStandFiltro
+                ? cardsDaColunaBase.filter(c => getCardSubStatus(c) === followStandFiltro)
+                : cardsDaColunaBase;
             const totalValorColuna = cardsDaColuna.reduce(
               (acc, c) => acc + (c.valor_fechado || c.valor_estimado || 0),
               0
@@ -1124,8 +1137,8 @@ export const CrmKanbanView: React.FC = () => {
                 className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-2.5 flex flex-col h-[calc(100vh-215px)] min-h-[500px] shadow-sm transition-colors"
               >
                 {/* Header da Coluna */}
-                <div className={`pb-2 mb-2 border-b-2 ${coluna.cor} flex items-center justify-between`}>
-                  <div className="min-w-0 pr-1">
+                <div className={`pb-2 mb-2 border-b-2 ${coluna.cor} flex items-center justify-between gap-1`}>
+                  <div className="min-w-0 pr-0.5">
                     <h3 className="text-xs font-bold text-neutral-900 dark:text-white tracking-tight truncate" title={coluna.label}>
                       {coluna.label}
                     </h3>
@@ -1133,16 +1146,66 @@ export const CrmKanbanView: React.FC = () => {
                       {formatarMoedaBRL(totalValorColuna)}
                     </p>
                   </div>
-                  <span className="text-xs font-mono font-bold text-neutral-600 dark:text-neutral-400 bg-neutral-100 dark:bg-neutral-950 px-2 py-0.5 rounded-full tabular-nums shrink-0">
-                    {cardsDaColuna.length}
-                  </span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {coluna.id === 'FOLLOW_UP_STAND_BY' && (
+                      <div
+                        className="inline-flex items-center rounded-md border border-neutral-200 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-950 p-0.5"
+                        role="group"
+                        aria-label="Filtrar Follow-up ou Stand By"
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFollowStandFiltro(prev => (prev === 'FOLLOW' ? null : 'FOLLOW'))
+                          }
+                          title={
+                            followStandFiltro === 'FOLLOW'
+                              ? 'Mostrando só Follow-up · Clique para mostrar ambos'
+                              : 'Filtrar apenas Follow-up'
+                          }
+                          aria-pressed={followStandFiltro === 'FOLLOW'}
+                          className={`w-5 h-5 rounded text-[10px] font-bold flex items-center justify-center transition-colors cursor-pointer ${
+                            followStandFiltro === 'FOLLOW'
+                              ? 'bg-amber-400 text-amber-950 shadow-xs'
+                              : 'text-neutral-600 dark:text-neutral-400 hover:bg-amber-100 dark:hover:bg-amber-950/60 hover:text-amber-900 dark:hover:text-amber-200'
+                          }`}
+                        >
+                          F
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFollowStandFiltro(prev => (prev === 'STAND' ? null : 'STAND'))
+                          }
+                          title={
+                            followStandFiltro === 'STAND'
+                              ? 'Mostrando só Stand By · Clique para mostrar ambos'
+                              : 'Filtrar apenas Stand By'
+                          }
+                          aria-pressed={followStandFiltro === 'STAND'}
+                          className={`w-5 h-5 rounded text-[10px] font-bold flex items-center justify-center transition-colors cursor-pointer ${
+                            followStandFiltro === 'STAND'
+                              ? 'bg-neutral-700 text-white dark:bg-neutral-200 dark:text-neutral-900 shadow-xs'
+                              : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-200 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white'
+                          }`}
+                        >
+                          S
+                        </button>
+                      </div>
+                    )}
+                    <span className="text-xs font-mono font-bold text-neutral-600 dark:text-neutral-400 bg-neutral-100 dark:bg-neutral-950 px-2 py-0.5 rounded-full tabular-nums shrink-0">
+                      {cardsDaColuna.length}
+                    </span>
+                  </div>
                 </div>
 
                 {/* Lista de Cards */}
                 <div className="flex-1 space-y-2 overflow-y-auto pr-1">
                   {cardsDaColuna.length === 0 ? (
                     <div className="h-28 border border-dashed border-neutral-200 dark:border-neutral-800 rounded-lg flex items-center justify-center text-[11px] text-neutral-400 text-center p-2">
-                      Arraste cards para cá
+                      {coluna.id === 'FOLLOW_UP_STAND_BY' && followStandFiltro
+                        ? `Nenhum card em ${followStandFiltro === 'FOLLOW' ? 'Follow-up' : 'Stand By'}`
+                        : 'Arraste cards para cá'}
                     </div>
                   ) : (
                     cardsDaColuna.map((card) => {
@@ -1184,7 +1247,7 @@ export const CrmKanbanView: React.FC = () => {
                         }
                       } else if (isPerdidoCol) {
                         cardStyle =
-                          'bg-red-600 dark:bg-red-700 border-red-700 dark:border-red-500 text-white hover:bg-red-700 dark:hover:bg-red-600 hover:border-red-800 dark:hover:border-red-400 shadow-sm shadow-red-600/25';
+                          'bg-red-500/85 dark:bg-red-800/80 border-red-600/80 dark:border-red-600/80 text-white hover:bg-red-500 dark:hover:bg-red-700/85 hover:border-red-700 dark:hover:border-red-500 shadow-xs';
                       } else if (coluna.id === 'CANCELADO') {
                         cardStyle =
                           'bg-neutral-100 dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 hover:border-neutral-400 dark:hover:border-neutral-600';
@@ -1415,7 +1478,7 @@ export const CrmKanbanView: React.FC = () => {
                             return (
                               <div className="pt-1 border-t border-white/20">
                                 <div
-                                  className="px-2 py-1.5 rounded-md bg-red-900/60 border border-red-300/35 space-y-0.5"
+                                  className="px-2 py-1.5 rounded-md bg-red-700/50 border border-red-200/40 space-y-0.5"
                                   title={motivoSalvo || 'Sem motivo detalhado informado'}
                                 >
                                   <div className="flex items-center justify-between gap-1.5">
@@ -2517,16 +2580,16 @@ export const CrmKanbanView: React.FC = () => {
 
               {/* Motivo da Perda (para cards em Perdido) */}
               {cardEmEdicao.estagio === 'PERDIDO' && (
-                <div className="p-3.5 rounded-xl bg-red-600 dark:bg-red-700 border border-red-700 dark:border-red-500 text-white space-y-1.5 shadow-sm">
+                <div className="p-3.5 rounded-xl bg-red-500/90 dark:bg-red-800/85 border border-red-600 dark:border-red-600 text-white space-y-1.5 shadow-sm">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-red-100">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-red-50">
                       <AlertOctagon className="w-4 h-4 shrink-0" />
                       <span>Oportunidade Perdida · Motivo</span>
                     </span>
                     <button
                       type="button"
                       onClick={() => openPerdaModal(cardEmEdicao.id_oportunidade, cardEmEdicao.motivo_perda)}
-                      className="px-2.5 py-1 rounded-lg bg-red-800/75 hover:bg-red-900 text-[11px] font-semibold text-white transition-colors cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-red-700/70 hover:bg-red-800 text-[11px] font-semibold text-white transition-colors cursor-pointer"
                     >
                       {cardEmEdicao.motivo_perda?.trim() ? 'Editar motivo' : 'Informar motivo'}
                     </button>
