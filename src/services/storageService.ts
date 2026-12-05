@@ -4853,6 +4853,9 @@ class StorageService {
   }
 
   public updateConfig(chave: string, valor: string) {
+    if (!Array.isArray(this.db.config)) {
+      this.db.config = [];
+    }
     const item = this.db.config.find(c => c.chave === chave);
     if (item) {
       item.valor = valor;
@@ -4864,6 +4867,28 @@ class StorageService {
         descricao: '',
         atualizado_em: new Date().toISOString()
       });
+    }
+    this.salvar(this.db);
+  }
+
+  public updateConfigsBatch(entries: Record<string, string>) {
+    if (!Array.isArray(this.db.config)) {
+      this.db.config = [];
+    }
+    const now = new Date().toISOString();
+    for (const [chave, valor] of Object.entries(entries)) {
+      const item = this.db.config.find(c => c.chave === chave);
+      if (item) {
+        item.valor = valor;
+        item.atualizado_em = now;
+      } else {
+        this.db.config.push({
+          chave,
+          valor,
+          descricao: '',
+          atualizado_em: now
+        });
+      }
     }
     this.salvar(this.db);
   }

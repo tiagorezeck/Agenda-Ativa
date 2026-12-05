@@ -172,9 +172,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
   const [copiadoGasConfig, setCopiadoGasConfig] = useState(false);
   const [copiadoDirectLogin, setCopiadoDirectLogin] = useState(false);
   const [copiadoDirectRegister, setCopiadoDirectRegister] = useState(false);
-  const [salvoMsg, setSalvoMsg] = useState(false);
+  const [salvoMsg, setSalvoMsg] = useState<string | null>(null);
+  const [salvandoEmpresa, setSalvandoEmpresa] = useState(false);
   const [empresaErroMsg, setEmpresaErroMsg] = useState<string | null>(null);
   const [engsegErroMsg, setEngsegErroMsg] = useState<string | null>(null);
+
+  const readEmpresaSnapshot = (sourceDb = storage.getDatabase()) => {
+    const cfgList = Array.isArray(sourceDb.config) ? sourceDb.config : [];
+    const getVal = (chave: string) => cfgList.find(c => c.chave === chave)?.valor || '';
+    return {
+      nome: getVal('EMPRESA_NOME') || 'Agenda Ativa',
+      logo: getVal('EMPRESA_LOGO'),
+      whatsapp: aplicarMascaraTelefoneBR(getVal('WHATSAPP_CONTATO')),
+      email: getVal('EMPRESA_EMAIL'),
+      endereco: getVal('EMPRESA_ENDERECO'),
+      cnpj: getVal('EMPRESA_CNPJ'),
+      termos: getVal('TERMOS_LGPD')
+    };
+  };
+
+  const empresaDirtyRef = useRef(false);
+  const lastEmpresaSnapshotRef = useRef<string>(JSON.stringify(readEmpresaSnapshot(db)));
 
   // Modal / Card Resetar Sistema (Total ou Parcial por Módulos)
   const [resetModalOpen, setResetModalOpen] = useState(false);
@@ -217,16 +235,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
       setEngsegVerified(isEngsegSessionVerified());
     });
     const unsubStorage = storage.subscribe(() => {
-      const latestDb = storage.getDatabase();
-      setEmpresaNome(latestDb.config.find(c => c.chave === 'EMPRESA_NOME')?.valor || '');
-      setEmpresaLogo(latestDb.config.find(c => c.chave === 'EMPRESA_LOGO')?.valor || '');
-      setWhatsappContato(
-        aplicarMascaraTelefoneBR(latestDb.config.find(c => c.chave === 'WHATSAPP_CONTATO')?.valor || '')
-      );
-      setEmpresaEmail(latestDb.config.find(c => c.chave === 'EMPRESA_EMAIL')?.valor || '');
-      setEmpresaEndereco(latestDb.config.find(c => c.chave === 'EMPRESA_ENDERECO')?.valor || '');
-      setEmpresaCnpj(latestDb.config.find(c => c.chave === 'EMPRESA_CNPJ')?.valor || '');
-      setTermosLgpd(latestDb.config.find(c => c.chave === 'TERMOS_LGPD')?.valor || '');
+      // Nunca sobrescreve os campos enquanto o usuário estiver editando ou salvando
+      if (empresaDirtyRef.current) return;
+      const snap = readEmpresaSnapshot(storage.getDatabase());
+      const serialized = JSON.stringify(snap);
+      if (serialized === lastEmpresaSnapshotRef.current) return;
+      lastEmpresaSnapshotRef.current = serialized;
+      setEmpresaNome(snap.nome);
+      setEmpresaLogo(snap.logo);
+      setWhatsappContato(snap.whatsapp);
+      setEmpresaEmail(snap.email);
+      setEmpresaEndereco(snap.endereco);
+      setEmpresaCnpj(snap.cnpj);
+      setTermosLgpd(snap.termos);
     });
     return () => {
       unsubDrive();
@@ -240,6 +261,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
   const handleSalvarEmpresa = async (e: React.FormEvent) => {
     e.preventDefault();
     setEmpresaErroMsg(null);
+    setSalvoMsg(null);
+
+    if (!empresaNome.trim()) {
+      setEmpresaErroMsg('Informe o nome da empresa ou projeto.');
+      return;
+    }
 
     if (whatsappContato.trim() && !isTelefoneBRValido(whatsappContato)) {
       setEmpresaErroMsg('Informe um WhatsApp válido no padrão (XX) XXXXX-XXXX.');
@@ -251,29 +278,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
       return;
     }
 
-    if (gasUrl.trim()) {
-      const check = validateGasUrlClient(gasUrl);
-      if (!check.valid) {
-        setResultadoTeste({ success: false, message: check.error || 'URL do Google Apps Script inválida.' });
-        return;
+    const payload = {
+      EMPRESA_NOME: empresaNome.trim(),
+      EMPRESA_LOGO: empresaLogo.trim(),
+      WHATSAPP_CONTATO: whatsappContato.trim() ? normalizarWhatsApp(whatsappContato) : '',
+      EMPRESA_EMAIL: empresaEmail.trim().toLowerCase(),
+      EMPRESA_ENDERECO: empresaEndereco.trim(),
+      EMPRESA_CNPJ: empresaCnpj.trim(),
+      TERMOS_LGPD: termosLgpd.trim()
+    };
+
+    setSalvandoEmpresa(true);
+    // Mantém bloqueado contra sobrescrita enquanto envia para a nuvem
+    empresaDirtyRef.current = true;
+    try {
+      storage.updateConfigsBatch(payload);
+      lastEmpresaSnapshotRef.current = JSON.stringify({
+        nome: payload.EMPRESA_NOME || 'Agenda Ativa',
+        logo: payload.EMPRESA_LOGO,
+        whatsapp: aplicarMascaraTelefoneBR(payload.WHATSAPP_CONTATO),
+        email: payload.EMPRESA_EMAIL,
+        endereco: payload.EMPRESA_ENDERECO,
+        cnpj: payload.EMPRESA_CNPJ,
+        termos: payload.TERMOS_LGPD
+      });
+
+      if (isCloudActive()) {
+        await storage.pushToCloud();
+        setSalvoMsg('Configurações salvas no banco de dados!');
+      } else {
+        setSalvoMsg('Configurações salvas localmente!');
       }
-      saveDriveConfig({ webappUrl: check.normalizedUrl || gasUrl.trim(), apiToken: apiToken.trim() }, true);
+      empresaDirtyRef.current = false;
+      onDataSynced?.();
+      setTimeout(() => setSalvoMsg(null), 4000);
+    } catch (err) {
+      empresaDirtyRef.current = false;
+      const msg = err instanceof Error ? err.message : 'Falha ao sincronizar com o banco de dados.';
+      setEmpresaErroMsg(`Salvo localmente, mas houve erro ao enviar para a nuvem: ${msg}`);
+    } finally {
+      setSalvandoEmpresa(false);
     }
-
-    storage.updateConfig('EMPRESA_NOME', empresaNome.trim());
-    storage.updateConfig('EMPRESA_LOGO', empresaLogo.trim());
-    storage.updateConfig(
-      'WHATSAPP_CONTATO',
-      whatsappContato.trim() ? normalizarWhatsApp(whatsappContato) : ''
-    );
-    storage.updateConfig('EMPRESA_EMAIL', empresaEmail.trim().toLowerCase());
-    storage.updateConfig('EMPRESA_ENDERECO', empresaEndereco.trim());
-    storage.updateConfig('EMPRESA_CNPJ', empresaCnpj.trim());
-    storage.updateConfig('TERMOS_LGPD', termosLgpd.trim());
-
-    setSalvoMsg(true);
-    setTimeout(() => setSalvoMsg(false), 3000);
-    onDataSynced?.();
   };
 
   const hasAnyCloudUrl = () => Boolean(gasUrl.trim() || isCloudActive());
@@ -960,7 +1005,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
                   type="text"
                   required
                   value={empresaNome}
-                  onChange={(e) => setEmpresaNome(e.target.value)}
+                  onChange={(e) => {
+                    empresaDirtyRef.current = true;
+                    setEmpresaNome(e.target.value);
+                  }}
                   className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white text-xs focus:outline-none focus:border-orange-500"
                 />
               </div>
@@ -980,7 +1028,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
                       />
                       <button
                         type="button"
-                        onClick={() => setEmpresaLogo('')}
+                        onClick={() => {
+                          empresaDirtyRef.current = true;
+                          setEmpresaLogo('');
+                        }}
                         className="absolute -top-1 -right-1 p-0.5 bg-rose-600 hover:bg-rose-500 text-white rounded-full shadow-xs"
                         title="Remover logo"
                       >
@@ -998,7 +1049,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
                     <input
                       type="text"
                       value={empresaLogo}
-                      onChange={(e) => setEmpresaLogo(e.target.value)}
+                      onChange={(e) => {
+                        empresaDirtyRef.current = true;
+                        setEmpresaLogo(e.target.value);
+                      }}
                       placeholder="URL da logo da empresa ou escolha um arquivo..."
                       className="flex-1 px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white text-xs focus:outline-none focus:border-orange-500"
                     />
@@ -1013,6 +1067,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
                           if (file) {
                             try {
                               const compressed = await compressImageFileToDataUrl(file, 256, 0.82);
+                              empresaDirtyRef.current = true;
                               setEmpresaLogo(compressed);
                             } catch (err) {
                               console.warn('Erro ao comprimir logo:', err);
@@ -1037,7 +1092,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
                     pattern="\(\d{2}\)\s?\d{4,5}-\d{4}"
                     title="Informe o WhatsApp no padrão (XX) XXXXX-XXXX"
                     value={whatsappContato}
-                    onChange={(e) => setWhatsappContato(aplicarMascaraTelefoneBR(e.target.value))}
+                    onChange={(e) => {
+                      empresaDirtyRef.current = true;
+                      setWhatsappContato(aplicarMascaraTelefoneBR(e.target.value));
+                    }}
                     placeholder="(11) 99999-9999"
                     className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white font-mono text-xs focus:outline-none focus:border-orange-500"
                   />
@@ -1053,7 +1111,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
                     pattern="[^@\s]+@[^@\s]+\.[^@\s]+"
                     title="Informe um e-mail válido contendo @"
                     value={empresaEmail}
-                    onChange={(e) => setEmpresaEmail(sanitizarEmailInput(e.target.value))}
+                    onChange={(e) => {
+                      empresaDirtyRef.current = true;
+                      setEmpresaEmail(sanitizarEmailInput(e.target.value));
+                    }}
                     placeholder="contato@empresa.com.br"
                     className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white text-xs focus:outline-none focus:border-orange-500"
                   />
@@ -1068,7 +1129,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
                   <input
                     type="text"
                     value={empresaEndereco}
-                    onChange={(e) => setEmpresaEndereco(e.target.value)}
+                    onChange={(e) => {
+                      empresaDirtyRef.current = true;
+                      setEmpresaEndereco(e.target.value);
+                    }}
                     placeholder="Av. Paulista, 1000 - São Paulo, SP"
                     className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white text-xs focus:outline-none focus:border-orange-500"
                   />
@@ -1081,7 +1145,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
                   <input
                     type="text"
                     value={empresaCnpj}
-                    onChange={(e) => setEmpresaCnpj(e.target.value)}
+                    onChange={(e) => {
+                      empresaDirtyRef.current = true;
+                      setEmpresaCnpj(e.target.value);
+                    }}
                     placeholder="00.000.000/0001-00"
                     className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white font-mono text-xs focus:outline-none focus:border-orange-500"
                   />
@@ -1105,7 +1172,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
                 <textarea
                   rows={2}
                   value={termosLgpd}
-                  onChange={(e) => setTermosLgpd(e.target.value)}
+                  onChange={(e) => {
+                    empresaDirtyRef.current = true;
+                    setTermosLgpd(e.target.value);
+                  }}
                   className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-white text-xs focus:outline-none focus:border-orange-500"
                 />
               </div>
@@ -1116,16 +1186,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
                 </p>
               )}
 
-              <div className="pt-2 flex items-center gap-3">
+              <div className="pt-2 flex flex-wrap items-center gap-3">
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-orange-600 hover:bg-orange-500 text-white font-semibold rounded-lg text-xs transition-colors cursor-pointer"
+                  disabled={salvandoEmpresa}
+                  className="px-4 py-2 bg-orange-600 hover:bg-orange-500 disabled:opacity-60 text-white font-semibold rounded-lg text-xs transition-colors cursor-pointer inline-flex items-center gap-1.5"
                 >
-                  Salvar Configurações
+                  {salvandoEmpresa ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Salvando...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Salvar Configurações</span>
+                    </>
+                  )}
                 </button>
                 {salvoMsg && (
                   <span className="text-xs text-emerald-600 dark:text-emerald-400 font-medium">
-                    Configurações salvas com sucesso!
+                    {salvoMsg}
                   </span>
                 )}
               </div>
