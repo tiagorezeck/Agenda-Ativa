@@ -225,6 +225,25 @@ export const Header: React.FC<HeaderProps> = ({
                 <div className="flex items-center gap-2">
                   <Bell size={15} className="text-orange-500" />
                   <h3 className="text-xs font-bold text-neutral-900 dark:text-white">Notificações</h3>
+                  {onOpenNotificationsArchive && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowNotificationsDropdown(false);
+                        setShowUserDropdown(false);
+                        onOpenNotificationsArchive();
+                      }}
+                      title="Notificações do Mês (Arquivo & Backup Anual)"
+                      aria-label="Abrir Notificações do Mês"
+                      className={`p-1 rounded-md border transition-colors flex items-center justify-center shrink-0 cursor-pointer ${
+                        activeTab === 'notificacoes'
+                          ? 'bg-orange-50 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400 border-orange-300 dark:border-orange-700'
+                          : 'text-neutral-500 dark:text-neutral-400 hover:text-orange-600 dark:hover:text-orange-400 bg-white dark:bg-neutral-900 hover:bg-orange-50 dark:hover:bg-orange-950/40 border-neutral-200 dark:border-neutral-700'
+                      }`}
+                    >
+                      <FolderArchive size={13} />
+                    </button>
+                  )}
                   {totalBellBadge > 0 && (
                     <span className="px-1.5 py-0.5 rounded-full bg-orange-500/10 text-orange-600 dark:text-orange-400 text-[10px] font-semibold">
                       {totalBellBadge} pendente(s)
@@ -343,27 +362,6 @@ export const Header: React.FC<HeaderProps> = ({
             </div>
           )}
         </div>
-
-        {/* Botão dedicado para a aba Notificações do Mês (ao lado do sininho) */}
-        {onOpenNotificationsArchive && (
-          <button
-            type="button"
-            onClick={() => {
-              setShowNotificationsDropdown(false);
-              setShowUserDropdown(false);
-              onOpenNotificationsArchive();
-            }}
-            title="Notificações do Mês (Arquivo & Backup Anual)"
-            aria-label="Abrir Notificações do Mês"
-            className={`p-2 rounded-lg border transition-colors flex items-center justify-center shrink-0 cursor-pointer ${
-              activeTab === 'notificacoes'
-                ? 'bg-orange-50 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400 border-orange-300 dark:border-orange-700'
-                : 'text-neutral-600 dark:text-neutral-300 hover:text-orange-600 dark:hover:text-orange-400 bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 border-neutral-200 dark:border-neutral-800'
-            }`}
-          >
-            <FolderArchive className="w-4 h-4" />
-          </button>
-        )}
 
         {/* Alternador de Tema Claro / Escuro */}
         <button
