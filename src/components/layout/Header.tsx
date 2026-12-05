@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { ActiveTab } from './Sidebar';
 import { 
   Plus, Clock, Sun, Moon, 
-  PanelLeftClose, PanelLeft, Maximize, Minimize, Bell, 
+  PanelLeftClose, PanelLeft, Maximize, Minimize, Bell, FolderArchive,
   User, LogOut, Check, X, CheckCheck, AlertCircle, Calendar, Zap, UserCheck, RefreshCw 
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
@@ -26,6 +26,7 @@ interface HeaderProps {
   onTogglePin: () => void;
   onLogout?: () => void;
   onOpenProfile?: () => void;
+  onOpenNotificationsArchive?: () => void;
   onRefresh?: () => void;
   isRefreshing?: boolean;
 }
@@ -44,6 +45,10 @@ const TAB_TITLES: Record<ActiveTab, { title: string; subtitle: string }> = {
     title: 'Página Pública Interna · Protocolos',
     subtitle: 'Todos os cards de protocolos salvos, pesquisa completa, filtros e backup JSON'
   },
+  notificacoes: {
+    title: 'Notificações do Mês',
+    subtitle: 'Histórico mensal fixado e backups anuais'
+  },
   config_empresa: { title: 'Dados da Empresa', subtitle: 'Identidade institucional, logotipo, contato e LGPD' },
   config_banco: { title: 'Banco de Dados', subtitle: 'Motor DADOS DRIVE v2.0, multi-drive e Google Sheets' },
   config_usuarios: { title: 'Usuários & Permissões', subtitle: 'Cadastro de colaboradores, senhas, fotos e níveis de acesso' },
@@ -60,6 +65,7 @@ export const Header: React.FC<HeaderProps> = ({
   onTogglePin,
   onLogout,
   onOpenProfile,
+  onOpenNotificationsArchive,
   onRefresh,
   isRefreshing = false
 }) => {
@@ -75,9 +81,9 @@ export const Header: React.FC<HeaderProps> = ({
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setNotificacoes(storage.getNotificacoes());
+    setNotificacoes(storage.getNotificacoesDoSino());
     const unsub = storage.subscribe(() => {
-      setNotificacoes([...storage.getNotificacoes()]);
+      setNotificacoes([...storage.getNotificacoesDoSino()]);
     });
 
     const handleAuthChange = () => {
@@ -197,10 +203,11 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="relative">
           <button
             onClick={() => {
+              setNotificacoes([...storage.getNotificacoesDoSino()]);
               setShowNotificationsDropdown(prev => !prev);
               setShowUserDropdown(false);
             }}
-            title="Notificações em tempo real"
+            title="Notificações de hoje e não lidas"
             className="p-2 rounded-lg text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 transition-colors relative cursor-pointer"
           >
             <Bell className="w-4 h-4" />
@@ -277,7 +284,7 @@ export const Header: React.FC<HeaderProps> = ({
               <div className="max-h-80 overflow-y-auto divide-y divide-neutral-100 dark:divide-neutral-800">
                 {notificacoes.length === 0 ? (
                   <div className="p-6 text-center text-xs text-neutral-500">
-                    Nenhuma notificação no momento.
+                    Nenhuma notificação de hoje ou não lida.
                   </div>
                 ) : (
                   notificacoes.map((notif) => (
@@ -314,9 +321,49 @@ export const Header: React.FC<HeaderProps> = ({
                   ))
                 )}
               </div>
+
+              {onOpenNotificationsArchive && (
+                <div className="px-3 py-2 border-t border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 flex items-center justify-between">
+                  <span className="text-[10px] text-neutral-500">
+                    Exibindo hoje e não lidas
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowNotificationsDropdown(false);
+                      onOpenNotificationsArchive();
+                    }}
+                    className="text-[11px] font-semibold text-orange-600 dark:text-orange-400 hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <FolderArchive size={12} />
+                    <span>Notificações do mês</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
+
+        {/* Botão dedicado para a aba Notificações do Mês (ao lado do sininho) */}
+        {onOpenNotificationsArchive && (
+          <button
+            type="button"
+            onClick={() => {
+              setShowNotificationsDropdown(false);
+              setShowUserDropdown(false);
+              onOpenNotificationsArchive();
+            }}
+            title="Notificações do Mês (Arquivo & Backup Anual)"
+            aria-label="Abrir Notificações do Mês"
+            className={`p-2 rounded-lg border transition-colors flex items-center justify-center shrink-0 cursor-pointer ${
+              activeTab === 'notificacoes'
+                ? 'bg-orange-50 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400 border-orange-300 dark:border-orange-700'
+                : 'text-neutral-600 dark:text-neutral-300 hover:text-orange-600 dark:hover:text-orange-400 bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 border-neutral-200 dark:border-neutral-800'
+            }`}
+          >
+            <FolderArchive className="w-4 h-4" />
+          </button>
+        )}
 
         {/* Alternador de Tema Claro / Escuro */}
         <button

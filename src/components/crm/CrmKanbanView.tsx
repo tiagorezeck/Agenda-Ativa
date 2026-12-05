@@ -75,9 +75,30 @@ const COLUNAS_CRM: ColunaDef[] = [
   { id: 'REUNIAO', label: '2. Reunião', cor: 'border-indigo-500' },
   { id: 'FOLLOW_UP_STAND_BY', label: '3. Follow-up / Stand By', cor: 'border-amber-500' },
   { id: 'GANHO', label: '4. Ganho', cor: 'border-emerald-500' },
-  { id: 'PERDIDO', label: '5. Perdido', cor: 'border-rose-500' },
+  { id: 'PERDIDO', label: '5. Perdido', cor: 'border-red-600' },
   { id: 'CANCELADO', label: '6. Cancelado', cor: 'border-neutral-400 dark:border-neutral-600' },
 ];
+
+const MOTIVOS_PERDA_COMUNS = [
+  {
+    id: 'momento',
+    label: 'Não tinha dinheiro',
+    categoria: 'Momento',
+    texto: 'Não tinha dinheiro (Momento)'
+  },
+  {
+    id: 'interesse',
+    label: 'Não teve interesse',
+    categoria: 'Interesse',
+    texto: 'Não teve interesse (Interesse)'
+  },
+  {
+    id: 'necessidade',
+    label: 'Já faz curso',
+    categoria: 'Necessidade',
+    texto: 'Já faz curso (Necessidade)'
+  }
+] as const;
 
 export const CrmKanbanView: React.FC = () => {
   const db = storage.getDatabase();
@@ -114,6 +135,7 @@ export const CrmKanbanView: React.FC = () => {
   const [modalNovoLeadOpen, setModalNovoLeadOpen] = useState(false);
   const [leadEmEdicaoCompleta, setLeadEmEdicaoCompleta] = useState<LeadEntity | null>(null);
   const [modalPerda, setModalPerda] = useState<{ idOportunidade: string; estagio: EstagioCrm } | null>(null);
+  const [motivosPerdaSelecionados, setMotivosPerdaSelecionados] = useState<string[]>([]);
   const [motivoPerdaInput, setMotivoPerdaInput] = useState('');
   const [modalGanho, setModalGanho] = useState<{ idOportunidade: string; estagio: EstagioCrm } | null>(null);
   const [modalFollowStand, setModalFollowStand] = useState<{
@@ -652,7 +674,8 @@ export const CrmKanbanView: React.FC = () => {
     }
 
     if (colunaDestino === 'PERDIDO') {
-      setModalPerda({ idOportunidade: draggedCardId, estagio: 'PERDIDO' });
+      const cardAlvo = crmCards.find(c => c.id_oportunidade === draggedCardId);
+      openPerdaModal(draggedCardId, cardAlvo?.motivo_perda);
       setDraggedCardId(null);
       return;
     }
@@ -711,13 +734,60 @@ export const CrmKanbanView: React.FC = () => {
     setComentarioPopover({ idOportunidade, x, y, above, pinned });
   };
 
+  const openPerdaModal = (idOportunidade: string, motivoExistente?: string) => {
+    const raw = (motivoExistente || '').trim();
+    if (!raw || raw === 'Sem motivo detalhado informado') {
+      setMotivosPerdaSelecionados([]);
+      setMotivoPerdaInput('');
+      setModalPerda({ idOportunidade, estagio: 'PERDIDO' });
+      return;
+    }
+    const selecionados: string[] = [];
+    let restante = raw;
+    for (const item of MOTIVOS_PERDA_COMUNS) {
+      if (restante.toLowerCase().includes(item.texto.toLowerCase())) {
+        selecionados.push(item.texto);
+        restante = restante.replace(new RegExp(item.texto.replace(/[()]/g, '\\$&'), 'i'), '');
+      }
+    }
+    restante = restante
+      .replace(/^[\s·—\-;,]+|[\s·—\-;,]+$/g, '')
+      .replace(/\s*[·;]\s*[·;]\s*/g, ' · ')
+      .trim();
+    setMotivosPerdaSelecionados(selecionados);
+    setMotivoPerdaInput(restante);
+    setModalPerda({ idOportunidade, estagio: 'PERDIDO' });
+  };
+
+  const toggleMotivoPerdaComum = (texto: string) => {
+    setMotivosPerdaSelecionados(prev =>
+      prev.includes(texto) ? prev.filter(item => item !== texto) : [...prev, texto]
+    );
+  };
+
   const handleConfirmarPerda = () => {
     if (!modalPerda) return;
+    const detalheLivre = motivoPerdaInput.trim();
+    const partes: string[] = [];
+    if (motivosPerdaSelecionados.length > 0) {
+      partes.push(motivosPerdaSelecionados.join(' · '));
+    }
+    if (detalheLivre) {
+      partes.push(detalheLivre);
+    }
+    const motivoFinal = partes.join(' — ') || 'Sem motivo detalhado informado';
     storage.updateCrmStage(modalPerda.idOportunidade, 'PERDIDO', {
-      motivoPerda: motivoPerdaInput.trim() || 'Sem motivo detalhado informado',
-      descricao: `Oportunidade dada como perdida. Motivo: ${motivoPerdaInput}`
+      motivoPerda: motivoFinal,
+      descricao: `Oportunidade dada como perdida. Motivo: ${motivoFinal}`
     });
+    if (cardEmEdicao && cardEmEdicao.id_oportunidade === modalPerda.idOportunidade) {
+      const atualizado = storage
+        .getDatabase()
+        .crm.find((c) => c.id_oportunidade === modalPerda.idOportunidade);
+      if (atualizado) setCardEmEdicao({ ...atualizado });
+    }
     setModalPerda(null);
+    setMotivosPerdaSelecionados([]);
     setMotivoPerdaInput('');
     setRefreshKey(k => k + 1);
   };
@@ -1094,6 +1164,8 @@ export const CrmKanbanView: React.FC = () => {
                       let cardStyle =
                         'bg-white dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-neutral-900 dark:text-neutral-100 hover:border-neutral-300 dark:hover:border-neutral-700';
 
+                      const isPerdidoCol = coluna.id === 'PERDIDO';
+
                       if (isFollowUpCol) {
                         if (subStatus === 'FOLLOW') {
                           cardStyle =
@@ -1110,9 +1182,9 @@ export const CrmKanbanView: React.FC = () => {
                           cardStyle =
                             'bg-emerald-50/80 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800/70 text-neutral-900 dark:text-emerald-100 hover:border-emerald-400 dark:hover:border-emerald-600';
                         }
-                      } else if (coluna.id === 'PERDIDO') {
+                      } else if (isPerdidoCol) {
                         cardStyle =
-                          'bg-red-50/80 dark:bg-red-950/35 border-red-200 dark:border-red-800/70 text-neutral-900 dark:text-red-100 hover:border-red-400 dark:hover:border-red-600';
+                          'bg-red-600 dark:bg-red-700 border-red-700 dark:border-red-500 text-white hover:bg-red-700 dark:hover:bg-red-600 hover:border-red-800 dark:hover:border-red-400 shadow-sm shadow-red-600/25';
                       } else if (coluna.id === 'CANCELADO') {
                         cardStyle =
                           'bg-neutral-100 dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 hover:border-neutral-400 dark:hover:border-neutral-600';
@@ -1148,7 +1220,11 @@ export const CrmKanbanView: React.FC = () => {
                               }}
                               title="Excluir card da linha de atendimento"
                               aria-label="Excluir card do Kanban"
-                              className="p-1 -mt-0.5 -mr-0.5 rounded text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60 transition-colors shrink-0 cursor-pointer"
+                              className={`p-1 -mt-0.5 -mr-0.5 rounded transition-colors shrink-0 cursor-pointer ${
+                                isPerdidoCol
+                                  ? 'text-red-100 hover:text-white hover:bg-red-800/70'
+                                  : 'text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60'
+                              }`}
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -1156,8 +1232,8 @@ export const CrmKanbanView: React.FC = () => {
 
                           {/* 2. Evento agendado + Data e Horário sempre visíveis no card */}
                           <div className="space-y-1">
-                            <div className="flex items-center gap-1.5 text-[10px] font-medium opacity-80">
-                              <Calendar className="w-3 h-3 text-orange-500 shrink-0" />
+                            <div className={`flex items-center gap-1.5 text-[10px] font-medium ${isPerdidoCol ? 'text-red-50' : 'opacity-80'}`}>
+                              <Calendar className={`w-3 h-3 shrink-0 ${isPerdidoCol ? 'text-red-100' : 'text-orange-500'}`} />
                               <span className="truncate" title={evento?.nome || card.produto_nome || ''}>
                                 {evento ? evento.nome : (card.produto_nome || 'Evento não vinculado')}
                               </span>
@@ -1237,8 +1313,12 @@ export const CrmKanbanView: React.FC = () => {
                                     <span
                                       className={`text-[11px] block break-words ${
                                         idx === 0
-                                          ? 'font-semibold text-orange-600 dark:text-orange-400'
-                                          : 'font-medium opacity-90'
+                                          ? isPerdidoCol
+                                            ? 'font-semibold text-white'
+                                            : 'font-semibold text-orange-600 dark:text-orange-400'
+                                          : isPerdidoCol
+                                            ? 'font-medium text-red-50'
+                                            : 'font-medium opacity-90'
                                       }`}
                                     >
                                       {pq.valor || 'Não informado'}
@@ -1261,7 +1341,11 @@ export const CrmKanbanView: React.FC = () => {
                               onClick={(e) => toggleExpandCard(card.id_oportunidade, e)}
                               aria-label={isCardExpanded ? 'Recolher informações' : 'Expandir informações'}
                               title={isCardExpanded ? 'Recolher informações' : 'Expandir informações'}
-                              className="p-0.5 rounded hover:bg-neutral-200/80 dark:hover:bg-neutral-800 text-neutral-500 dark:text-neutral-400 hover:text-orange-600 dark:hover:text-orange-400 transition-colors shrink-0 cursor-pointer mt-0.5"
+                              className={`p-0.5 rounded transition-colors shrink-0 cursor-pointer mt-0.5 ${
+                                isPerdidoCol
+                                  ? 'text-red-100 hover:text-white hover:bg-red-800/70'
+                                  : 'hover:bg-neutral-200/80 dark:hover:bg-neutral-800 text-neutral-500 dark:text-neutral-400 hover:text-orange-600 dark:hover:text-orange-400'
+                              }`}
                             >
                               {isCardExpanded ? (
                                 <ChevronUp className="w-3.5 h-3.5" />
@@ -1275,15 +1359,19 @@ export const CrmKanbanView: React.FC = () => {
                           {isCardExpanded && (
                             <div className="space-y-1.5 pt-1">
                               {agendamento && (
-                                <div className="px-1.5 py-1 rounded-md bg-white/80 dark:bg-neutral-900/90 border border-neutral-200/90 dark:border-neutral-800 flex items-center justify-between gap-1 text-[9.5px] font-mono opacity-80">
+                                <div className={`px-1.5 py-1 rounded-md border flex items-center justify-between gap-1 text-[9.5px] font-mono ${
+                                  isPerdidoCol
+                                    ? 'bg-red-800/70 border-red-400/40 text-red-50'
+                                    : 'bg-white/80 dark:bg-neutral-900/90 border-neutral-200/90 dark:border-neutral-800 opacity-80'
+                                }`}>
                                   <span>Protocolo:</span>
                                   <span className="truncate font-semibold">{agendamento.protocolo}</span>
                                 </div>
                               )}
 
                               {escolaLocal && (
-                                <p className="text-[10px] opacity-80 leading-snug break-words flex items-start gap-1">
-                                  <MapPin className="w-3 h-3 text-orange-500 shrink-0 mt-0.5" />
+                                <p className={`text-[10px] leading-snug break-words flex items-start gap-1 ${isPerdidoCol ? 'text-red-50' : 'opacity-80'}`}>
+                                  <MapPin className={`w-3 h-3 shrink-0 mt-0.5 ${isPerdidoCol ? 'text-red-100' : 'text-orange-500'}`} />
                                   <span>
                                     {evento?.label_local ? `${evento.label_local}: ` : 'Local: '}
                                     <strong>{escolaLocal}</strong>
@@ -1292,7 +1380,7 @@ export const CrmKanbanView: React.FC = () => {
                               )}
 
                               {card.produto_nome && (
-                                <p className="text-[10px] text-neutral-500 dark:text-neutral-400 truncate">
+                                <p className={`text-[10px] truncate ${isPerdidoCol ? 'text-red-100' : 'text-neutral-500 dark:text-neutral-400'}`}>
                                   Produto: {card.produto_nome}
                                   {card.produto_parcelas && card.produto_parcelas > 1 && card.produto_valor_mensal
                                     ? ` · ${card.produto_parcelas}x ${formatarMoedaBRL(card.produto_valor_mensal)}`
@@ -1302,11 +1390,11 @@ export const CrmKanbanView: React.FC = () => {
 
                               {/* Valor e Responsável */}
                               <div className="flex items-center justify-between text-[11px] pt-1 border-t border-current/10 opacity-90">
-                                <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                <span className={`font-mono font-bold tabular-nums ${isPerdidoCol ? 'text-white' : 'text-emerald-600 dark:text-emerald-400'}`}>
                                   {formatarMoedaBRL(card.valor_fechado || card.valor_estimado)}
                                 </span>
 
-                                <span className="text-[10px] opacity-70 truncate max-w-[70px]">
+                                <span className={`text-[10px] truncate max-w-[70px] ${isPerdidoCol ? 'text-red-100' : 'opacity-70'}`}>
                                   {resp?.nome ? resp.nome.split(' ')[0] : 'Admin'}
                                 </span>
                               </div>
@@ -1320,6 +1408,39 @@ export const CrmKanbanView: React.FC = () => {
                               )}
                             </div>
                           )}
+
+                          {/* Motivo da Perda sempre visível no card de Perdido */}
+                          {isPerdidoCol && (() => {
+                            const motivoSalvo = card.motivo_perda?.trim();
+                            return (
+                              <div className="pt-1 border-t border-white/20">
+                                <div
+                                  className="px-2 py-1.5 rounded-md bg-red-900/60 border border-red-300/35 space-y-0.5"
+                                  title={motivoSalvo || 'Sem motivo detalhado informado'}
+                                >
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span className="inline-flex items-center gap-1 text-[9.5px] font-bold uppercase tracking-wide text-red-100">
+                                      <AlertOctagon className="w-3 h-3 shrink-0" />
+                                      <span>Motivo da perda</span>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        openPerdaModal(card.id_oportunidade, card.motivo_perda);
+                                      }}
+                                      className="text-[9.5px] font-semibold text-red-100 hover:text-white underline cursor-pointer shrink-0"
+                                    >
+                                      {motivoSalvo ? 'Editar' : 'Informar'}
+                                    </button>
+                                  </div>
+                                  <p className="text-[10.5px] font-medium text-white leading-snug break-words line-clamp-3">
+                                    {motivoSalvo || 'Sem motivo informado'}
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          })()}
 
                           {/* Botões Follow-up / Stand By + ícone de comentário (hover ou clique) */}
                           {isFollowUpCol && (() => {
@@ -1559,37 +1680,101 @@ export const CrmKanbanView: React.FC = () => {
 
       {/* Modal 2: Confirmação de Perda Obrigatória */}
       {modalPerda && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-sm">
-          <div className="bg-white dark:bg-neutral-900 border border-rose-200 dark:border-rose-900/60 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl text-neutral-900 dark:text-neutral-100">
-            <div className="flex items-center gap-2 text-rose-500">
-              <AlertOctagon className="w-5 h-5" />
-              <h3 className="text-sm font-bold">Registrar Motivo da Perda</h3>
+        <div className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-black/65 dark:bg-black/80 backdrop-blur-sm">
+          <div className="bg-white dark:bg-neutral-900 border-2 border-red-500/70 dark:border-red-600/70 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl text-neutral-900 dark:text-neutral-100">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-red-600 dark:text-red-400">
+                <AlertOctagon className="w-5 h-5" />
+                <h3 className="text-sm font-bold">Registrar Motivo da Perda</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalPerda(null);
+                  setMotivosPerdaSelecionados([]);
+                  setMotivoPerdaInput('');
+                }}
+                aria-label="Fechar modal"
+                className="p-1 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
             <p className="text-xs text-neutral-500 dark:text-neutral-400">
-              Para preservar a rastreabilidade do CRM, informe por que esta oportunidade não avançou.
+              Selecione um ou mais motivos comuns abaixo ou descreva o que aconteceu para manter o histórico no card.
             </p>
 
-            <textarea
-              rows={3}
-              required
-              value={motivoPerdaInput}
-              onChange={(e) => setMotivoPerdaInput(e.target.value)}
-              placeholder="Ex: Preço fora do orçamento, optou pelo concorrente ou sem timing no momento."
-              className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-rose-500"
-            />
+            {/* Botões de motivos mais comuns */}
+            <div className="space-y-1.5">
+              <span className="text-[10.5px] font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400 block">
+                Motivos mais comuns
+              </span>
+              <div className="grid grid-cols-1 gap-2">
+                {MOTIVOS_PERDA_COMUNS.map((item) => {
+                  const ativo = motivosPerdaSelecionados.includes(item.texto);
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => toggleMotivoPerdaComum(item.texto)}
+                      className={`w-full px-3 py-2.5 rounded-xl border text-left transition-all flex items-center justify-between gap-2 cursor-pointer ${
+                        ativo
+                          ? 'bg-red-600 border-red-700 text-white shadow-sm shadow-red-600/25'
+                          : 'bg-neutral-50 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800 text-neutral-800 dark:text-neutral-200 hover:border-red-400 dark:hover:border-red-600 hover:bg-red-50/70 dark:hover:bg-red-950/30'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <CheckCircle2
+                          className={`w-4 h-4 shrink-0 ${
+                            ativo ? 'text-white' : 'text-neutral-300 dark:text-neutral-600'
+                          }`}
+                        />
+                        <span className="text-xs font-semibold truncate">{item.label}</span>
+                      </div>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md shrink-0 ${
+                          ativo
+                            ? 'bg-red-800/70 text-red-50'
+                            : 'bg-red-100 dark:bg-red-950/70 text-red-700 dark:text-red-300'
+                        }`}
+                      >
+                        {item.categoria}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[10.5px] font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400 block">
+                Observação adicional (opcional)
+              </label>
+              <textarea
+                rows={3}
+                value={motivoPerdaInput}
+                onChange={(e) => setMotivoPerdaInput(e.target.value)}
+                placeholder="Ex: Pediu para retomar contato em março, optou por outra escola, etc."
+                className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-red-500"
+              />
+            </div>
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-200 dark:border-neutral-800">
               <button
                 type="button"
-                onClick={() => setModalPerda(null)}
-                className="px-3 py-2 bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded-lg text-xs"
+                onClick={() => {
+                  setModalPerda(null);
+                  setMotivosPerdaSelecionados([]);
+                  setMotivoPerdaInput('');
+                }}
+                className="px-3 py-2 bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded-lg text-xs cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="button"
                 onClick={handleConfirmarPerda}
-                className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white font-semibold rounded-lg text-xs"
+                className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-lg text-xs cursor-pointer shadow-sm"
               >
                 Confirmar Perda
               </button>
@@ -2329,6 +2514,28 @@ export const CrmKanbanView: React.FC = () => {
                   </div>
                 );
               })()}
+
+              {/* Motivo da Perda (para cards em Perdido) */}
+              {cardEmEdicao.estagio === 'PERDIDO' && (
+                <div className="p-3.5 rounded-xl bg-red-600 dark:bg-red-700 border border-red-700 dark:border-red-500 text-white space-y-1.5 shadow-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-red-100">
+                      <AlertOctagon className="w-4 h-4 shrink-0" />
+                      <span>Oportunidade Perdida · Motivo</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => openPerdaModal(cardEmEdicao.id_oportunidade, cardEmEdicao.motivo_perda)}
+                      className="px-2.5 py-1 rounded-lg bg-red-800/75 hover:bg-red-900 text-[11px] font-semibold text-white transition-colors cursor-pointer"
+                    >
+                      {cardEmEdicao.motivo_perda?.trim() ? 'Editar motivo' : 'Informar motivo'}
+                    </button>
+                  </div>
+                  <p className="text-xs font-medium text-white whitespace-pre-wrap break-words leading-relaxed">
+                    {cardEmEdicao.motivo_perda?.trim() || 'Sem motivo detalhado informado.'}
+                  </p>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl text-xs">
                 <div>

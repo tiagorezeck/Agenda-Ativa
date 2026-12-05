@@ -839,8 +839,8 @@ function pushUniqueNotification_(db, notifObj) {
   if (!db || !notifObj) return;
   db.notificacoes = Array.isArray(db.notificacoes) ? db.notificacoes : [];
   db.notificacoes.unshift(notifObj);
-  if (db.notificacoes.length > 50) {
-    db.notificacoes = db.notificacoes.slice(0, 50);
+  if (db.notificacoes.length > 2000) {
+    db.notificacoes = db.notificacoes.slice(0, 2000);
   }
 }
 
@@ -3109,8 +3109,8 @@ function reconcileDatabaseIntegrityOnServer_(db) {
       return ta > tb ? -1 : (ta < tb ? 1 : 0);
     });
   }
-  if (db.notificacoes.length > 50) {
-    db.notificacoes = db.notificacoes.slice(0, 50);
+  if (db.notificacoes.length > 2000) {
+    db.notificacoes = db.notificacoes.slice(0, 2000);
     mutated = true;
   }
 
@@ -3597,7 +3597,7 @@ function mergeDatabaseObjects(existing, incoming, syncMeta) {
   result.crm = mergeArrayPreservingConcurrent_(existing.crm, result.crm, "id_oportunidade", knownCrm, deletedCrm);
   result.respostas = mergeArrayPreservingConcurrent_(existing.respostas, result.respostas, "id_resposta", knownRsp, {});
   result.historico_crm = mergeArrayPreservingConcurrent_(existing.historico_crm, result.historico_crm, "id_historico", {}, {});
-  result.notificacoes = mergeArrayPreservingConcurrent_(existing.notificacoes, result.notificacoes, "id_notificacao", knownNotif, {}).slice(0, 50);
+  result.notificacoes = mergeArrayPreservingConcurrent_(existing.notificacoes, result.notificacoes, "id_notificacao", knownNotif, {}).slice(0, 2000);
   return result;
 }
 

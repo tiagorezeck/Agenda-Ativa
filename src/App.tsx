@@ -18,6 +18,7 @@ import { EngsegTwoFactorGate } from './components/security/EngsegTwoFactorGate';
 import { LoginLandingView } from './components/security/LoginLandingView';
 import { GoalsView } from './components/goals/GoalsView';
 import { InternalPublicPageView } from './components/protocols/InternalPublicPageView';
+import { NotificationsArchiveView } from './components/notifications/NotificationsArchiveView';
 import { storage } from './services/storageService';
 import {
   applyDriveOverrideFromLocation,
@@ -51,6 +52,7 @@ export default function App() {
   useEffect(() => {
     const canViewTab = (tab: ActiveTab): boolean => {
       const usr = getLoggedInUser();
+      if (tab === 'notificacoes') return true;
       if (tab === 'pagina_publica_interna') {
         return podeAcessarModulo(usr, 'eventos') || podeAcessarModulo(usr, 'leads');
       }
@@ -376,6 +378,7 @@ export default function App() {
           onOpenPublic={handleOpenPublicGeneral}
           onLogout={() => setIsLoggedIn(false)}
           onOpenProfile={() => setActiveTab('config_usuarios')}
+          onOpenNotificationsArchive={() => setActiveTab('notificacoes')}
           onRefresh={handleRefresh}
           isRefreshing={isRefreshing}
         />
@@ -451,6 +454,13 @@ export default function App() {
 
           {activeTab === 'pagina_publica_interna' && (
             <InternalPublicPageView key="pagina_publica_interna" />
+          )}
+
+          {activeTab === 'notificacoes' && (
+            <NotificationsArchiveView
+              key="notificacoes"
+              onBack={() => setActiveTab('dashboard')}
+            />
           )}
 
           {activeTab === 'config_empresa' && podeAcessarConfigEmpresa(getLoggedInUser()) && (

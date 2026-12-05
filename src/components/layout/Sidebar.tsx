@@ -42,6 +42,7 @@ export type ActiveTab =
   | 'metas'
   | 'qrcode'
   | 'pagina_publica_interna'
+  | 'notificacoes'
   | 'config_empresa'
   | 'config_banco'
   | 'config_usuarios'

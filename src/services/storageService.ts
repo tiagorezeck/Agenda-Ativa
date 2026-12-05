@@ -17,6 +17,7 @@ import {
   TarefaEntity,
   LogEntity,
   NotificacaoEntity,
+  NotificacaoBackupAnual,
   MetaEntity,
   UsuarioEntity,
   PerfilUsuario,
@@ -43,6 +44,13 @@ import {
 } from '../utils/protocol';
 import { getEventoCustosResumo } from '../utils/produtoCustos';
 import {
+  NOTIFICACOES_BACKUP_FOLDER,
+  buildResumoPorMes,
+  getNotificationYearMonth,
+  isNotificationVisibleInBell,
+  mergeNotificacoesArquivo
+} from '../components/notifications/notificationArchiveHelpers';
+import {
   DIAS_SEMANA_MAP,
   formatarDataBR,
   gerarCodigoAleatorio,
@@ -59,6 +67,7 @@ import {
   executeDriveRequest,
   fetchFromGoogleDrive,
   fetchPublicBookingFromGoogleDrive,
+  getActiveDriveIdentifier,
   getDriveConfig,
   hydrateRuntimeConfig,
   isCloudActive,
@@ -160,6 +169,8 @@ export function createCleanDatabase(): SheetDatabase {
     tarefas: [],
     logs: [],
     notificacoes: [],
+    notificacoes_arquivo: [],
+    notificacoes_backups: [],
     metas: []
   };
 }
@@ -513,6 +524,15 @@ class StorageService {
     dbObj.historico_crm = Array.isArray(dbObj.historico_crm) ? dbObj.historico_crm : [];
     dbObj.logs = Array.isArray(dbObj.logs) ? dbObj.logs : [];
     dbObj.notificacoes = Array.isArray(dbObj.notificacoes) ? dbObj.notificacoes : [];
+    dbObj.notificacoes_arquivo = mergeNotificacoesArquivo(
+      this.readLocalNotificacoesArquivo(),
+      dbObj.notificacoes_arquivo,
+      dbObj.notificacoes
+    );
+    dbObj.notificacoes_backups = this.mergeBackupsList(
+      this.readLocalNotificacoesBackups(),
+      dbObj.notificacoes_backups
+    );
 
     for (const cmp of dbObj.campos_formulario) {
       if (!cmp) continue;
@@ -1002,9 +1022,14 @@ class StorageService {
           dbObj.notificacoes.sort((a, b) =>
             String(b.criado_em || '').localeCompare(String(a.criado_em || ''))
           );
-          if (dbObj.notificacoes.length > 50) {
-            dbObj.notificacoes = dbObj.notificacoes.slice(0, 50);
+          if (dbObj.notificacoes.length > 500) {
+            dbObj.notificacoes = dbObj.notificacoes.slice(0, 500);
           }
+          dbObj.notificacoes_arquivo = mergeNotificacoesArquivo(
+            dbObj.notificacoes_arquivo,
+            dbObj.notificacoes
+          );
+          this.writeLocalNotificacoesArquivo(dbObj.notificacoes_arquivo);
         }
       }
     }
@@ -1052,6 +1077,17 @@ class StorageService {
       tarefas: Array.isArray(newDb.tarefas) ? newDb.tarefas : [],
       logs: Array.isArray(newDb.logs) ? newDb.logs : [],
       notificacoes: Array.isArray(newDb.notificacoes) ? newDb.notificacoes : [],
+      notificacoes_arquivo: mergeNotificacoesArquivo(
+        this.readLocalNotificacoesArquivo(),
+        this.db?.notificacoes_arquivo,
+        newDb.notificacoes_arquivo,
+        newDb.notificacoes
+      ),
+      notificacoes_backups: this.mergeBackupsList(
+        this.readLocalNotificacoesBackups(),
+        this.db?.notificacoes_backups,
+        newDb.notificacoes_backups
+      ),
       metas: Array.isArray(newDb.metas) ? newDb.metas : []
     };
 
@@ -4961,6 +4997,81 @@ class StorageService {
     this.salvar(this.db);
   }
 
+  private getNotifArchiveStorageKey(): string {
+    const driveId = (getActiveDriveIdentifier() || 'local').replace(/[^a-zA-Z0-9_-]/g, '_');
+    return `AGENDA_ATIVA_NOTIF_ARQUIVO_${driveId}`;
+  }
+
+  private getNotifBackupsStorageKey(): string {
+    const driveId = (getActiveDriveIdentifier() || 'local').replace(/[^a-zA-Z0-9_-]/g, '_');
+    return `AGENDA_ATIVA_NOTIF_BACKUPS_${driveId}`;
+  }
+
+  private readLocalNotificacoesArquivo(): NotificacaoEntity[] {
+    try {
+      const raw = localStorage.getItem(this.getNotifArchiveStorageKey());
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private writeLocalNotificacoesArquivo(lista: NotificacaoEntity[]): void {
+    try {
+      localStorage.setItem(this.getNotifArchiveStorageKey(), JSON.stringify(lista || []));
+    } catch {
+      // ignora quota de localStorage
+    }
+  }
+
+  private readLocalNotificacoesBackups(): NotificacaoBackupAnual[] {
+    try {
+      const raw = localStorage.getItem(this.getNotifBackupsStorageKey());
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private writeLocalNotificacoesBackups(lista: NotificacaoBackupAnual[]): void {
+    try {
+      localStorage.setItem(this.getNotifBackupsStorageKey(), JSON.stringify(lista || []));
+    } catch {
+      // ignora quota de localStorage
+    }
+  }
+
+  private mergeBackupsList(
+    ...listas: Array<NotificacaoBackupAnual[] | undefined | null>
+  ): NotificacaoBackupAnual[] {
+    const map = new Map<string, NotificacaoBackupAnual>();
+    for (const lista of listas) {
+      if (!Array.isArray(lista)) continue;
+      for (const b of lista) {
+        if (!b || !b.id_backup) continue;
+        map.set(b.id_backup, b);
+      }
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      String(b.criado_em || '').localeCompare(String(a.criado_em || ''))
+    );
+  }
+
+  private syncNotificacaoIntoArquivo(notif?: NotificacaoEntity): void {
+    const merged = mergeNotificacoesArquivo(
+      this.readLocalNotificacoesArquivo(),
+      this.db.notificacoes_arquivo,
+      this.db.notificacoes,
+      notif ? [notif] : undefined
+    );
+    this.db.notificacoes_arquivo = merged;
+    this.writeLocalNotificacoesArquivo(merged);
+  }
+
   public getNotificacoes(): NotificacaoEntity[] {
     if (!this.db.notificacoes) {
       this.db.notificacoes = [
@@ -4977,18 +5088,146 @@ class StorageService {
     return this.db.notificacoes;
   }
 
+  /**
+   * Notificações visíveis no sininho do topo:
+   * Apenas as do dia atual (America/Sao_Paulo) e as que ainda não foram lidas.
+   */
+  public getNotificacoesDoSino(): NotificacaoEntity[] {
+    return this.getNotificacoes().filter((n) => isNotificationVisibleInBell(n));
+  }
+
+  /**
+   * Histórico completo fixado de notificações (todas que apareceram, organizáveis por mês/ano).
+   */
+  public getNotificacoesArquivoAnual(): NotificacaoEntity[] {
+    const merged = mergeNotificacoesArquivo(
+      this.readLocalNotificacoesArquivo(),
+      this.db.notificacoes_arquivo,
+      this.db.notificacoes
+    );
+    if (merged.length !== (this.db.notificacoes_arquivo?.length || 0)) {
+      this.db.notificacoes_arquivo = merged;
+      this.writeLocalNotificacoesArquivo(merged);
+    }
+    return merged;
+  }
+
+  public getBackupsNotificacoes(): NotificacaoBackupAnual[] {
+    const merged = this.mergeBackupsList(
+      this.readLocalNotificacoesBackups(),
+      this.db.notificacoes_backups
+    );
+    this.db.notificacoes_backups = merged;
+    return merged;
+  }
+
+  /**
+   * Salva um backup completo das notificações de um ano na pasta de backups.
+   * Quando zerarAnoAposBackup=true, remove as notificações daquele ano para iniciar o novo ano do zero.
+   */
+  public salvarBackupAnualNotificacoes(
+    ano: number,
+    zerarAnoAposBackup: boolean = false
+  ): NotificacaoBackupAnual {
+    const todas = this.getNotificacoesArquivoAnual();
+    const doAno = todas.filter((n) => getNotificationYearMonth(n.criado_em).ano === ano);
+    const nowIso = new Date().toISOString();
+
+    const backup: NotificacaoBackupAnual = {
+      id_backup: `BKP-NTF-${ano}-${gerarCodigoAleatorio(4)}`,
+      ano,
+      pasta: NOTIFICACOES_BACKUP_FOLDER,
+      criado_em: nowIso,
+      total_notificacoes: doAno.length,
+      resumo_por_mes: buildResumoPorMes(doAno),
+      notificacoes: doAno.map((n) => ({ ...n }))
+    };
+
+    const backupsAtualizados = this.mergeBackupsList(
+      this.readLocalNotificacoesBackups(),
+      this.db.notificacoes_backups,
+      [backup]
+    );
+    this.db.notificacoes_backups = backupsAtualizados;
+    this.writeLocalNotificacoesBackups(backupsAtualizados);
+
+    if (zerarAnoAposBackup) {
+      const restantesArquivo = todas.filter(
+        (n) => getNotificationYearMonth(n.criado_em).ano !== ano
+      );
+      this.db.notificacoes_arquivo = restantesArquivo;
+      this.writeLocalNotificacoesArquivo(restantesArquivo);
+
+      this.db.notificacoes = (this.db.notificacoes || []).filter(
+        (n) => getNotificationYearMonth(n.criado_em).ano !== ano
+      );
+      this.log(
+        'INFO',
+        'NOTIF_YEAR_RESET',
+        `Backup anual ${ano} salvo (${doAno.length} notificações) e histórico do ano reiniciado do zero.`
+      );
+    } else {
+      this.log(
+        'INFO',
+        'NOTIF_YEAR_BACKUP',
+        `Backup anual de notificações ${ano} salvo (${doAno.length} registros) na pasta ${NOTIFICACOES_BACKUP_FOLDER}.`
+      );
+    }
+
+    this.salvar(this.db);
+    return backup;
+  }
+
+  public excluirBackupNotificacoes(idBackup: string): void {
+    const atual = this.getBackupsNotificacoes().filter((b) => b.id_backup !== idBackup);
+    this.db.notificacoes_backups = atual;
+    this.writeLocalNotificacoesBackups(atual);
+    this.salvar(this.db);
+  }
+
   public marcarNotificacaoLida(idNotificacao: string) {
     if (!this.db.notificacoes) return;
+    const nowIso = new Date().toISOString();
+    let changed = false;
     const n = this.db.notificacoes.find(x => x.id_notificacao === idNotificacao);
-    if (n) {
+    if (n && !n.lida) {
       n.lida = true;
+      n.lida_em = nowIso;
+      changed = true;
+    }
+    const arq = this.getNotificacoesArquivoAnual();
+    const na = arq.find(x => x.id_notificacao === idNotificacao);
+    if (na && !na.lida) {
+      na.lida = true;
+      na.lida_em = nowIso;
+      this.db.notificacoes_arquivo = arq;
+      this.writeLocalNotificacoesArquivo(arq);
+      changed = true;
+    }
+    if (changed) {
       this.salvar(this.db);
     }
   }
 
   public marcarTodasNotificacoesLidas() {
-    if (!this.db.notificacoes) return;
-    this.db.notificacoes.forEach(n => { n.lida = true; });
+    const nowIso = new Date().toISOString();
+    if (this.db.notificacoes) {
+      this.db.notificacoes.forEach(n => {
+        if (!n.lida) {
+          n.lida = true;
+          n.lida_em = nowIso;
+        }
+      });
+    }
+    const arq = this.getNotificacoesArquivoAnual();
+    arq.forEach(n => {
+      if (!n.lida) {
+        n.lida = true;
+        n.lida_em = nowIso;
+      }
+    });
+    this.db.notificacoes_arquivo = arq;
+    this.writeLocalNotificacoesArquivo(arq);
     this.salvar(this.db);
   }
 
@@ -4999,17 +5238,19 @@ class StorageService {
     skipAutoSync: boolean = false
   ) {
     if (!this.db.notificacoes) this.db.notificacoes = [];
-    this.db.notificacoes.unshift({
+    const nova: NotificacaoEntity = {
       id_notificacao: `NOT-${gerarCodigoAleatorio(6)}`,
       tipo,
       titulo,
       mensagem,
       lida: false,
       criado_em: new Date().toISOString()
-    });
-    if (this.db.notificacoes.length > 50) {
-      this.db.notificacoes = this.db.notificacoes.slice(0, 50);
+    };
+    this.db.notificacoes.unshift(nova);
+    if (this.db.notificacoes.length > 500) {
+      this.db.notificacoes = this.db.notificacoes.slice(0, 500);
     }
+    this.syncNotificacaoIntoArquivo(nova);
     this.salvar(this.db, skipAutoSync || this.isPublicPayloadBlockedFromSave());
   }
 

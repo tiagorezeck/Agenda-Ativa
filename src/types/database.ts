@@ -52,7 +52,18 @@ export interface NotificacaoEntity {
   titulo: string;
   mensagem: string;
   lida: boolean;
+  lida_em?: string;
   criado_em: string;
+}
+
+export interface NotificacaoBackupAnual {
+  id_backup: string;
+  ano: number;
+  pasta: string;
+  criado_em: string;
+  total_notificacoes: number;
+  resumo_por_mes: Record<string, number>;
+  notificacoes: NotificacaoEntity[];
 }
 
 export type StatusEvento = 'PUBLICADO' | 'PAUSADO' | 'ENCERRADO' | 'RASCUNHO';
@@ -342,6 +353,8 @@ export interface SheetDatabase {
   tarefas: TarefaEntity[];
   logs: LogEntity[];
   notificacoes: NotificacaoEntity[];
+  notificacoes_arquivo?: NotificacaoEntity[];
+  notificacoes_backups?: NotificacaoBackupAnual[];
   metas: MetaEntity[];
 }
 
