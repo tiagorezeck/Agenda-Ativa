@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import {
   EventoEntity,
+  EventoCustoAdicional,
   HorarioEntity,
   CampoFormularioEntity,
   TipoCampoFormulario,
@@ -108,13 +109,64 @@ export const EventModal: React.FC<EventModalProps> = ({
       ? eventoParaEditar.produto_parcelas
       : 1
   );
+  const [matriculaIsenta, setMatriculaIsenta] = useState<boolean>(() => {
+    if (eventoParaEditar?.produto_matricula_isenta !== undefined) {
+      return Boolean(eventoParaEditar.produto_matricula_isenta);
+    }
+    return (Number(eventoParaEditar?.produto_matricula_valor) || 0) <= 0;
+  });
+  const [matriculaValor, setMatriculaValor] = useState<string>(() => {
+    const val = Number(eventoParaEditar?.produto_matricula_valor) || 0;
+    return val > 0 ? String(val) : '';
+  });
+  const [outrosCustos, setOutrosCustos] = useState<Array<{ id: string; nome: string; valor: string }>>(() => {
+    if (!Array.isArray(eventoParaEditar?.produto_outros_custos)) return [];
+    return eventoParaEditar.produto_outros_custos.map((c, idx) => ({
+      id: c.id || `CST-${idx + 1}`,
+      nome: c.nome || '',
+      valor: Number(c.valor) > 0 ? String(c.valor) : ''
+    }));
+  });
   const [exibirProdutoPublico, setExibirProdutoPublico] = useState<boolean>(
     eventoParaEditar?.exibir_produto_publico ?? false
   );
 
   const valorMensalNum = Math.max(0, Number(String(produtoValorMensal).replace(',', '.')) || 0);
   const parcelasNum = Math.max(1, Math.floor(Number(produtoParcelas) || 1));
-  const valorTotalCalculado = Number((valorMensalNum * parcelasNum).toFixed(2));
+  const parcelasTotalCalculado = Number((valorMensalNum * parcelasNum).toFixed(2));
+  const matriculaValorNum = matriculaIsenta
+    ? 0
+    : Number(Math.max(0, Number(String(matriculaValor).replace(',', '.')) || 0).toFixed(2));
+  const outrosCustosNormalizados: EventoCustoAdicional[] = outrosCustos
+    .map((c) => ({
+      id: c.id,
+      nome: c.nome.trim(),
+      valor: Number(Math.max(0, Number(String(c.valor).replace(',', '.')) || 0).toFixed(2))
+    }))
+    .filter((c) => c.nome.length > 0 || c.valor > 0);
+  const outrosCustosTotalCalculado = Number(
+    outrosCustosNormalizados.reduce((acc, c) => acc + c.valor, 0).toFixed(2)
+  );
+  const valorTotalCalculado = Number(
+    (matriculaValorNum + parcelasTotalCalculado + outrosCustosTotalCalculado).toFixed(2)
+  );
+
+  const handleAdicionarOutroCusto = (nomeSugerido: string = '') => {
+    setOutrosCustos((prev) => [
+      ...prev,
+      { id: `CST-${gerarCodigoAleatorio(4)}`, nome: nomeSugerido, valor: '' }
+    ]);
+  };
+
+  const handleAtualizarOutroCusto = (id: string, campo: 'nome' | 'valor', val: string) => {
+    setOutrosCustos((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, [campo]: val } : item))
+    );
+  };
+
+  const handleRemoverOutroCusto = (id: string) => {
+    setOutrosCustos((prev) => prev.filter((item) => item.id !== id));
+  };
 
   const [labelLocal, setLabelLocal] = useState<string>(
     eventoParaEditar?.label_local?.trim() || 'Bairro / Escola / Local'
@@ -702,6 +754,9 @@ export const EventModal: React.FC<EventModalProps> = ({
       produto_nome: produtoNome.trim() || undefined,
       produto_valor_mensal: valorMensalNum,
       produto_parcelas: parcelasNum,
+      produto_matricula_isenta: matriculaIsenta || matriculaValorNum <= 0,
+      produto_matricula_valor: matriculaIsenta ? 0 : matriculaValorNum,
+      produto_outros_custos: outrosCustosNormalizados,
       produto_valor: valorTotalCalculado,
       exibir_produto_publico: exibirProdutoPublico,
       solicitar_local: true,
@@ -1056,9 +1111,7 @@ export const EventModal: React.FC<EventModalProps> = ({
                     </div>
                     {valorTotalCalculado > 0 && (
                       <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                        {parcelasNum > 1
-                          ? `${parcelasNum}x de ${formatarMoedaBRL(valorMensalNum)} = Total ${formatarMoedaBRL(valorTotalCalculado)}`
-                          : `Valor Final: ${formatarMoedaBRL(valorTotalCalculado)}`}
+                        Total: {formatarMoedaBRL(valorTotalCalculado)}
                       </span>
                     )}
                   </div>
@@ -1110,10 +1163,179 @@ export const EventModal: React.FC<EventModalProps> = ({
                       <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
                         Valor Final
                       </label>
-                      <div className="w-full px-2.5 py-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 rounded-lg text-sm font-mono font-bold text-emerald-700 dark:text-emerald-300 truncate">
+                      <div
+                        title="Matrícula + Total de Parcelas + Outros Custos"
+                        className="w-full px-2.5 py-2 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 rounded-lg text-sm font-mono font-bold text-emerald-700 dark:text-emerald-300 truncate"
+                      >
                         {formatarMoedaBRL(valorTotalCalculado)}
                       </div>
                     </div>
+                  </div>
+
+                  {/* Matrícula (Padrão) + Outros Custos */}
+                  <div className="p-3.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-3">
+                    {/* Linha Padrão: Matrícula */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                          Matrícula
+                        </span>
+                        <div className="inline-flex rounded-lg border border-neutral-300 dark:border-neutral-700 overflow-hidden text-[11px] font-semibold">
+                          <button
+                            type="button"
+                            onClick={() => setMatriculaIsenta(false)}
+                            className={`px-2.5 py-1 transition-colors cursor-pointer ${
+                              !matriculaIsenta
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                            }`}
+                          >
+                            Tem matrícula
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setMatriculaIsenta(true)}
+                            className={`px-2.5 py-1 border-l border-neutral-300 dark:border-neutral-700 transition-colors cursor-pointer ${
+                              matriculaIsenta
+                                ? 'bg-neutral-800 dark:bg-neutral-200 text-white dark:text-neutral-900'
+                                : 'bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                            }`}
+                          >
+                            Isento
+                          </button>
+                        </div>
+                      </div>
+
+                      {matriculaIsenta ? (
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-neutral-200/80 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 text-xs font-semibold font-mono">
+                          ISENTO (R$ 0,00)
+                        </span>
+                      ) : (
+                        <div className="flex items-center gap-2">
+                          <label className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 whitespace-nowrap">
+                            Valor (R$):
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={matriculaValor}
+                            onChange={(e) => setMatriculaValor(e.target.value)}
+                            placeholder="150.00"
+                            className="w-32 px-2.5 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white font-mono focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Outros Custos (Material, Certificação, etc.) */}
+                    <div className="pt-3 border-t border-neutral-200 dark:border-neutral-800 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
+                          Outros Custos <span className="font-normal text-neutral-400">(opcional)</span>
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {['Material', 'Certificação', 'Uniforme'].map((sug) => (
+                            <button
+                              key={sug}
+                              type="button"
+                              onClick={() => handleAdicionarOutroCusto(sug)}
+                              className="px-2 py-0.5 rounded-md bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 hover:border-orange-400 text-[10px] font-medium text-neutral-600 dark:text-neutral-300 cursor-pointer transition-colors"
+                            >
+                              + {sug}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => handleAdicionarOutroCusto('')}
+                            className="px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 dark:bg-orange-950/40 dark:hover:bg-orange-900/50 border border-orange-200 dark:border-orange-800 text-orange-700 dark:text-orange-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Adicionar custo</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {outrosCustos.length > 0 && (
+                        <div className="space-y-2">
+                          {outrosCustos.map((custo) => (
+                            <div
+                              key={custo.id}
+                              className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
+                            >
+                              <input
+                                type="text"
+                                value={custo.nome}
+                                onChange={(e) =>
+                                  handleAtualizarOutroCusto(custo.id, 'nome', e.target.value)
+                                }
+                                placeholder="Ex: Material didático, Certificação..."
+                                className="flex-1 px-2.5 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                              />
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step="0.01"
+                                  value={custo.valor}
+                                  onChange={(e) =>
+                                    handleAtualizarOutroCusto(custo.id, 'valor', e.target.value)
+                                  }
+                                  placeholder="Valor (R$)"
+                                  className="w-32 px-2.5 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs text-neutral-900 dark:text-white font-mono focus:outline-none focus:border-orange-500"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoverOutroCusto(custo.id)}
+                                  title="Remover custo"
+                                  aria-label="Remover custo"
+                                  className="p-1.5 text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-lg cursor-pointer transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Resumo da fórmula */}
+                    {valorTotalCalculado > 0 && (
+                      <div className="pt-2.5 border-t border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                        <div className="flex flex-wrap items-center gap-1.5 text-neutral-600 dark:text-neutral-300">
+                          <span>
+                            Matrícula:{' '}
+                            <strong className="text-neutral-900 dark:text-white">
+                              {matriculaIsenta || matriculaValorNum <= 0
+                                ? 'Isento'
+                                : formatarMoedaBRL(matriculaValorNum)}
+                            </strong>
+                          </span>
+                          <span className="text-neutral-400">+</span>
+                          <span>
+                            Parcelas ({parcelasNum}x {formatarMoedaBRL(valorMensalNum)}):{' '}
+                            <strong className="text-neutral-900 dark:text-white">
+                              {formatarMoedaBRL(parcelasTotalCalculado)}
+                            </strong>
+                          </span>
+                          {outrosCustosTotalCalculado > 0 && (
+                            <>
+                              <span className="text-neutral-400">+</span>
+                              <span>
+                                Outros custos:{' '}
+                                <strong className="text-neutral-900 dark:text-white">
+                                  {formatarMoedaBRL(outrosCustosTotalCalculado)}
+                                </strong>
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        <span className="font-bold text-emerald-700 dark:text-emerald-400">
+                          = {formatarMoedaBRL(valorTotalCalculado)}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-emerald-50/60 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/40 rounded-xl">

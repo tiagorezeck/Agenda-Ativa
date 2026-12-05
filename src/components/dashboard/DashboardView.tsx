@@ -8,6 +8,11 @@ import {
   obterDiaSemanaAbrev
 } from '../../utils/formatters';
 import {
+  FORMA_PAGAMENTO_LABELS,
+  getCrmCardVendaBreakdown
+} from '../../utils/produtoCustos';
+import type { FormaPagamentoVenda } from '../../types/database';
+import {
   Calendar,
   Users,
   CheckCircle,
@@ -299,15 +304,96 @@ export const DashboardView: React.FC = () => {
     };
   }, [agendamentosFiltrados, crmFiltrado]);
 
-  // Métricas do CRM (filtradas)
-  const vendasConquistadas = crmFiltrado
-    .filter((c) => c.estagio === 'GANHO')
-    .reduce((acc, c) => acc + (c.valor_fechado || c.valor_estimado || 0), 0);
+  // Métricas do CRM (filtradas) com detalhamento: Matrícula + Parcelas + Outros Custos
+  const resumoVendas = useMemo(() => {
+    const ganhas = crmFiltrado.filter((c) => c.estagio === 'GANHO');
+    let matriculaTotal = 0;
+    let matriculasPagasCount = 0;
+    let matriculasIsentasCount = 0;
+    let parceladoTotal = 0;
+    let outrosCustosTotal = 0;
+    let outrosCustosPagos = 0;
+    let totalRecebidoAgora = 0;
+    let totalAcumulado = 0;
+    const outrosPorNome = new Map<string, number>();
+    const pagamentosPorFormaMap = new Map<FormaPagamentoVenda, number>();
+
+    for (const card of ganhas) {
+      const agd = card.id_agendamento_origem
+        ? db.agendamentos.find((a) => a.id_agendamento === card.id_agendamento_origem)
+        : undefined;
+      const lead = db.leads.find((l) => l.id_lead === card.id_lead);
+      let eventoRef = agd?.id_evento
+        ? db.eventos.find((e) => e.id_evento === agd.id_evento)
+        : undefined;
+      if (!eventoRef && card.produto_nome) {
+        eventoRef = db.eventos.find(
+          (e) => e.produto_nome === card.produto_nome || e.nome === card.produto_nome
+        );
+      }
+      if (!eventoRef && lead?.origem_primeiro_evento) {
+        eventoRef = db.eventos.find((e) => e.id_evento === lead.origem_primeiro_evento);
+      }
+
+      const br = getCrmCardVendaBreakdown(card, eventoRef);
+      matriculaTotal += br.matriculaValor;
+      if (br.matriculaValor > 0) {
+        matriculasPagasCount += 1;
+      } else {
+        matriculasIsentasCount += 1;
+      }
+      parceladoTotal += br.parcelasTotal;
+      outrosCustosTotal += br.outrosCustosTotal;
+      outrosCustosPagos += br.outrosCustosPagos;
+      totalRecebidoAgora += br.totalRecebidoAgora;
+      totalAcumulado += br.total;
+
+      for (const item of br.outrosCustos) {
+        if (item.valor <= 0) continue;
+        const label = item.nome.trim() || 'Outro custo';
+        outrosPorNome.set(label, (outrosPorNome.get(label) || 0) + item.valor);
+      }
+
+      for (const pg of br.pagamentosPorForma) {
+        if (pg.valor <= 0) continue;
+        pagamentosPorFormaMap.set(
+          pg.forma,
+          (pagamentosPorFormaMap.get(pg.forma) || 0) + pg.valor
+        );
+      }
+    }
+
+    const r2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+    return {
+      quantidade: ganhas.length,
+      matriculaTotal: r2(matriculaTotal),
+      matriculasPagasCount,
+      matriculasIsentasCount,
+      parceladoTotal: r2(parceladoTotal),
+      outrosCustosTotal: r2(outrosCustosTotal),
+      outrosCustosPagos: r2(outrosCustosPagos),
+      totalRecebidoAgora: r2(totalRecebidoAgora),
+      outrosDetalhes: Array.from(outrosPorNome.entries()).map(([nome, valor]) => ({
+        nome,
+        valor: r2(valor)
+      })),
+      pagamentosPorForma: Array.from(pagamentosPorFormaMap.entries())
+        .map(([forma, valor]) => ({ forma, valor: r2(valor) }))
+        .sort((a, b) => b.valor - a.valor),
+      totalAcumulado: r2(totalAcumulado)
+    };
+  }, [crmFiltrado, db.agendamentos, db.eventos, db.leads]);
 
   const totalOportunidadesCrm = crmFiltrado.length;
-  const totalGanhas = crmFiltrado.filter((c) => c.estagio === 'GANHO').length;
-  const taxaConversao =
-    totalOportunidadesCrm > 0 ? Math.round((totalGanhas / totalOportunidadesCrm) * 100) : 0;
+  const totalGanhas = resumoVendas.quantidade;
+  const taxaConversaoAtendimentos =
+    atendimentosRealizados > 0
+      ? Math.round((totalGanhas / atendimentosRealizados) * 100)
+      : 0;
+  const taxaConversaoLeads =
+    totalOportunidadesCrm > 0
+      ? Math.round((totalGanhas / totalOportunidadesCrm) * 100)
+      : 0;
 
   // Agrupamento por Dia
   const agendamentosPorDia = useMemo(() => {
@@ -541,30 +627,65 @@ export const DashboardView: React.FC = () => {
           </div>
         </div>
 
-        {/* 8. Vendas Conquistadas */}
-        <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl flex items-start justify-between shadow-sm transition-colors">
-          <div>
-            <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">Vendas Conquistadas</p>
-            <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 font-mono tabular-nums">
-              {formatarMoedaBRL(vendasConquistadas)}
+        {/* 8. Vendas Conquistadas (Matrículas pagas em destaque + Parcelas + Outros = Total) */}
+        <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl flex items-start justify-between gap-2 shadow-sm transition-colors">
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+              Vendas Conquistadas
             </p>
-            <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-1">Etapa Ganho do CRM</p>
+            <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 font-mono tabular-nums truncate">
+              {formatarMoedaBRL(resumoVendas.matriculaTotal)}
+            </p>
+            <p className="text-[10px] font-medium uppercase tracking-wide text-emerald-600/80 dark:text-emerald-400/80">
+              Matrículas pagas
+            </p>
+            <div className="mt-1.5 pt-1.5 border-t border-neutral-100 dark:border-neutral-800 space-y-0.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+              <div className="flex items-center justify-between gap-2">
+                <span>Parcelas</span>
+                <span className="font-mono tabular-nums text-neutral-700 dark:text-neutral-300">
+                  {formatarMoedaBRL(resumoVendas.parceladoTotal)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>Materiais / Outros</span>
+                <span className="font-mono tabular-nums text-neutral-700 dark:text-neutral-300">
+                  {formatarMoedaBRL(resumoVendas.outrosCustosTotal)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-0.5 border-t border-neutral-100 dark:border-neutral-800 font-semibold text-neutral-800 dark:text-neutral-100">
+                <span>Total</span>
+                <span className="font-mono tabular-nums">
+                  {formatarMoedaBRL(resumoVendas.totalAcumulado)}
+                </span>
+              </div>
+            </div>
           </div>
-          <div className="p-2 rounded-lg bg-emerald-50 dark:bg-neutral-800 text-emerald-600 dark:text-emerald-400">
+          <div className="p-2 rounded-lg bg-emerald-50 dark:bg-neutral-800 text-emerald-600 dark:text-emerald-400 shrink-0">
             <DollarSign className="w-5 h-5" />
           </div>
         </div>
 
-        {/* 9. Taxa de Conversão */}
-        <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl flex items-start justify-between shadow-sm transition-colors">
-          <div>
-            <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">Taxa de Conversão Comercial</p>
-            <p className="text-2xl font-bold text-neutral-900 dark:text-white mt-1 font-mono tabular-nums">
-              {taxaConversao}%
+        {/* 9. Taxa de Conversão Comercial (Atendimentos realizados + Leads prospectados) */}
+        <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl flex items-start justify-between gap-2 shadow-sm transition-colors">
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+              Taxa de Conversão Comercial
             </p>
-            <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-1">Lead ➔ Venda fechada</p>
+            <p className="text-2xl font-bold text-neutral-900 dark:text-white mt-1 font-mono tabular-nums">
+              {taxaConversaoAtendimentos}%
+            </p>
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1">
+              Atendimento ➔ Venda ({totalGanhas}/{atendimentosRealizados})
+            </p>
+            <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-1 pt-1 border-t border-neutral-100 dark:border-neutral-800">
+              Leads prospectados:{' '}
+              <span className="font-mono tabular-nums font-semibold text-neutral-600 dark:text-neutral-300">
+                {taxaConversaoLeads}%
+              </span>{' '}
+              ({totalGanhas}/{totalOportunidadesCrm})
+            </p>
           </div>
-          <div className="p-2 rounded-lg bg-orange-50 dark:bg-neutral-800 text-orange-600 dark:text-orange-400">
+          <div className="p-2 rounded-lg bg-orange-50 dark:bg-neutral-800 text-orange-600 dark:text-orange-400 shrink-0">
             <TrendingUp className="w-5 h-5" />
           </div>
         </div>
@@ -582,6 +703,111 @@ export const DashboardView: React.FC = () => {
             <Award className="w-5 h-5" />
           </div>
         </div>
+      </div>
+
+      {/* Detalhamento de Vendas: Matrícula Paga + Valor Parcelado + Outros Custos = Total Acumulado */}
+      <div className="p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-sm space-y-3 transition-colors">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <DollarSign className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+              Detalhamento de Vendas (Etapa Ganho)
+            </h3>
+          </div>
+          <span className="text-[11px] text-neutral-500 dark:text-neutral-400 font-mono">
+            Matrícula + Total de Parcelas + Outros Custos
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {/* Matrícula Paga */}
+          <div className="p-3.5 rounded-xl bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 space-y-1">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+              Matrícula Paga
+            </p>
+            <p className="text-xl font-bold font-mono tabular-nums text-neutral-900 dark:text-white">
+              {formatarMoedaBRL(resumoVendas.matriculaTotal)}
+            </p>
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+              {resumoVendas.quantidade === 0
+                ? 'Nenhuma venda fechada no filtro'
+                : resumoVendas.matriculasPagasCount > 0
+                  ? `${resumoVendas.matriculasPagasCount} paga${resumoVendas.matriculasPagasCount !== 1 ? 's' : ''}${
+                      resumoVendas.matriculasIsentasCount > 0
+                        ? ` · ${resumoVendas.matriculasIsentasCount} isenta${resumoVendas.matriculasIsentasCount !== 1 ? 's' : ''}`
+                        : ''
+                    }`
+                  : `${resumoVendas.matriculasIsentasCount} venda${resumoVendas.matriculasIsentasCount !== 1 ? 's' : ''} isenta${resumoVendas.matriculasIsentasCount !== 1 ? 's' : ''} de matrícula`}
+            </p>
+          </div>
+
+          {/* Valor Parcelado */}
+          <div className="p-3.5 rounded-xl bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 space-y-1">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+              Valor Parcelado
+            </p>
+            <p className="text-xl font-bold font-mono tabular-nums text-neutral-900 dark:text-white">
+              {formatarMoedaBRL(resumoVendas.parceladoTotal)}
+            </p>
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+              Soma das mensalidades / parcelas das vendas fechadas
+            </p>
+          </div>
+
+          {/* Outros Custos */}
+          <div className="p-3.5 rounded-xl bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 space-y-1">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+              Outros Custos
+            </p>
+            <p className="text-xl font-bold font-mono tabular-nums text-neutral-900 dark:text-white">
+              {formatarMoedaBRL(resumoVendas.outrosCustosTotal)}
+            </p>
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate" title={
+              resumoVendas.outrosDetalhes.map(d => `${d.nome}: ${formatarMoedaBRL(d.valor)}`).join(' · ')
+            }>
+              {resumoVendas.outrosDetalhes.length > 0
+                ? `${resumoVendas.outrosCustosPagos > 0 ? `Pago: ${formatarMoedaBRL(resumoVendas.outrosCustosPagos)} · ` : ''}${resumoVendas.outrosDetalhes
+                    .map((d) => `${d.nome}: ${formatarMoedaBRL(d.valor)}`)
+                    .join(' · ')}`
+                : 'Material, certificação e taxas extras'}
+            </p>
+          </div>
+
+          {/* Valor Total Acumulado */}
+          <div className="p-3.5 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-1">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700 dark:text-emerald-300">
+              Valor Total Acumulado
+            </p>
+            <p className="text-xl font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+              {formatarMoedaBRL(resumoVendas.totalAcumulado)}
+            </p>
+            <p className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
+              {resumoVendas.quantidade} venda{resumoVendas.quantidade !== 1 ? 's' : ''} conquistada{resumoVendas.quantidade !== 1 ? 's' : ''} (matrícula + parcelas + extras)
+            </p>
+          </div>
+        </div>
+
+        {(resumoVendas.totalRecebidoAgora > 0 || resumoVendas.pagamentosPorForma.length > 0) && (
+          <div className="pt-2.5 border-t border-neutral-100 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2 text-xs text-neutral-600 dark:text-neutral-400">
+            <div>
+              <span className="font-medium text-neutral-700 dark:text-neutral-300">
+                Recebido no ato:
+              </span>{' '}
+              <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
+                {formatarMoedaBRL(resumoVendas.totalRecebidoAgora)}
+              </span>
+            </div>
+            {resumoVendas.pagamentosPorForma.length > 0 && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums">
+                {resumoVendas.pagamentosPorForma.map((pg) => (
+                  <span key={pg.forma} className="text-neutral-600 dark:text-neutral-300">
+                    {FORMA_PAGAMENTO_LABELS[pg.forma]}: <strong>{formatarMoedaBRL(pg.valor)}</strong>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Gráficos e Distribuições Visuais */}

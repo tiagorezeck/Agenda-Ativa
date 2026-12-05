@@ -1317,15 +1317,6 @@ export const AgendaView: React.FC<AgendaViewProps> = ({
 
           <button
             type="button"
-            onClick={onOpenPublicPortal}
-            className="px-3.5 py-2 rounded-xl text-xs font-medium bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 hover:border-blue-300 dark:hover:border-blue-700 text-neutral-700 dark:text-neutral-200 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shadow-xs"
-          >
-            <ExternalLink className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-            <span>Página Pública</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => openNewTaskModal()}
             className="px-3.5 py-2 rounded-xl text-xs font-semibold text-white bg-orange-600 hover:bg-orange-500 shadow-sm shadow-orange-600/20 flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
           >

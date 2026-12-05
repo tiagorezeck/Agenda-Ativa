@@ -89,7 +89,8 @@ export default function App() {
 
   // Menu Lateral Retrátil com Fixação por Botão
   const [isPinned, setIsPinned] = useState<boolean>(() => {
-    return localStorage.getItem('sidebar_pinned') === 'true';
+    const saved = localStorage.getItem('sidebar_pinned');
+    return saved === null ? true : saved === 'true';
   });
 
   // Módulo ENGSEG — Estado 2FA

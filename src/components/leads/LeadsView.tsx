@@ -893,9 +893,6 @@ export const LeadsView: React.FC = () => {
           <h2 className="text-lg font-bold text-neutral-900 dark:text-white tracking-tight">
             Base Centralizada de Leads
           </h2>
-          <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1 max-w-xl">
-            Todos os clientes captados através das páginas públicas de agendamento, com desduplicação automática, histórico consolidado e lixeira segura.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

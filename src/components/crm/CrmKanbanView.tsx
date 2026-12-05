@@ -11,7 +11,8 @@ import {
   RespostaEntity,
   StatusAgendamento,
   TipoHistoricoCrm,
-  UsuarioEntity
+  UsuarioEntity,
+  PagamentoGanhoRegistro
 } from '../../types/database';
 import {
   formatarMoedaBRL,
@@ -48,6 +49,8 @@ import {
 } from 'lucide-react';
 import { NewLeadModal } from '../leads/NewLeadModal';
 import { EditLeadModal } from '../leads/EditLeadModal';
+import { GanhoPaymentModal } from './GanhoPaymentModal';
+import { FORMA_PAGAMENTO_LABELS } from '../../utils/produtoCustos';
 import {
   EventSchedulePicker,
   SchedulePickerValue,
@@ -109,7 +112,6 @@ export const CrmKanbanView: React.FC = () => {
   const [modalPerda, setModalPerda] = useState<{ idOportunidade: string; estagio: EstagioCrm } | null>(null);
   const [motivoPerdaInput, setMotivoPerdaInput] = useState('');
   const [modalGanho, setModalGanho] = useState<{ idOportunidade: string; estagio: EstagioCrm } | null>(null);
-  const [valorFechadoInput, setValorFechadoInput] = useState<number>(0);
 
   // Submissão de anotação
   const [novaNota, setNovaNota] = useState('');
@@ -640,7 +642,6 @@ export const CrmKanbanView: React.FC = () => {
     }
 
     if (colunaDestino === 'GANHO') {
-      setValorFechadoInput(card.valor_estimado || 5000);
       setModalGanho({ idOportunidade: draggedCardId, estagio: 'GANHO' });
       setDraggedCardId(null);
       return;
@@ -673,11 +674,15 @@ export const CrmKanbanView: React.FC = () => {
     setRefreshKey(k => k + 1);
   };
 
-  const handleConfirmarGanho = () => {
+  const handleConfirmarGanho = (
+    registro: PagamentoGanhoRegistro,
+    descricaoHistorico: string
+  ) => {
     if (!modalGanho) return;
     storage.updateCrmStage(modalGanho.idOportunidade, 'GANHO', {
-      valorFechado: Number(valorFechadoInput) || 0,
-      descricao: `Venda conquistada no valor de ${formatarMoedaBRL(Number(valorFechadoInput) || 0)}`
+      valorFechado: registro.total_contrato,
+      pagamentoGanho: registro,
+      descricao: descricaoHistorico
     });
     setModalGanho(null);
     setRefreshKey(k => k + 1);
@@ -1456,51 +1461,21 @@ export const CrmKanbanView: React.FC = () => {
         </div>
       )}
 
-      {/* Modal 3: Confirmação de Ganho */}
-      {modalGanho && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 dark:bg-black/80 backdrop-blur-sm">
-          <div className="bg-white dark:bg-neutral-900 border border-emerald-200 dark:border-emerald-900/60 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl text-neutral-900 dark:text-neutral-100">
-            <div className="flex items-center gap-2 text-emerald-600 dark:text-emerald-400">
-              <DollarSign className="w-5 h-5" />
-              <h3 className="text-sm font-bold">Parabéns pela Venda Conquistada!</h3>
-            </div>
-            <p className="text-xs text-neutral-500 dark:text-neutral-400">
-              Confirme o valor final fechado para contabilização nos relatórios e Dashboard.
-            </p>
-
-            <div>
-              <label className="block text-xs font-medium text-neutral-700 dark:text-neutral-300 mb-1">
-                Valor Fechado (R$)
-              </label>
-              <input
-                type="number"
-                min={0}
-                step={50}
-                value={valorFechadoInput}
-                onChange={(e) => setValorFechadoInput(Number(e.target.value))}
-                className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg text-sm text-neutral-900 dark:text-white font-mono"
-              />
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-200 dark:border-neutral-800">
-              <button
-                type="button"
-                onClick={() => setModalGanho(null)}
-                className="px-3 py-2 bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded-lg text-xs"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmarGanho}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-lg text-xs"
-              >
-                Confirmar Venda Conquistada
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Modal 3: Registro de Pagamento e Confirmação de Ganho */}
+      {modalGanho && (() => {
+        const cardAlvo = db.crm.find(c => c.id_oportunidade === modalGanho.idOportunidade);
+        if (!cardAlvo) return null;
+        const ctxAlvo = getCardContext(cardAlvo);
+        return (
+          <GanhoPaymentModal
+            card={cardAlvo}
+            leadNome={ctxAlvo.leadNomeDisplay}
+            evento={ctxAlvo.evento}
+            onClose={() => setModalGanho(null)}
+            onConfirm={handleConfirmarGanho}
+          />
+        );
+      })()}
 
       {/* Modal 4: Detalhes, Controle do Agendamento, Anotações e Histórico */}
       {cardEmEdicao && (() => {
@@ -1968,6 +1943,59 @@ export const CrmKanbanView: React.FC = () => {
                   </p>
                 </div>
               </div>
+
+              {/* Pagamento registrado (para cards em Ganho) */}
+              {cardEmEdicao.estagio === 'GANHO' && (
+                <div className="p-4 bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/60 rounded-xl space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-bold text-emerald-800 dark:text-emerald-300">
+                      <DollarSign className="w-4 h-4" />
+                      <span>
+                        {cardEmEdicao.pagamento_ganho
+                          ? `Pagamento Registrado · Recebido no ato: ${formatarMoedaBRL(cardEmEdicao.pagamento_ganho.total_recebido_agora)}`
+                          : 'Pagamento ainda não detalhado'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setModalGanho({
+                          idOportunidade: cardEmEdicao.id_oportunidade,
+                          estagio: 'GANHO'
+                        })
+                      }
+                      className="px-2.5 py-1 bg-white dark:bg-neutral-900 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 rounded-lg text-[11px] font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer"
+                    >
+                      {cardEmEdicao.pagamento_ganho ? 'Editar pagamento' : 'Registrar pagamento'}
+                    </button>
+                  </div>
+                  {cardEmEdicao.pagamento_ganho && (
+                    <div className="flex flex-wrap gap-1.5 text-[11px]">
+                      {cardEmEdicao.pagamento_ganho.itens
+                        .filter((i) => !i.isento || i.tipo === 'MATRICULA')
+                        .map((item) => (
+                          <span
+                            key={item.id}
+                            className={`px-2 py-0.5 rounded-md border font-mono ${
+                              item.isento
+                                ? 'bg-neutral-100 dark:bg-neutral-800 border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300'
+                                : item.pago
+                                  ? 'bg-emerald-100 dark:bg-emerald-900/50 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200'
+                                  : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300'
+                            }`}
+                          >
+                            {item.nome}:{' '}
+                            {item.isento ? 'Isento' : formatarMoedaBRL(item.valor)}
+                            {item.forma_pagamento
+                              ? ` · ${FORMA_PAGAMENTO_LABELS[item.forma_pagamento]}`
+                              : ''}
+                            {item.pago && !item.isento ? ' (Pago)' : ''}
+                          </span>
+                        ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Registro de Nova Interação */}
               <div className="p-4 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-3">

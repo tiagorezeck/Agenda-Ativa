@@ -25,7 +25,8 @@ import {
   StatusAgendamento,
   StatusClienteLead,
   TipoAtendimentoAgendamento,
-  MotivoIndisponivelEvento
+  MotivoIndisponivelEvento,
+  PagamentoGanhoRegistro
 } from '../types/database';
 import {
   BookingSubmissionPayload,
@@ -40,6 +41,7 @@ import {
   extractYearFromDateIso,
   extractSequenceFromProtocol
 } from '../utils/protocol';
+import { getEventoCustosResumo } from '../utils/produtoCustos';
 import {
   DIAS_SEMANA_MAP,
   formatarDataBR,
@@ -769,9 +771,10 @@ class StorageService {
         }
         existingCrmIds.add(newCrmId);
 
-        const valorMensal = Number(evento?.produto_valor_mensal) || 0;
-        const parcelas = Math.max(1, Number(evento?.produto_parcelas) || 1);
-        const valorProduto = Number(evento?.produto_valor) || (valorMensal > 0 ? valorMensal * parcelas : 0);
+        const custosResumo = getEventoCustosResumo(evento);
+        const valorMensal = custosResumo.valorMensal;
+        const parcelas = custosResumo.parcelas;
+        const valorProduto = custosResumo.valorFinal;
         const nomeProduto = (evento?.produto_nome || '').trim();
         const estagioInicial: EstagioCrm =
           agd.status === 'CANCELADO'
@@ -788,6 +791,9 @@ class StorageService {
           produto_nome: nomeProduto || undefined,
           produto_valor_mensal: valorMensal > 0 ? valorMensal : undefined,
           produto_parcelas: valorMensal > 0 ? parcelas : undefined,
+          produto_matricula_isenta: evento ? custosResumo.matriculaIsenta : undefined,
+          produto_matricula_valor: evento ? custosResumo.matriculaValor : undefined,
+          produto_outros_custos: custosResumo.outrosCustos.length > 0 ? custosResumo.outrosCustos : undefined,
           estagio: estagioInicial,
           sub_status: 'FOLLOW',
           valor_estimado: valorProduto,
@@ -1959,9 +1965,10 @@ class StorageService {
 
     // Criação Automática da Oportunidade no CRM (Coluna ENTRADA) com Produto, Parcelas & Valor do Evento
     const idOportunidade = `CRM-${gerarCodigoAleatorio(6)}`;
-    const valorMensal = Number(evento.produto_valor_mensal) || 0;
-    const parcelas = Math.max(1, Number(evento.produto_parcelas) || 1);
-    const valorProduto = Number(evento.produto_valor) || (valorMensal > 0 ? valorMensal * parcelas : 0);
+    const custosResumo = getEventoCustosResumo(evento);
+    const valorMensal = custosResumo.valorMensal;
+    const parcelas = custosResumo.parcelas;
+    const valorProduto = custosResumo.valorFinal;
     const nomeProduto = (evento.produto_nome || '').trim();
     const novaOportunidade: CrmOportunidadeEntity = {
       id_oportunidade: idOportunidade,
@@ -1971,6 +1978,9 @@ class StorageService {
       produto_nome: nomeProduto || undefined,
       produto_valor_mensal: valorMensal > 0 ? valorMensal : undefined,
       produto_parcelas: valorMensal > 0 ? parcelas : undefined,
+      produto_matricula_isenta: custosResumo.matriculaIsenta,
+      produto_matricula_valor: custosResumo.matriculaValor,
+      produto_outros_custos: custosResumo.outrosCustos.length > 0 ? custosResumo.outrosCustos : undefined,
       estagio: 'ENTRADA',
       valor_estimado: valorProduto,
       valor_fechado: 0,
@@ -2496,9 +2506,10 @@ class StorageService {
     // 4. Garantir card no CRM
     const hasCrm = this.db.crm.some(c => c.id_agendamento_origem === agd!.id_agendamento);
     if (!hasCrm) {
-      const valorMensal = Number(evento?.produto_valor_mensal) || 0;
-      const parcelas = Math.max(1, Number(evento?.produto_parcelas) || 1);
-      const valorProduto = Number(evento?.produto_valor) || (valorMensal > 0 ? valorMensal * parcelas : 0);
+      const custosResumo = getEventoCustosResumo(evento);
+      const valorMensal = custosResumo.valorMensal;
+      const parcelas = custosResumo.parcelas;
+      const valorProduto = custosResumo.valorFinal;
       const idOp = `CRM-${gerarCodigoAleatorio(6)}`;
       this.db.crm.unshift({
         id_oportunidade: idOp,
@@ -2508,6 +2519,9 @@ class StorageService {
         produto_nome: evento?.produto_nome?.trim() || undefined,
         produto_valor_mensal: valorMensal > 0 ? valorMensal : undefined,
         produto_parcelas: valorMensal > 0 ? parcelas : undefined,
+        produto_matricula_isenta: evento ? custosResumo.matriculaIsenta : undefined,
+        produto_matricula_valor: evento ? custosResumo.matriculaValor : undefined,
+        produto_outros_custos: custosResumo.outrosCustos.length > 0 ? custosResumo.outrosCustos : undefined,
         estagio: agd.status === 'CANCELADO' ? 'CANCELADO' : 'ENTRADA',
         sub_status: 'FOLLOW',
         valor_estimado: valorProduto,
@@ -3319,9 +3333,10 @@ class StorageService {
     }
 
     const idOportunidade = `CRM-${gerarCodigoAleatorio(6)}`;
-    const valorMensal = Number(evento.produto_valor_mensal) || 0;
-    const parcelas = Math.max(1, Number(evento.produto_parcelas) || 1);
-    const valorProduto = Number(evento.produto_valor) || (valorMensal > 0 ? valorMensal * parcelas : 0);
+    const custosResumo = getEventoCustosResumo(evento);
+    const valorMensal = custosResumo.valorMensal;
+    const parcelas = custosResumo.parcelas;
+    const valorProduto = custosResumo.valorFinal;
     const nomeProduto = (evento.produto_nome || '').trim();
 
     this.db.crm.unshift({
@@ -3331,6 +3346,9 @@ class StorageService {
       produto_nome: nomeProduto || evento.nome,
       produto_valor_mensal: valorMensal > 0 ? valorMensal : undefined,
       produto_parcelas: valorMensal > 0 ? parcelas : undefined,
+      produto_matricula_isenta: custosResumo.matriculaIsenta,
+      produto_matricula_valor: custosResumo.matriculaValor,
+      produto_outros_custos: custosResumo.outrosCustos.length > 0 ? custosResumo.outrosCustos : undefined,
       estagio: 'FOLLOW_UP_STAND_BY',
       sub_status: 'FOLLOW',
       valor_estimado: valorProduto,
@@ -3585,7 +3603,13 @@ class StorageService {
   public updateCrmStage(
     idOportunidade: string,
     novoEstagio: EstagioCrm,
-    extra?: { valorFechado?: number; motivoPerda?: string; descricao?: string; usuarioId?: string }
+    extra?: {
+      valorFechado?: number;
+      motivoPerda?: string;
+      descricao?: string;
+      usuarioId?: string;
+      pagamentoGanho?: PagamentoGanhoRegistro;
+    }
   ) {
     const op = this.db.crm.find(c => c.id_oportunidade === idOportunidade);
     if (!op) return;
@@ -3595,14 +3619,32 @@ class StorageService {
     op.estagio = novoEstagio;
     op.atualizado_em = nowIso;
 
-    if (extra?.valorFechado !== undefined) {
+    if (extra?.pagamentoGanho) {
+      op.pagamento_ganho = extra.pagamentoGanho;
+      op.valor_fechado = extra.pagamentoGanho.total_contrato;
+      op.valor_estimado = extra.pagamentoGanho.total_contrato;
+      const matItem = extra.pagamentoGanho.itens.find(i => i.tipo === 'MATRICULA');
+      const parcItem = extra.pagamentoGanho.itens.find(i => i.tipo === 'PARCELAS');
+      const outrosItens = extra.pagamentoGanho.itens.filter(i => i.tipo === 'OUTRO_CUSTO' && !i.isento);
+      op.produto_matricula_isenta = Boolean(matItem?.isento) || (matItem?.valor || 0) <= 0;
+      op.produto_matricula_valor = matItem && !matItem.isento ? matItem.valor : 0;
+      if (parcItem && parcItem.valor_parcela !== undefined && parcItem.parcelas !== undefined) {
+        op.produto_valor_mensal = parcItem.valor_parcela;
+        op.produto_parcelas = parcItem.parcelas;
+      }
+      op.produto_outros_custos = outrosItens.map(i => ({
+        id: i.id,
+        nome: i.nome,
+        valor: i.valor
+      }));
+    } else if (extra?.valorFechado !== undefined) {
       op.valor_fechado = extra.valorFechado;
     }
     if (extra?.motivoPerda) {
       op.motivo_perda = extra.motivoPerda;
     }
     if (novoEstagio === 'GANHO') {
-      op.data_fechamento = op.data_fechamento || nowIso.slice(0, 10);
+      op.data_fechamento = extra?.pagamentoGanho?.data_pagamento || op.data_fechamento || nowIso.slice(0, 10);
       const leadObj = this.db.leads.find(l => l.id_lead === op.id_lead);
       const valor = extra?.valorFechado !== undefined ? extra.valorFechado : (op.valor_estimado || 0);
       this.adicionarNotificacao(
@@ -4426,10 +4468,10 @@ class StorageService {
       while (this.db.crm.some(c => c.id_oportunidade === idOp)) {
         idOp = `CRM-${gerarCodigoAleatorio(6)}`;
       }
-      const valorMensal = Number(eventoObj?.produto_valor_mensal) || 0;
-      const parcelas = Math.max(1, Number(eventoObj?.produto_parcelas) || 1);
-      const valorEvento =
-        Number(eventoObj?.produto_valor) || (valorMensal > 0 ? valorMensal * parcelas : 0);
+      const custosResumo = getEventoCustosResumo(eventoObj);
+      const valorMensal = custosResumo.valorMensal;
+      const parcelas = custosResumo.parcelas;
+      const valorEvento = custosResumo.valorFinal;
       const valorFinal =
         typeof input.crmValorEstimado === 'number' && !Number.isNaN(input.crmValorEstimado) && input.crmValorEstimado >= 0
           ? input.crmValorEstimado
@@ -4444,6 +4486,9 @@ class StorageService {
         produto_nome: eventoObj?.produto_nome || eventoObj?.nome || undefined,
         produto_valor_mensal: valorMensal > 0 ? valorMensal : undefined,
         produto_parcelas: valorMensal > 0 ? parcelas : undefined,
+        produto_matricula_isenta: eventoObj ? custosResumo.matriculaIsenta : undefined,
+        produto_matricula_valor: eventoObj ? custosResumo.matriculaValor : undefined,
+        produto_outros_custos: custosResumo.outrosCustos.length > 0 ? custosResumo.outrosCustos : undefined,
         estagio,
         sub_status: estagio === 'FOLLOW_UP_STAND_BY' ? 'FOLLOW' : undefined,
         valor_estimado: valorFinal,
@@ -4804,9 +4849,10 @@ class StorageService {
         created++;
 
         if (options.createCrmForNew && !novoLead.excluido) {
-          const valorMensal = Number(resolvedEvent?.produto_valor_mensal) || 0;
-          const parcelas = Math.max(1, Number(resolvedEvent?.produto_parcelas) || 1);
-          const valorProduto = Number(resolvedEvent?.produto_valor) || (valorMensal > 0 ? valorMensal * parcelas : 0);
+          const custosResumo = getEventoCustosResumo(resolvedEvent);
+          const valorMensal = custosResumo.valorMensal;
+          const parcelas = custosResumo.parcelas;
+          const valorProduto = custosResumo.valorFinal;
 
           novasOportunidades.push({
             id_oportunidade: `CRM-${gerarCodigoAleatorio(6)}`,
@@ -4815,6 +4861,9 @@ class StorageService {
             produto_nome: resolvedEvent?.produto_nome || resolvedEvent?.nome || undefined,
             produto_valor_mensal: valorMensal > 0 ? valorMensal : undefined,
             produto_parcelas: valorMensal > 0 ? parcelas : undefined,
+            produto_matricula_isenta: resolvedEvent ? custosResumo.matriculaIsenta : undefined,
+            produto_matricula_valor: resolvedEvent ? custosResumo.matriculaValor : undefined,
+            produto_outros_custos: custosResumo.outrosCustos.length > 0 ? custosResumo.outrosCustos : undefined,
             estagio: 'ENTRADA',
             valor_estimado: valorProduto,
             valor_fechado: 0,

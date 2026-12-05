@@ -61,6 +61,12 @@ export type MotivoIndisponivelEvento = 'AGENDA_FECHADA' | 'ENCERRADO' | 'SEM_VAG
 
 export type ModoDatasEvento = 'SEMANAL' | 'MENSAL' | 'TOTAL' | 'DATAS_ESPECIFICAS' | 'RECORRENTE' | 'PERIODO';
 
+export interface EventoCustoAdicional {
+  id: string;
+  nome: string; // ex: Material Didático, Certificação, Uniforme
+  valor: number; // R$
+}
+
 export interface EventoEntity {
   id_evento: string; // ex: EVT-001
   slug: string; // ex: mentoria-comercial
@@ -70,7 +76,10 @@ export interface EventoEntity {
   produto_nome?: string; // Produto ou serviço atrelado ao evento
   produto_valor_mensal?: number; // Valor mensal / por parcela (R$)
   produto_parcelas?: number; // Quantidade de parcelas / meses
-  produto_valor?: number; // Valor total final do produto (valor_mensal * parcelas)
+  produto_matricula_isenta?: boolean; // true = Isento de matrícula
+  produto_matricula_valor?: number; // Valor da matrícula (R$)
+  produto_outros_custos?: EventoCustoAdicional[]; // Custos adicionais (material, certificação, etc.)
+  produto_valor?: number; // Valor total final (matrícula + valor_mensal * parcelas + outros custos)
   exibir_produto_publico?: boolean; // Se exibe o produto/valor na página pública
   solicitar_local?: boolean; // Ativa pergunta obrigatória de Local (Escola, Bairro, etc.) no agendamento
   label_local?: string; // Rótulo da pergunta de local (ex: "De qual escola você veio?")
@@ -206,6 +215,39 @@ export type EstagioCrm =
   | 'PERDIDO'
   | 'CANCELADO';
 
+export type FormaPagamentoVenda =
+  | 'PIX'
+  | 'DINHEIRO'
+  | 'CARTAO_CREDITO'
+  | 'CARTAO_DEBITO'
+  | 'BOLETO'
+  | 'TRANSFERENCIA'
+  | 'OUTRO';
+
+export interface ItemPagamentoVenda {
+  id: string;
+  tipo: 'MATRICULA' | 'OUTRO_CUSTO' | 'PARCELAS';
+  nome: string;
+  valor: number;
+  pago: boolean;
+  isento?: boolean;
+  forma_pagamento?: FormaPagamentoVenda;
+  parcelas?: number;
+  valor_parcela?: number;
+}
+
+export interface PagamentoGanhoRegistro {
+  data_pagamento: string; // YYYY-MM-DD
+  itens: ItemPagamentoVenda[];
+  total_matricula_paga: number;
+  total_outros_pagos: number;
+  total_outros_contrato: number;
+  total_parcelas_contratado: number;
+  total_recebido_agora: number;
+  total_contrato: number;
+  observacao?: string;
+}
+
 export interface CrmOportunidadeEntity {
   id_oportunidade: string; // ex: CRM-0001
   id_lead: string; // FK -> Lead
@@ -214,6 +256,10 @@ export interface CrmOportunidadeEntity {
   produto_nome?: string; // Produto atrelado do evento
   produto_valor_mensal?: number; // Valor mensal / parcela
   produto_parcelas?: number; // Número de parcelas
+  produto_matricula_isenta?: boolean; // true = Isento de matrícula
+  produto_matricula_valor?: number; // Valor da matrícula (R$)
+  produto_outros_custos?: EventoCustoAdicional[]; // Custos adicionais (material, certificação, etc.)
+  pagamento_ganho?: PagamentoGanhoRegistro; // Registro contábil de pagamento ao mover para Ganho
   estagio: EstagioCrm;
   sub_status?: 'FOLLOW' | 'STAND'; // 'FOLLOW' (amarelo) ou 'STAND' (cinza)
   valor_estimado: number;
