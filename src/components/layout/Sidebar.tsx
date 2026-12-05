@@ -19,7 +19,8 @@ import {
   RefreshCw,
   Pin,
   PinOff,
-  FolderKanban
+  FolderKanban,
+  FileText
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
 import { buildPublicEventPath, isCloudActive } from '../../services/driveSyncService';
@@ -44,6 +45,7 @@ export type ActiveTab =
   | 'crm'
   | 'metas'
   | 'qrcode'
+  | 'pagina_publica_interna'
   | 'config_empresa'
   | 'config_banco'
   | 'config_usuarios'
@@ -99,6 +101,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const crmAbertosCount = (db.crm || []).filter(
     c => c.estagio !== 'GANHO' && c.estagio !== 'PERDIDO' && c.estagio !== 'CANCELADO'
   ).length;
+  const protocolosCount = Math.max(
+    (db.agendamentos || []).length,
+    storage.getArchivedProtocolCards().length
+  );
 
   const eventosSubItems: SubNavItem[] = [
     {
@@ -168,6 +174,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const showDashboard = podeAcessarModulo(currentUser, 'dashboard');
   const showAgenda = podeAcessarModulo(currentUser, 'agenda');
   const showMetas = podeAcessarModulo(currentUser, 'metas');
+  const showProtocolosInternos =
+    podeAcessarModulo(currentUser, 'eventos') || podeAcessarModulo(currentUser, 'leads');
 
   const isEventosTabActive =
     activeTab === 'eventos' ||
@@ -444,6 +452,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
           { groupCount: leadsAtivosCount }
         )}
 
+        {/* 3B. Página Pública Interna (Protocolos) */}
+        {showProtocolosInternos && (
+          <button
+            type="button"
+            onClick={() => onTabChange('pagina_publica_interna')}
+            title={!isExpanded ? 'Página Interna (Protocolos)' : undefined}
+            className={`w-full flex items-center rounded-lg text-sm font-medium transition-all cursor-pointer ${
+              isExpanded ? 'justify-between px-3 py-2.5' : 'justify-center p-2.5'
+            } ${
+              activeTab === 'pagina_publica_interna'
+                ? 'bg-orange-600 text-white shadow-sm'
+                : 'text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900'
+            }`}
+          >
+            <div className="flex items-center gap-3 truncate">
+              <FileText
+                className={`w-4 h-4 shrink-0 ${
+                  activeTab === 'pagina_publica_interna'
+                    ? 'text-white'
+                    : 'text-neutral-400 dark:text-neutral-500'
+                }`}
+              />
+              {isExpanded && <span className="truncate">Protocolos (Interna)</span>}
+            </div>
+
+            {isExpanded && protocolosCount > 0 && (
+              <span
+                className={`text-xs font-mono tabular-nums px-2 py-0.5 rounded-full ${
+                  activeTab === 'pagina_publica_interna'
+                    ? 'bg-orange-700 text-white'
+                    : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'
+                }`}
+              >
+                {protocolosCount}
+              </span>
+            )}
+          </button>
+        )}
+
         {/* 4. Metas & Desempenho */}
         {showMetas && (
           <button
@@ -497,16 +544,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
           href={buildPublicEventPath(db.eventos[0]?.slug)}
           target="_blank"
           rel="noopener noreferrer"
-          title="Abrir página pública independente em nova aba"
+          title="Abrir página pública externa (para clientes) em nova aba"
           className={`w-full flex items-center rounded-lg text-xs font-medium bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-900 dark:hover:bg-neutral-800 text-neutral-800 dark:text-neutral-200 border border-neutral-200 dark:border-neutral-700/80 transition-colors ${
             isExpanded ? 'justify-between px-3 py-2.5' : 'justify-center p-2.5'
           }`}
         >
           <span className="flex items-center gap-2 truncate">
             <ExternalLink className="w-3.5 h-3.5 text-orange-600 dark:text-orange-400 shrink-0" />
-            {isExpanded && <span className="truncate">Página Pública</span>}
+            {isExpanded && <span className="truncate">Página Externa</span>}
           </span>
-          {isExpanded && <span className="text-[10px] text-neutral-400 font-mono">Nova Aba</span>}
+          {isExpanded && <span className="text-[10px] text-neutral-400 font-mono">Clientes</span>}
         </a>
 
         {/* Database Status & Refresh */}

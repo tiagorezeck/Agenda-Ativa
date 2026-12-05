@@ -17,6 +17,7 @@ import { UsersView } from './components/settings/UsersView';
 import { EngsegTwoFactorGate } from './components/security/EngsegTwoFactorGate';
 import { LoginLandingView } from './components/security/LoginLandingView';
 import { GoalsView } from './components/goals/GoalsView';
+import { InternalPublicPageView } from './components/protocols/InternalPublicPageView';
 import { storage } from './services/storageService';
 import {
   applyDriveOverrideFromLocation,
@@ -50,6 +51,9 @@ export default function App() {
   useEffect(() => {
     const canViewTab = (tab: ActiveTab): boolean => {
       const usr = getLoggedInUser();
+      if (tab === 'pagina_publica_interna') {
+        return podeAcessarModulo(usr, 'eventos') || podeAcessarModulo(usr, 'leads');
+      }
       if (tab === 'config_empresa') return podeAcessarConfigEmpresa(usr);
       if (tab === 'config_banco') return podeAcessarConfigBanco(usr);
       if (tab === 'config_usuarios') return podeAcessarConfigUsuarios(usr);
@@ -442,6 +446,10 @@ export default function App() {
               onOpenPublicPortal={handleOpenPublicGeneral}
               onUpdated={() => setRefreshCounter((c) => c + 1)}
             />
+          )}
+
+          {activeTab === 'pagina_publica_interna' && (
+            <InternalPublicPageView key="pagina_publica_interna" />
           )}
 
           {activeTab === 'config_empresa' && podeAcessarConfigEmpresa(getLoggedInUser()) && (

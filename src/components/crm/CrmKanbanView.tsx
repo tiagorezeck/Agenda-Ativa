@@ -41,8 +41,10 @@ import {
   FileSpreadsheet,
   Trash2,
   XCircle,
-  CheckCircle2
+  CheckCircle2,
+  UserPlus
 } from 'lucide-react';
+import { NewLeadModal } from '../leads/NewLeadModal';
 
 export type ColunaCrmId = 'ENTRADA' | 'REUNIAO' | 'FOLLOW_UP_STAND_BY' | 'GANHO' | 'PERDIDO' | 'CANCELADO';
 
@@ -94,6 +96,7 @@ export const CrmKanbanView: React.FC = () => {
   // Modais
   const [cardEmEdicao, setCardEmEdicao] = useState<CrmOportunidadeEntity | null>(null);
   const [modalNovoCard, setModalNovoCard] = useState(false);
+  const [modalNovoLeadOpen, setModalNovoLeadOpen] = useState(false);
   const [modalPerda, setModalPerda] = useState<{ idOportunidade: string; estagio: EstagioCrm } | null>(null);
   const [motivoPerdaInput, setMotivoPerdaInput] = useState('');
   const [modalGanho, setModalGanho] = useState<{ idOportunidade: string; estagio: EstagioCrm } | null>(null);
@@ -784,11 +787,23 @@ export const CrmKanbanView: React.FC = () => {
             </div>
 
             <button
-              onClick={() => setModalNovoCard(true)}
+              type="button"
+              onClick={() => setModalNovoLeadOpen(true)}
+              title="Cadastrar novo lead completo (com evento e perguntas)"
               className="px-2.5 py-1 bg-orange-600 hover:bg-orange-500 text-white rounded text-[11px] font-semibold shadow-xs flex items-center gap-1 transition-colors cursor-pointer"
             >
+              <UserPlus className="w-3 h-3" />
+              <span>Novo Lead</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setModalNovoCard(true)}
+              title="Criar oportunidade para um lead já cadastrado"
+              className="px-2.5 py-1 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 rounded text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+            >
               <Plus className="w-3 h-3" />
-              <span>Novo</span>
+              <span>Card</span>
             </button>
           </div>
         </div>
@@ -1781,6 +1796,16 @@ export const CrmKanbanView: React.FC = () => {
         </div>
         );
       })()}
+
+      {modalNovoLeadOpen && (
+        <NewLeadModal
+          defaultCreateInCrm={true}
+          onClose={() => setModalNovoLeadOpen(false)}
+          onCreated={() => {
+            setRefreshKey(k => k + 1);
+          }}
+        />
+      )}
     </div>
   );
 };

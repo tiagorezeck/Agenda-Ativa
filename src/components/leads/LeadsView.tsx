@@ -50,8 +50,10 @@ import {
   Download,
   Upload,
   CheckCircle2,
-  XCircle
+  XCircle,
+  UserPlus
 } from 'lucide-react';
+import { NewLeadModal } from './NewLeadModal';
 
 export const LeadsView: React.FC = () => {
   const [refreshKey, setRefreshKey] = useState(0);
@@ -97,6 +99,7 @@ export const LeadsView: React.FC = () => {
   const [localFiltro, setLocalFiltro] = useState('todos');
   const [leadSelecionado, setLeadSelecionado] = useState<LeadEntity | null>(null);
   const [modalEdicaoOpen, setModalEdicaoOpen] = useState(false);
+  const [modalNovoLeadOpen, setModalNovoLeadOpen] = useState(false);
 
   // Confirmações inline e feedback (sem window.alert / confirm)
   const [confirmActiveDeleteId, setConfirmActiveDeleteId] = useState<string | null>(null);
@@ -815,6 +818,16 @@ export const LeadsView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setModalNovoLeadOpen(true)}
+            title="Cadastrar um novo lead manualmente"
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 bg-orange-600 hover:bg-orange-500 text-white shadow-sm transition-colors cursor-pointer"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>Novo Lead</span>
+          </button>
+
           <button
             type="button"
             onClick={handleExportCsv}
@@ -2397,6 +2410,24 @@ export const LeadsView: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {modalNovoLeadOpen && (
+        <NewLeadModal
+          defaultCreateInCrm={false}
+          onClose={() => setModalNovoLeadOpen(false)}
+          onCreated={({ lead, crmCard, action }) => {
+            setAbaAtiva('ATIVOS');
+            setRefreshKey(k => k + 1);
+            setCsvFeedback({
+              tipo: 'sucesso',
+              texto:
+                action === 'created'
+                  ? `Lead "${lead.nome}" cadastrado com sucesso${crmCard ? ' e adicionado ao CRM' : ''}.`
+                  : `Lead "${lead.nome}" atualizado com sucesso${crmCard ? ' e adicionado ao CRM' : ''}.`
+            });
+          }}
+        />
       )}
     </div>
   );

@@ -40,6 +40,10 @@ const TAB_TITLES: Record<ActiveTab, { title: string; subtitle: string }> = {
   crm: { title: 'CRM', subtitle: 'Funil comercial com Follow-up / Stand By' },
   metas: { title: 'Metas & Desempenho', subtitle: 'Acompanhamento de metas financeiras, numéricas e por evento' },
   qrcode: { title: 'Links e QR Codes', subtitle: 'Divulgação, controle de abertura e download de QR Code' },
+  pagina_publica_interna: {
+    title: 'Página Pública Interna · Protocolos',
+    subtitle: 'Todos os cards de protocolos salvos, pesquisa completa, filtros e backup JSON'
+  },
   config_empresa: { title: 'Dados da Empresa', subtitle: 'Identidade institucional, logotipo, contato e LGPD' },
   config_banco: { title: 'Banco de Dados', subtitle: 'Motor DADOS DRIVE v2.0, multi-drive e Google Sheets' },
   config_usuarios: { title: 'Usuários & Permissões', subtitle: 'Cadastro de colaboradores, senhas, fotos e níveis de acesso' },

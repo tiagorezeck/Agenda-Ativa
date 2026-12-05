@@ -2044,6 +2044,8 @@ class StorageService {
       respostas: respostasDetalhadas
     };
 
+    this.archiveProtocolCards([protocolCard]);
+
     return {
       protocolo,
       id_agendamento: idAgendamento,
@@ -2110,6 +2112,273 @@ class StorageService {
           respostas: resps
         };
       });
+  }
+
+  private getProtocolArchiveStorageKey(): string {
+    return 'agenda_ativa_protocol_cards_archive_v1';
+  }
+
+  private mergeTwoProtocolCards(base: ProtocolVaultCard, incoming: ProtocolVaultCard): ProtocolVaultCard {
+    const respMap = new Map<string, ProtocolRespostaItem>();
+    for (const r of base.respostas || []) {
+      const k = String(r.id_campo || r.label || '').trim();
+      if (!k) continue;
+      respMap.set(k, {
+        id_campo: r.id_campo,
+        label: r.label || r.id_campo,
+        valor: String(r.valor || '').trim()
+      });
+    }
+    for (const r of incoming.respostas || []) {
+      const k = String(r.id_campo || r.label || '').trim();
+      if (!k) continue;
+      const incomingVal = String(r.valor || '').trim();
+      const prev = respMap.get(k);
+      if (incomingVal || !prev) {
+        respMap.set(k, {
+          id_campo: r.id_campo || prev?.id_campo || k,
+          label: r.label || prev?.label || k,
+          valor: incomingVal || prev?.valor || ''
+        });
+      }
+    }
+
+    const pick = (a?: string, b?: string) => {
+      const cleanA = String(a || '').trim();
+      const cleanB = String(b || '').trim();
+      return cleanB || cleanA;
+    };
+
+    return {
+      ...base,
+      ...incoming,
+      protocolo: pick(base.protocolo, incoming.protocolo),
+      id_agendamento: pick(base.id_agendamento, incoming.id_agendamento),
+      id_evento: pick(base.id_evento, incoming.id_evento),
+      slug_evento: pick(base.slug_evento, incoming.slug_evento),
+      evento_nome: pick(base.evento_nome, incoming.evento_nome) || 'Evento',
+      ano: incoming.ano || base.ano || extractYearFromDateIso(incoming.data_agendamento || base.criado_em),
+      sequencia: incoming.sequencia || base.sequencia || 0,
+      data_agendamento: pick(base.data_agendamento, incoming.data_agendamento),
+      hora_inicio: pick(base.hora_inicio, incoming.hora_inicio),
+      hora_fim: pick(base.hora_fim, incoming.hora_fim),
+      status: pick(base.status, incoming.status) || 'CONFIRMADO',
+      motivo_cancelamento: incoming.status === 'CANCELADO'
+        ? (incoming.motivo_cancelamento || base.motivo_cancelamento)
+        : undefined,
+      cancelado_em: incoming.status === 'CANCELADO'
+        ? (incoming.cancelado_em || base.cancelado_em)
+        : undefined,
+      criado_em: base.criado_em || incoming.criado_em || new Date().toISOString(),
+      atualizado_em: new Date().toISOString(),
+      dados_cliente: {
+        nome: pick(base.dados_cliente?.nome, incoming.dados_cliente?.nome),
+        whatsapp: pick(base.dados_cliente?.whatsapp, incoming.dados_cliente?.whatsapp),
+        email: pick(base.dados_cliente?.email, incoming.dados_cliente?.email),
+        local: pick(base.dados_cliente?.local, incoming.dados_cliente?.local),
+        aluno_ganhador: pick(base.dados_cliente?.aluno_ganhador, incoming.dados_cliente?.aluno_ganhador)
+      },
+      respostas: Array.from(respMap.values())
+    };
+  }
+
+  public getArchivedProtocolCards(): ProtocolVaultCard[] {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem(this.getProtocolArchiveStorageKey());
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((c): c is ProtocolVaultCard => Boolean(c && c.protocolo)) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  public archiveProtocolCards(cards: ProtocolVaultCard[]): ProtocolVaultCard[] {
+    if (typeof window === 'undefined' || !Array.isArray(cards) || cards.length === 0) {
+      return this.getArchivedProtocolCards();
+    }
+    const current = this.getArchivedProtocolCards();
+    const map = new Map<string, ProtocolVaultCard>();
+    for (const c of current) {
+      const key = String(c.protocolo || '').trim().toUpperCase();
+      if (key) map.set(key, c);
+    }
+    for (const incoming of cards) {
+      const key = String(incoming?.protocolo || '').trim().toUpperCase();
+      if (!key) continue;
+      const existing = map.get(key);
+      map.set(key, existing ? this.mergeTwoProtocolCards(existing, incoming) : incoming);
+    }
+    const merged = Array.from(map.values()).sort((a, b) =>
+      String(b.criado_em || b.data_agendamento || '').localeCompare(String(a.criado_em || a.data_agendamento || ''))
+    );
+    try {
+      window.localStorage.setItem(this.getProtocolArchiveStorageKey(), JSON.stringify(merged));
+    } catch {
+      // ignora erro de cota do navegador
+    }
+    return merged;
+  }
+
+  /**
+   * Monta cards de protocolo completos para TODOS os agendamentos do banco principal.
+   */
+  public buildAllLocalProtocolCards(): ProtocolVaultCard[] {
+    const eventosMap = new Map(this.db.eventos.map(e => [e.id_evento, e]));
+    const leadsMap = new Map(this.db.leads.map(l => [l.id_lead, l]));
+    const camposById = new Map(
+      this.db.campos_formulario.map(c => [
+        c.id_campo,
+        {
+          id_evento: c.id_evento,
+          label: String(c.label || c.nome_campo || '').replace(/\s*\*+\s*$/, '').trim()
+        }
+      ])
+    );
+
+    return this.db.agendamentos
+      .slice()
+      .sort((a, b) => String(b.criado_em || '').localeCompare(String(a.criado_em || '')))
+      .map(agd => {
+        const evento = eventosMap.get(agd.id_evento);
+        const lead = leadsMap.get(agd.id_lead);
+        const respsMap = new Map<string, ProtocolRespostaItem>();
+
+        for (const r of this.db.respostas) {
+          if (r.id_agendamento === agd.id_agendamento) {
+            const info = camposById.get(r.id_campo);
+            respsMap.set(r.id_campo, {
+              id_campo: r.id_campo,
+              label: info?.label || r.id_campo,
+              valor: String(r.valor || '').trim()
+            });
+          }
+        }
+
+        // Inclui respostas legadas do lead (sem id_agendamento) pertencentes ao mesmo evento
+        for (const r of this.db.respostas) {
+          if (!r.id_agendamento && r.id_lead === agd.id_lead && !respsMap.has(r.id_campo)) {
+            const info = camposById.get(r.id_campo);
+            if (!info || info.id_evento === agd.id_evento) {
+              respsMap.set(r.id_campo, {
+                id_campo: r.id_campo,
+                label: info?.label || r.id_campo,
+                valor: String(r.valor || '').trim()
+              });
+            }
+          }
+        }
+
+        const ano = extractYearFromDateIso(agd.data_agendamento || agd.criado_em);
+        const seq = extractSequenceFromProtocol(agd.protocolo, ano);
+        return {
+          protocolo: agd.protocolo,
+          id_agendamento: agd.id_agendamento,
+          id_evento: agd.id_evento,
+          slug_evento: evento?.slug || '',
+          evento_nome: evento?.nome || 'Evento',
+          ano,
+          sequencia: seq,
+          data_agendamento: normalizarDataIso(agd.data_agendamento) || agd.data_agendamento,
+          hora_inicio: normalizarHoraHHMM(agd.hora_inicio) || agd.hora_inicio,
+          hora_fim: normalizarHoraHHMM(agd.hora_fim) || agd.hora_fim,
+          status: agd.status,
+          motivo_cancelamento: agd.motivo_cancelamento,
+          cancelado_em: agd.cancelado_em,
+          criado_em: agd.criado_em,
+          dados_cliente: {
+            nome: lead?.nome || '',
+            whatsapp: lead?.whatsapp || '',
+            email: lead?.email || '',
+            local: agd.local || lead?.local || '',
+            aluno_ganhador: agd.aluno_ganhador || lead?.aluno_ganhador || ''
+          },
+          respostas: Array.from(respsMap.values())
+        };
+      });
+  }
+
+  /**
+   * Retorna a visão unificada da Página Pública Interna: sincroniza os cards do banco atual
+   * com o arquivo local persistente (preservando respostas antigas) e eventuais cards extras da nuvem.
+   */
+  public getUnifiedInternalProtocolCards(cloudCards: ProtocolVaultCard[] = []): Array<
+    ProtocolVaultCard & {
+      inMainDb: boolean;
+      inLocalArchive: boolean;
+      inCloudVault: boolean;
+      missingDataInMainDb: boolean;
+    }
+  > {
+    const dbCards = this.buildAllLocalProtocolCards();
+    if (dbCards.length > 0 || cloudCards.length > 0) {
+      this.archiveProtocolCards([...dbCards, ...cloudCards]);
+    }
+    const archivedCards = this.getArchivedProtocolCards();
+
+    const dbMap = new Map<string, ProtocolVaultCard>();
+    for (const c of dbCards) {
+      const k = String(c.protocolo || '').trim().toUpperCase();
+      if (k) dbMap.set(k, c);
+    }
+    const cloudMap = new Map<string, ProtocolVaultCard>();
+    for (const c of cloudCards) {
+      const k = String(c.protocolo || '').trim().toUpperCase();
+      if (k) cloudMap.set(k, c);
+    }
+    const archiveMap = new Map<string, ProtocolVaultCard>();
+    for (const c of archivedCards) {
+      const k = String(c.protocolo || '').trim().toUpperCase();
+      if (k) archiveMap.set(k, c);
+    }
+
+    const allKeys = new Set<string>([...dbMap.keys(), ...archiveMap.keys(), ...cloudMap.keys()]);
+    const result: Array<
+      ProtocolVaultCard & {
+        inMainDb: boolean;
+        inLocalArchive: boolean;
+        inCloudVault: boolean;
+        missingDataInMainDb: boolean;
+      }
+    > = [];
+
+    for (const key of allKeys) {
+      const fromDb = dbMap.get(key);
+      const fromArchive = archiveMap.get(key);
+      const fromCloud = cloudMap.get(key);
+
+      let merged: ProtocolVaultCard | undefined = fromArchive || fromCloud || fromDb;
+      if (!merged) continue;
+      if (fromCloud && merged !== fromCloud) merged = this.mergeTwoProtocolCards(merged, fromCloud);
+      if (fromDb && merged !== fromDb) merged = this.mergeTwoProtocolCards(merged, fromDb);
+
+      let missingDataInMainDb = false;
+      if (fromDb) {
+        const dbFilledResps = (fromDb.respostas || []).filter(r => String(r.valor || '').trim() !== '').length;
+        const mergedFilledResps = (merged.respostas || []).filter(r => String(r.valor || '').trim() !== '').length;
+        if (
+          mergedFilledResps > dbFilledResps ||
+          (!String(fromDb.dados_cliente?.local || '').trim() && String(merged.dados_cliente?.local || '').trim()) ||
+          (!String(fromDb.dados_cliente?.aluno_ganhador || '').trim() && String(merged.dados_cliente?.aluno_ganhador || '').trim()) ||
+          (!String(fromDb.dados_cliente?.nome || '').trim() && String(merged.dados_cliente?.nome || '').trim())
+        ) {
+          missingDataInMainDb = true;
+        }
+      }
+
+      result.push({
+        ...merged,
+        inMainDb: Boolean(fromDb),
+        inLocalArchive: Boolean(fromArchive),
+        inCloudVault: Boolean(fromCloud),
+        missingDataInMainDb
+      });
+    }
+
+    return result.sort((a, b) =>
+      String(b.criado_em || b.data_agendamento || '').localeCompare(String(a.criado_em || a.data_agendamento || ''))
+    );
   }
 
   /**
@@ -2400,6 +2669,46 @@ class StorageService {
       } catch {
         // já gravado na nuvem
       }
+    }
+
+    // Arquiva o card de protocolo localmente para garantir visualização na Página Pública Interna
+    try {
+      const cardToArchive: ProtocolVaultCard = res.data.protocol_card || {
+        protocolo: res.data.protocolo,
+        id_agendamento: res.data.id_agendamento,
+        id_evento: this.db.eventos.find(e => e.slug === payloadLimpo.slug_evento)?.id_evento || '',
+        slug_evento: payloadLimpo.slug_evento,
+        evento_nome: res.data.evento_nome,
+        ano: extractYearFromDateIso(res.data.data),
+        sequencia: extractSequenceFromProtocol(res.data.protocolo, extractYearFromDateIso(res.data.data)),
+        data_agendamento: normalizarDataIso(res.data.data) || res.data.data,
+        hora_inicio: normalizarHoraHHMM(res.data.hora_inicio) || res.data.hora_inicio,
+        hora_fim: normalizarHoraHHMM(res.data.hora_fim) || res.data.hora_fim,
+        status: 'CONFIRMADO',
+        criado_em: new Date().toISOString(),
+        dados_cliente: {
+          nome: payloadLimpo.nome,
+          whatsapp: normalizarWhatsApp(payloadLimpo.whatsapp),
+          email: (payloadLimpo.email || '').trim().toLowerCase(),
+          local: localFinal || undefined,
+          aluno_ganhador: alunoFinal || undefined
+        },
+        respostas:
+          res.data.respostas ||
+          Object.entries(payloadLimpo.respostas_customizadas || {})
+            .filter(([, v]) => String(v || '').trim() !== '')
+            .map(([idCampo, v]) => {
+              const def = this.db.campos_formulario.find(c => c.id_campo === idCampo);
+              return {
+                id_campo: idCampo,
+                label: def?.label || idCampo,
+                valor: String(v || '').trim()
+              };
+            })
+      };
+      this.archiveProtocolCards([cardToArchive]);
+    } catch {
+      // não interrompe o fluxo de confirmação do agendamento
     }
 
     saveDriveConfig({ syncStatus: 'synced', lastSyncTimestamp: Date.now() });
@@ -3571,6 +3880,180 @@ class StorageService {
     );
     this.salvar(this.db);
     return this.db.leads.find(l => l.id_lead === lead.id_lead) || updated;
+  }
+
+  public createManualLead(input: {
+    nome: string;
+    whatsapp: string;
+    email?: string;
+    local?: string;
+    aluno_ganhador?: string;
+    origem_primeiro_evento?: string;
+    status_cliente?: StatusClienteLead;
+    observacoes?: string;
+    responsavel_id?: string;
+    respostas?: Array<{ id_campo: string; valor: string }>;
+    createCrmCard?: boolean;
+    crmEstagio?: EstagioCrm;
+    crmValorEstimado?: number;
+    mergeIfPhoneExists?: boolean;
+  }): { lead: LeadEntity; crmCard?: CrmOportunidadeEntity; action: 'created' | 'updated' } {
+    const nowIso = new Date().toISOString();
+    const nomeNorm = (input.nome || '').trim();
+    if (!nomeNorm) {
+      throw new Error('Informe o nome completo do lead.');
+    }
+
+    const digits = (input.whatsapp || '').replace(/\D/g, '');
+    const whatsappNorm = digits.length >= 10 ? normalizarWhatsApp(digits) : digits;
+    if (!whatsappNorm || whatsappNorm.length < 10) {
+      throw new Error('Informe um WhatsApp válido com DDD.');
+    }
+
+    const emailNorm = (input.email || '').trim().toLowerCase();
+    const localNorm = (input.local || '').trim() || undefined;
+    const alunoNorm = (input.aluno_ganhador || '').trim() || undefined;
+    const origemEventoId = (input.origem_primeiro_evento || '').trim();
+    const eventoObj = origemEventoId
+      ? this.db.eventos.find(e => e.id_evento === origemEventoId)
+      : undefined;
+    const responsavelId =
+      (input.responsavel_id || '').trim() ||
+      eventoObj?.responsavel_id ||
+      getLoggedInUser()?.id_usuario ||
+      'USR-001';
+    const statusCliente: StatusClienteLead = input.status_cliente || 'LEAD';
+    const obsNorm = (input.observacoes || '').trim();
+
+    const phoneTail = whatsappNorm.slice(-8);
+    const existingActive = this.db.leads.find(l => {
+      if (l.excluido) return false;
+      const d = (l.whatsapp || '').replace(/\D/g, '');
+      const n = d.length >= 10 ? normalizarWhatsApp(d) : d;
+      return n === whatsappNorm || (phoneTail.length === 8 && n.endsWith(phoneTail) && n.slice(0, 4) === whatsappNorm.slice(0, 4));
+    });
+
+    let lead: LeadEntity;
+    let action: 'created' | 'updated' = 'created';
+
+    if (existingActive && input.mergeIfPhoneExists) {
+      action = 'updated';
+      const updated = this.applyLeadUpdateInternal({
+        ...existingActive,
+        nome: nomeNorm,
+        whatsapp: whatsappNorm,
+        email: emailNorm || existingActive.email || '',
+        local: localNorm ?? existingActive.local,
+        aluno_ganhador: alunoNorm ?? existingActive.aluno_ganhador,
+        origem_primeiro_evento: origemEventoId || existingActive.origem_primeiro_evento || '',
+        status_cliente: statusCliente,
+        responsavel_id: responsavelId || existingActive.responsavel_id,
+        observacoes: obsNorm
+          ? existingActive.observacoes && existingActive.observacoes !== obsNorm
+            ? `${existingActive.observacoes}\n${obsNorm}`
+            : obsNorm
+          : existingActive.observacoes,
+        atualizado_em: nowIso
+      });
+      lead = updated || existingActive;
+    } else {
+      let newId = `LED-${gerarCodigoAleatorio(6)}`;
+      while (this.db.leads.some(l => l.id_lead === newId)) {
+        newId = `LED-${gerarCodigoAleatorio(6)}`;
+      }
+      lead = {
+        id_lead: newId,
+        nome: nomeNorm,
+        whatsapp: whatsappNorm,
+        email: emailNorm,
+        local: localNorm,
+        aluno_ganhador: alunoNorm,
+        status_cliente: statusCliente,
+        origem_primeiro_evento: origemEventoId,
+        total_agendamentos: 0,
+        data_ultimo_agendamento: nowIso,
+        responsavel_id: responsavelId,
+        observacoes: obsNorm || undefined,
+        criado_em: nowIso,
+        atualizado_em: nowIso
+      };
+      this.db.leads = [lead, ...this.db.leads];
+    }
+
+    if (Array.isArray(input.respostas) && input.respostas.length > 0) {
+      const nonEmptyEntries = input.respostas
+        .filter(r => r.id_campo && String(r.valor || '').trim() !== '')
+        .map(r => ({
+          id_agendamento: '',
+          id_campo: r.id_campo,
+          valor: String(r.valor || '').trim()
+        }));
+      if (nonEmptyEntries.length > 0) {
+        this.applyLeadRespostasInternal(lead.id_lead, nonEmptyEntries);
+      }
+    }
+
+    let crmCard: CrmOportunidadeEntity | undefined;
+    if (input.createCrmCard) {
+      let idOp = `CRM-${gerarCodigoAleatorio(6)}`;
+      while (this.db.crm.some(c => c.id_oportunidade === idOp)) {
+        idOp = `CRM-${gerarCodigoAleatorio(6)}`;
+      }
+      const valorMensal = Number(eventoObj?.produto_valor_mensal) || 0;
+      const parcelas = Math.max(1, Number(eventoObj?.produto_parcelas) || 1);
+      const valorEvento =
+        Number(eventoObj?.produto_valor) || (valorMensal > 0 ? valorMensal * parcelas : 0);
+      const valorFinal =
+        typeof input.crmValorEstimado === 'number' && !Number.isNaN(input.crmValorEstimado) && input.crmValorEstimado >= 0
+          ? input.crmValorEstimado
+          : valorEvento;
+      const estagio: EstagioCrm = input.crmEstagio || 'ENTRADA';
+
+      crmCard = {
+        id_oportunidade: idOp,
+        id_lead: lead.id_lead,
+        titulo: lead.nome,
+        produto_nome: eventoObj?.produto_nome || eventoObj?.nome || undefined,
+        produto_valor_mensal: valorMensal > 0 ? valorMensal : undefined,
+        produto_parcelas: valorMensal > 0 ? parcelas : undefined,
+        estagio,
+        sub_status: estagio === 'FOLLOW_UP_STAND_BY' ? 'FOLLOW' : undefined,
+        valor_estimado: valorFinal,
+        valor_fechado: estagio === 'GANHO' ? valorFinal : 0,
+        responsavel_id: responsavelId,
+        data_proximo_followup: nowIso.slice(0, 10),
+        ordem_coluna: 1,
+        criado_em: nowIso,
+        atualizado_em: nowIso
+      };
+      this.db.crm = [crmCard, ...this.db.crm];
+      this.addCrmHistory(
+        idOp,
+        'MUDANCA_ESTAGIO',
+        eventoObj
+          ? `Lead cadastrado manualmente com vínculo ao evento "${eventoObj.nome}".`
+          : 'Lead cadastrado manualmente no sistema.',
+        responsavelId
+      );
+    }
+
+    this.log(
+      'INFO',
+      action === 'created' ? 'LEAD_CREATED_MANUAL' : 'LEAD_UPDATED_MANUAL',
+      `Lead ${lead.nome} (${lead.id_lead}) ${action === 'created' ? 'cadastrado' : 'atualizado'} manualmente${eventoObj ? ` no evento "${eventoObj.nome}"` : ''}${crmCard ? ` + card ${crmCard.id_oportunidade} no CRM` : ''}.`
+    );
+
+    if (action === 'created') {
+      this.adicionarNotificacao(
+        'LEAD',
+        'Novo Lead Cadastrado',
+        `${lead.nome} foi cadastrado manualmente${eventoObj ? ` (${eventoObj.nome})` : ''}.`
+      );
+    }
+
+    this.salvar(this.db);
+    const refreshedLead = this.db.leads.find(l => l.id_lead === lead.id_lead) || lead;
+    return { lead: refreshedLead, crmCard, action };
   }
 
   public updateLeadClientStatus(idLead: string, novoStatus: StatusClienteLead) {
