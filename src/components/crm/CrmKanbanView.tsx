@@ -1334,22 +1334,23 @@ export const CrmKanbanView: React.FC = () => {
                               comentarioPopover?.idOportunidade === card.id_oportunidade &&
                               comentarioPopover.pinned;
                             return (
-                              <div className="pt-1 border-t border-current/10 flex items-center gap-1">
+                              <div className="@container pt-1 border-t border-current/10 flex items-center gap-1 min-w-0">
                                 <button
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     openFollowStandModal(card, 'FOLLOW');
                                   }}
-                                  title="Marcar / comentar motivo de Follow-up"
-                                  className={`flex-1 py-1 px-1.5 rounded text-[10px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                                  title="Follow-up · Clique para marcar ou comentar motivo"
+                                  className={`flex-1 min-w-0 py-0.5 px-1 @[185px]:px-1.5 rounded text-[9.5px] leading-tight font-bold flex items-center justify-center gap-0.5 @[185px]:gap-1 transition-all cursor-pointer ${
                                     subStatus === 'FOLLOW'
                                       ? 'bg-amber-300 hover:bg-amber-400 text-amber-950 dark:bg-amber-800 dark:hover:bg-amber-700 dark:text-amber-50 border border-amber-400 dark:border-amber-600 shadow-xs'
                                       : 'bg-white/75 hover:bg-amber-100 text-neutral-600 hover:text-amber-950 dark:bg-neutral-900/80 dark:hover:bg-amber-950/60 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-700'
                                   }`}
                                 >
                                   <Zap className="w-2.5 h-2.5 shrink-0" />
-                                  <span className="truncate">Follow-up</span>
+                                  <span className="hidden @[185px]:inline truncate">Follow-up</span>
+                                  <span className="@[185px]:hidden">FU</span>
                                 </button>
                                 <button
                                   type="button"
@@ -1357,15 +1358,16 @@ export const CrmKanbanView: React.FC = () => {
                                     e.stopPropagation();
                                     openFollowStandModal(card, 'STAND');
                                   }}
-                                  title="Marcar / comentar motivo de Stand By"
-                                  className={`flex-1 py-1 px-1.5 rounded text-[10px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                                  title="Stand By · Clique para marcar ou comentar motivo"
+                                  className={`flex-1 min-w-0 py-0.5 px-1 @[185px]:px-1.5 rounded text-[9.5px] leading-tight font-bold flex items-center justify-center gap-0.5 @[185px]:gap-1 transition-all cursor-pointer ${
                                     subStatus === 'STAND'
                                       ? 'bg-neutral-700 hover:bg-neutral-800 text-white dark:bg-neutral-200 dark:hover:bg-white dark:text-neutral-900 border border-neutral-800 dark:border-neutral-300 shadow-xs'
                                       : 'bg-white/75 hover:bg-neutral-200 text-neutral-600 hover:text-neutral-900 dark:bg-neutral-900/80 dark:hover:bg-neutral-800 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-700'
                                   }`}
                                 >
                                   <PauseCircle className="w-2.5 h-2.5 shrink-0" />
-                                  <span className="truncate">Stand By</span>
+                                  <span className="hidden @[185px]:inline truncate">Stand By</span>
+                                  <span className="@[185px]:hidden">SB</span>
                                 </button>
                                 <button
                                   type="button"
@@ -1403,7 +1405,7 @@ export const CrmKanbanView: React.FC = () => {
                                       : 'bg-white/75 hover:bg-neutral-100 border-neutral-200 text-neutral-400 hover:text-neutral-700 dark:bg-neutral-900/80 dark:border-neutral-700 dark:text-neutral-500'
                                   }`}
                                 >
-                                  <MessageSquareText className="w-3.5 h-3.5" />
+                                  <MessageSquareText className="w-3 h-3" />
                                   {Boolean(motivoAtivo) && (
                                     <span
                                       className={`absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ${
