@@ -24,7 +24,9 @@ import {
   Clock,
   Filter,
   BarChart3,
-  Award
+  Award,
+  ChevronDown,
+  Target
 } from 'lucide-react';
 
 function getBrazilDateISO(offsetDays: number = 0): string {
@@ -62,7 +64,7 @@ function isoTimestampToBrazilDate(isoOrDate?: string): string {
 }
 
 export const DashboardView: React.FC = () => {
-  const [, setSyncTick] = useState(0);
+  const [syncTick, setSyncTick] = useState(0);
 
   useEffect(() => {
     const unsubStorage = storage.subscribe(() => setSyncTick((t) => t + 1));
@@ -81,6 +83,12 @@ export const DashboardView: React.FC = () => {
   const [eventoFiltro, setEventoFiltro] = useState<string>('todos');
   const [responsavelFiltro, setResponsavelFiltro] = useState<string>('todos');
   const [statusFiltro, setStatusFiltro] = useState<string>('todos');
+
+  // Expansão / recolhimento de detalhes nos cards de Vendas e Conversão
+  const [vendasExpandido, setVendasExpandido] = useState(false);
+  const [conversaoExpandida, setConversaoExpandida] = useState(false);
+  const [detalhamentoVendasExpandido, setDetalhamentoVendasExpandido] = useState(false);
+  const [metasExpandido, setMetasExpandido] = useState(true);
 
   const hojeStr = getBrazilDateISO(0);
   const seteDiasAtras = getBrazilDateISO(-7);
@@ -456,6 +464,164 @@ export const DashboardView: React.FC = () => {
     });
   }, [crmFiltrado]);
 
+  // Todas as Metas com classificação de cor:
+  // Azul: >= 115% (15% ou mais acima da meta)
+  // Verde: 100% a 114% (bateu a meta até 14% acima)
+  // Vermelho: < 100% (não bateu a meta)
+  const getMetaStatusStyle = (pctReal: number) => {
+    if (pctReal >= 115) {
+      return {
+        tier: 'SUPEROU' as const,
+        label: `+${pctReal - 100}% acima`,
+        card: 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-200 dark:border-blue-800/70',
+        text: 'text-blue-700 dark:text-blue-300',
+        badge: 'bg-blue-600 text-white',
+        bar: 'bg-blue-600 dark:bg-blue-500'
+      };
+    }
+    if (pctReal >= 100) {
+      return {
+        tier: 'BATEU' as const,
+        label: pctReal === 100 ? 'Meta batida' : `+${pctReal - 100}% (batida)`,
+        card: 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70',
+        text: 'text-emerald-700 dark:text-emerald-300',
+        badge: 'bg-emerald-600 text-white',
+        bar: 'bg-emerald-600 dark:bg-emerald-500'
+      };
+    }
+    return {
+      tier: 'ABAIXO' as const,
+      label: 'Abaixo da meta',
+      card: 'bg-rose-50/70 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/70',
+      text: 'text-rose-700 dark:text-rose-300',
+      badge: 'bg-rose-600 text-white',
+      bar: 'bg-rose-600 dark:bg-rose-500'
+    };
+  };
+
+  const metasResumo = useMemo(() => {
+    const allMetas = db.metas || [];
+    const activeLeadIds = new Set(activeLeads.map((l) => l.id_lead));
+    const calcPct = (atual: number, alvo: number) => {
+      if (alvo > 0) return Math.round((atual / alvo) * 100);
+      return atual > 0 ? 100 : 0;
+    };
+
+    return allMetas.map((meta) => {
+      const responsavel = (db.usuarios || []).find((u) => u.id_usuario === meta.responsavel_id);
+      const responsavelNome = responsavel?.nome || 'Geral (Equipe)';
+
+      if (meta.tipo === 'EVENTO') {
+        const evento = meta.id_evento ? eventoById.get(meta.id_evento) : undefined;
+        const visitas = Number(evento?.visitas) || 0;
+        const agdsDoEvento = (db.agendamentos || []).filter(
+          (a) => a.id_evento === meta.id_evento && activeLeadIds.has(a.id_lead)
+        );
+        const agdIdsDoEvento = new Set(agdsDoEvento.map((a) => a.id_agendamento));
+        const leadsDoEventoIds = new Set<string>();
+        agdsDoEvento.forEach((a) => leadsDoEventoIds.add(a.id_lead));
+        activeLeads.forEach((l) => {
+          if (l.origem_primeiro_evento === meta.id_evento) leadsDoEventoIds.add(l.id_lead);
+        });
+        const leadsCount = leadsDoEventoIds.size;
+        const atendidosCount = agdsDoEvento.filter((a) => a.status === 'REALIZADO').length;
+
+        const crmDoEvento = (db.crm || []).filter((c) => {
+          if (!activeLeadIds.has(c.id_lead)) return false;
+          if (c.id_agendamento_origem) return agdIdsDoEvento.has(c.id_agendamento_origem);
+          const leadObj = leadById.get(c.id_lead);
+          return leadObj?.origem_primeiro_evento === meta.id_evento;
+        });
+        const totalFunil = crmDoEvento.length;
+        const ganhosFunil = crmDoEvento.filter((c) => c.estagio === 'GANHO').length;
+        const baseAgendado = totalFunil > 0 ? totalFunil : agdsDoEvento.length;
+        const convAgendadosPct =
+          baseAgendado > 0 ? Math.round((ganhosFunil / baseAgendado) * 1000) / 10 : 0;
+        const convAtendidosPct =
+          atendidosCount > 0 ? Math.round((ganhosFunil / atendidosCount) * 1000) / 10 : 0;
+
+        const alvoVisitas = Number(meta.meta_visitas) || 0;
+        const alvoLeads = Number(meta.meta_leads) || 0;
+        const alvoConversao = Number(meta.meta_conversao) || 0;
+
+        const pctVisitas = calcPct(visitas, alvoVisitas);
+        const pctLeads = calcPct(leadsCount, alvoLeads);
+        const pctConvAtendidos = calcPct(convAtendidosPct, alvoConversao);
+
+        const ativos: number[] = [];
+        if (alvoVisitas > 0) ativos.push(pctVisitas);
+        if (alvoLeads > 0) ativos.push(pctLeads);
+        if (alvoConversao > 0) ativos.push(pctConvAtendidos);
+        const pctGeral = ativos.length > 0 ? Math.min(...ativos) : 0;
+
+        return {
+          meta,
+          responsavelNome,
+          pctGeral,
+          isEvento: true as const,
+          itens: [
+            {
+              label: 'Visitas',
+              atualTexto: String(visitas),
+              alvoTexto: String(alvoVisitas),
+              pct: pctVisitas
+            },
+            {
+              label: 'Leads',
+              atualTexto: String(leadsCount),
+              alvoTexto: String(alvoLeads),
+              pct: pctLeads
+            },
+            {
+              label: 'Conv. Atendidos',
+              atualTexto: `${convAtendidosPct}%`,
+              alvoTexto: `${alvoConversao}%`,
+              pct: pctConvAtendidos,
+              extra: `${ganhosFunil}/${atendidosCount} · Agend.: ${convAgendadosPct}% (${ganhosFunil}/${baseAgendado})`
+            }
+          ]
+        };
+      }
+
+      let atual = 0;
+      if (meta.tipo === 'DINHEIRO') {
+        atual = (db.crm || [])
+          .filter(
+            (c) =>
+              c.estagio === 'GANHO' &&
+              (meta.responsavel_id === 'GERAL' || c.responsavel_id === meta.responsavel_id)
+          )
+          .reduce((acc, c) => acc + (c.valor_fechado || c.valor_estimado || 0), 0);
+      } else if (meta.tipo === 'NUMERO') {
+        atual = (db.agendamentos || []).filter((a) => {
+          if (meta.responsavel_id === 'GERAL') return true;
+          const lead = leadById.get(a.id_lead);
+          const ev = eventoById.get(a.id_evento);
+          return (
+            lead?.responsavel_id === meta.responsavel_id ||
+            ev?.responsavel_id === meta.responsavel_id
+          );
+        }).length;
+      } else {
+        atual = Number(meta.valor_manual) || 0;
+      }
+
+      const alvo = Number(meta.meta_alvo) || 0;
+      const pctGeral = calcPct(atual, alvo);
+
+      return {
+        meta,
+        responsavelNome,
+        pctGeral,
+        isEvento: false as const,
+        atualTexto:
+          meta.tipo === 'DINHEIRO' ? formatarMoedaBRL(atual) : String(atual),
+        alvoTexto:
+          meta.tipo === 'DINHEIRO' ? formatarMoedaBRL(alvo) : String(alvo)
+      };
+    });
+  }, [syncTick, db.metas, db.usuarios, db.agendamentos, db.crm, activeLeads, eventoById, leadById]);
+
   return (
     <div className="space-y-6">
       {/* Barra de Filtros */}
@@ -628,18 +794,38 @@ export const DashboardView: React.FC = () => {
         </div>
 
         {/* 8. Vendas Conquistadas (Matrículas pagas em destaque + Parcelas + Outros = Total) */}
-        <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl flex items-start justify-between gap-2 shadow-sm transition-colors">
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
-              Vendas Conquistadas
-            </p>
-            <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 font-mono tabular-nums truncate">
-              {formatarMoedaBRL(resumoVendas.matriculaTotal)}
-            </p>
-            <p className="text-[10px] font-medium uppercase tracking-wide text-emerald-600/80 dark:text-emerald-400/80">
+        <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-sm transition-colors self-start">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                Vendas Conquistadas
+              </p>
+              <p className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 mt-1 font-mono tabular-nums truncate">
+                {formatarMoedaBRL(resumoVendas.matriculaTotal)}
+              </p>
+            </div>
+            <div className="p-2 rounded-lg bg-emerald-50 dark:bg-neutral-800 text-emerald-600 dark:text-emerald-400 shrink-0">
+              <DollarSign className="w-5 h-5" />
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setVendasExpandido((prev) => !prev)}
+            aria-expanded={vendasExpandido}
+            title={vendasExpandido ? 'Recolher detalhes' : 'Expandir detalhes'}
+            className="mt-1 w-full flex items-center justify-between gap-1 text-left group cursor-pointer"
+          >
+            <span className="text-[11px] font-medium text-emerald-600/80 dark:text-emerald-400/80 group-hover:text-emerald-700 dark:group-hover:text-emerald-300 transition-colors">
               Matrículas pagas
-            </p>
-            <div className="mt-1.5 pt-1.5 border-t border-neutral-100 dark:border-neutral-800 space-y-0.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+            </span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 text-neutral-400 group-hover:text-neutral-600 dark:group-hover:text-neutral-200 transition-transform duration-200 shrink-0 ${
+                vendasExpandido ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+          {vendasExpandido && (
+            <div className="mt-2 pt-2 border-t border-neutral-100 dark:border-neutral-800 space-y-0.5 text-[11px] text-neutral-500 dark:text-neutral-400">
               <div className="flex items-center justify-between gap-2">
                 <span>Parcelas</span>
                 <span className="font-mono tabular-nums text-neutral-700 dark:text-neutral-300">
@@ -659,35 +845,49 @@ export const DashboardView: React.FC = () => {
                 </span>
               </div>
             </div>
-          </div>
-          <div className="p-2 rounded-lg bg-emerald-50 dark:bg-neutral-800 text-emerald-600 dark:text-emerald-400 shrink-0">
-            <DollarSign className="w-5 h-5" />
-          </div>
+          )}
         </div>
 
         {/* 9. Taxa de Conversão Comercial (Atendimentos realizados + Leads prospectados) */}
-        <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl flex items-start justify-between gap-2 shadow-sm transition-colors">
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
-              Taxa de Conversão Comercial
-            </p>
-            <p className="text-2xl font-bold text-neutral-900 dark:text-white mt-1 font-mono tabular-nums">
-              {taxaConversaoAtendimentos}%
-            </p>
-            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1">
+        <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-sm transition-colors self-start">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                Taxa de Conversão Comercial
+              </p>
+              <p className="text-2xl font-bold text-neutral-900 dark:text-white mt-1 font-mono tabular-nums">
+                {taxaConversaoAtendimentos}%
+              </p>
+            </div>
+            <div className="p-2 rounded-lg bg-orange-50 dark:bg-neutral-800 text-orange-600 dark:text-orange-400 shrink-0">
+              <TrendingUp className="w-5 h-5" />
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setConversaoExpandida((prev) => !prev)}
+            aria-expanded={conversaoExpandida}
+            title={conversaoExpandida ? 'Recolher detalhes' : 'Expandir detalhes'}
+            className="mt-1 w-full flex items-center justify-between gap-1 text-left group cursor-pointer"
+          >
+            <span className="text-[11px] text-neutral-500 dark:text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200 transition-colors truncate">
               Atendimento ➔ Venda ({totalGanhas}/{atendimentosRealizados})
-            </p>
-            <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-1 pt-1 border-t border-neutral-100 dark:border-neutral-800">
+            </span>
+            <ChevronDown
+              className={`w-3.5 h-3.5 text-neutral-400 group-hover:text-neutral-600 dark:group-hover:text-neutral-200 transition-transform duration-200 shrink-0 ${
+                conversaoExpandida ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
+          {conversaoExpandida && (
+            <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-2 pt-2 border-t border-neutral-100 dark:border-neutral-800">
               Leads prospectados:{' '}
               <span className="font-mono tabular-nums font-semibold text-neutral-600 dark:text-neutral-300">
                 {taxaConversaoLeads}%
               </span>{' '}
               ({totalGanhas}/{totalOportunidadesCrm})
             </p>
-          </div>
-          <div className="p-2 rounded-lg bg-orange-50 dark:bg-neutral-800 text-orange-600 dark:text-orange-400 shrink-0">
-            <TrendingUp className="w-5 h-5" />
-          </div>
+          )}
         </div>
 
         {/* 10. Clientes Convertidos */}
@@ -706,19 +906,33 @@ export const DashboardView: React.FC = () => {
       </div>
 
       {/* Detalhamento de Vendas: Matrícula Paga + Valor Parcelado + Outros Custos = Total Acumulado */}
-      <div className="p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-sm space-y-3 transition-colors">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-sm transition-colors">
+        <button
+          type="button"
+          onClick={() => setDetalhamentoVendasExpandido((prev) => !prev)}
+          aria-expanded={detalhamentoVendasExpandido}
+          className="w-full flex flex-wrap items-center justify-between gap-2 text-left group cursor-pointer"
+        >
           <div className="flex items-center gap-2">
             <DollarSign className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
             <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
               Detalhamento de Vendas (Etapa Ganho)
             </h3>
           </div>
-          <span className="text-[11px] text-neutral-500 dark:text-neutral-400 font-mono">
-            Matrícula + Total de Parcelas + Outros Custos
-          </span>
-        </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] text-neutral-500 dark:text-neutral-400 font-mono">
+              Matrícula + Total de Parcelas + Outros Custos
+            </span>
+            <ChevronDown
+              className={`w-4 h-4 text-neutral-400 group-hover:text-neutral-600 dark:group-hover:text-neutral-200 transition-transform duration-200 shrink-0 ${
+                detalhamentoVendasExpandido ? 'rotate-180' : ''
+              }`}
+            />
+          </div>
+        </button>
 
+        {detalhamentoVendasExpandido && (
+          <div className="mt-3 space-y-3">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {/* Matrícula Paga */}
           <div className="p-3.5 rounded-xl bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 space-y-1">
@@ -805,6 +1019,172 @@ export const DashboardView: React.FC = () => {
                   </span>
                 ))}
               </div>
+            )}
+          </div>
+        )}
+          </div>
+        )}
+      </div>
+
+      {/* Card de Metas (Todas — layout horizontal compacto, sincronizado automaticamente) */}
+      <div className="px-5 py-3.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-sm transition-colors">
+        <button
+          type="button"
+          onClick={() => setMetasExpandido((prev) => !prev)}
+          aria-expanded={metasExpandido}
+          className="w-full flex flex-wrap items-center justify-between gap-2 text-left group cursor-pointer"
+        >
+          <div className="flex items-center gap-2">
+            <Target className="w-4 h-4 text-orange-600 dark:text-orange-400" />
+            <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+              Metas ({metasResumo.length})
+            </h3>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="hidden sm:flex items-center gap-3 text-[11px] text-neutral-500 dark:text-neutral-400">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-blue-600" />
+                ≥15% acima
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-emerald-600" />
+                Batida (100–114%)
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-rose-600" />
+                Não batida
+              </span>
+            </div>
+            <ChevronDown
+              className={`w-4 h-4 text-neutral-400 group-hover:text-neutral-600 dark:group-hover:text-neutral-200 transition-transform duration-200 shrink-0 ${
+                metasExpandido ? 'rotate-180' : ''
+              }`}
+            />
+          </div>
+        </button>
+
+        {metasExpandido && (
+          <div className="mt-3 space-y-2.5">
+            {metasResumo.length === 0 ? (
+              <p className="text-xs text-neutral-400 dark:text-neutral-500 py-3 text-center">
+                Nenhuma meta cadastrada ainda. Crie metas na aba Metas para acompanhar aqui automaticamente.
+              </p>
+            ) : (
+              <>
+                {/* Metas de Evento — cada meta em uma faixa horizontal com indicadores lado a lado */}
+                {metasResumo
+                  .filter((item) => item.isEvento)
+                  .map((item) => {
+                    if (!item.isEvento) return null;
+                    const st = getMetaStatusStyle(item.pctGeral);
+                    return (
+                      <div
+                        key={item.meta.id_meta}
+                        className="p-2.5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-950/60 flex flex-col lg:flex-row lg:items-center gap-2.5"
+                      >
+                        <div className="lg:w-56 shrink-0 flex items-center justify-between lg:justify-start gap-2.5 px-1">
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-bold text-neutral-900 dark:text-white truncate" title={item.meta.titulo}>
+                              {item.meta.titulo}
+                            </p>
+                            <p className="text-[10px] text-neutral-500 dark:text-neutral-400 truncate">
+                              {item.responsavelNome}
+                              {item.meta.periodo ? ` · ${item.meta.periodo}` : ''}
+                            </p>
+                          </div>
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold font-mono tabular-nums shrink-0 ${st.badge}`}
+                            title={st.label}
+                          >
+                            {item.pctGeral}%
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 flex-1 min-w-0">
+                          {item.itens.map((sub) => {
+                            const subSt = getMetaStatusStyle(sub.pct);
+                            return (
+                              <div
+                                key={sub.label}
+                                className={`px-3 py-2 rounded-lg border space-y-1 min-w-0 ${subSt.card}`}
+                              >
+                                <div className="flex items-center justify-between gap-1.5 text-[11px]">
+                                  <span className="font-semibold text-neutral-700 dark:text-neutral-200 truncate">
+                                    {sub.label}
+                                  </span>
+                                  <span className="font-mono tabular-nums text-neutral-800 dark:text-neutral-100 shrink-0">
+                                    <strong>{sub.atualTexto}</strong>
+                                    <span className="text-neutral-400">/{sub.alvoTexto}</span>{' '}
+                                    <span className={`font-bold ${subSt.text}`}>({sub.pct}%)</span>
+                                  </span>
+                                </div>
+                                <div className="w-full h-1.5 rounded-full bg-white/80 dark:bg-neutral-800 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all duration-500 ${subSt.bar}`}
+                                    style={{ width: `${Math.min(100, Math.max(0, sub.pct))}%` }}
+                                  />
+                                </div>
+                                {sub.extra && (
+                                  <p className="text-[10px] text-neutral-500 dark:text-neutral-400 font-mono truncate" title={sub.extra}>
+                                    {sub.extra}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                {/* Metas Gerais (Financeira, Numérica, Manual) — lado a lado na horizontal */}
+                {metasResumo.some((item) => !item.isEvento) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+                    {metasResumo
+                      .filter((item) => !item.isEvento)
+                      .map((item) => {
+                        if (item.isEvento) return null;
+                        const st = getMetaStatusStyle(item.pctGeral);
+                        return (
+                          <div
+                            key={item.meta.id_meta}
+                            className={`px-3 py-2.5 rounded-xl border space-y-1.5 min-w-0 transition-colors ${st.card}`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-xs font-bold text-neutral-900 dark:text-white truncate" title={item.meta.titulo}>
+                                  {item.meta.titulo}
+                                </p>
+                                <p className="text-[10px] text-neutral-500 dark:text-neutral-400 truncate">
+                                  {item.responsavelNome}
+                                  {item.meta.periodo ? ` · ${item.meta.periodo}` : ''}
+                                </p>
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded-md text-[10px] font-bold font-mono tabular-nums shrink-0 ${st.badge}`}
+                              >
+                                {item.pctGeral}%
+                              </span>
+                            </div>
+                            <div className="w-full h-1.5 rounded-full bg-white/80 dark:bg-neutral-800 overflow-hidden">
+                              <div
+                                className={`h-full rounded-full transition-all duration-500 ${st.bar}`}
+                                style={{ width: `${Math.min(100, Math.max(0, item.pctGeral))}%` }}
+                              />
+                            </div>
+                            <div className="flex items-center justify-between text-[10px] gap-2">
+                              <span className={`font-semibold truncate ${st.text}`}>{st.label}</span>
+                              <span className="font-mono tabular-nums text-neutral-700 dark:text-neutral-200 shrink-0">
+                                <strong>{item.atualTexto}</strong>
+                                <span className="text-neutral-400"> / {item.alvoTexto}</span>
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}

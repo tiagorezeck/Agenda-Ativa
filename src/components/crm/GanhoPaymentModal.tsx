@@ -6,14 +6,18 @@ import {
   ItemPagamentoVenda,
   PagamentoGanhoRegistro
 } from '../../types/database';
-import { formatarMoedaBRL, gerarCodigoAleatorio } from '../../utils/formatters';
+import {
+  formatarDataBR,
+  formatarMoedaBRL,
+  gerarCodigoAleatorio
+} from '../../utils/formatters';
 import {
   FORMA_PAGAMENTO_LABELS,
   FORMAS_PAGAMENTO_OPCOES,
   getEventoCustosResumo,
   normalizarOutrosCustos
 } from '../../utils/produtoCustos';
-import { Check, CreditCard, DollarSign, Plus, Trash2, X } from 'lucide-react';
+import { CalendarClock, Check, CreditCard, DollarSign, Plus, Trash2, X } from 'lucide-react';
 
 interface GanhoPaymentModalProps {
   card: CrmOportunidadeEntity;
@@ -145,6 +149,12 @@ export const GanhoPaymentModal: React.FC<GanhoPaymentModalProps> = ({
     Boolean(existingParc?.pago)
   );
   const [observacao, setObservacao] = useState<string>(existing?.observacao || '');
+  const [pagamentoAgendado, setPagamentoAgendado] = useState<boolean>(
+    Boolean(existing?.pagamento_agendado)
+  );
+  const [dataAgendamentoPagamento, setDataAgendamentoPagamento] = useState<string>(
+    existing?.data_agendamento_pagamento || ''
+  );
 
   const handleAddCusto = (nomeSugerido: string = '') => {
     setOutrosCustos((prev) => [
@@ -190,6 +200,12 @@ export const GanhoPaymentModal: React.FC<GanhoPaymentModalProps> = ({
     );
     const totalContrato = r2(matVal + outrosContrato + parcelasTotal);
 
+    const temMatriculaPendente = matriculaStatus === 'PENDENTE';
+    const temOutroPendente = outrosCustos.some(
+      (row) => row.incluido && parseMoney(row.valor) > 0 && !row.pago
+    );
+    const hasPendencia = temMatriculaPendente || temOutroPendente;
+
     return {
       matVal: r2(matVal),
       matPaga: r2(matPaga),
@@ -199,7 +215,8 @@ export const GanhoPaymentModal: React.FC<GanhoPaymentModalProps> = ({
       vParc,
       parcelasTotal,
       totalRecebidoAgora,
-      totalContrato
+      totalContrato,
+      hasPendencia
     };
   }, [
     matriculaStatus,
@@ -263,6 +280,12 @@ export const GanhoPaymentModal: React.FC<GanhoPaymentModalProps> = ({
       total_parcelas_contratado: resumo.parcelasTotal,
       total_recebido_agora: resumo.totalRecebidoAgora,
       total_contrato: resumo.totalContrato,
+      pagamento_pendente: resumo.hasPendencia,
+      pagamento_agendado: resumo.hasPendencia ? pagamentoAgendado : false,
+      data_agendamento_pagamento:
+        resumo.hasPendencia && pagamentoAgendado && dataAgendamentoPagamento
+          ? dataAgendamentoPagamento
+          : undefined,
       observacao: observacao.trim() || undefined
     };
 
@@ -303,7 +326,15 @@ export const GanhoPaymentModal: React.FC<GanhoPaymentModalProps> = ({
       );
     }
 
-    const descricao = `Venda confirmada (Ganho) · Recebido no ato: ${formatarMoedaBRL(
+    const statusPgtoTexto = resumo.hasPendencia
+      ? pagamentoAgendado
+        ? `Pagamento pendente (agendado${
+            dataAgendamentoPagamento ? ` para ${formatarDataBR(dataAgendamentoPagamento)}` : ''
+          })`
+        : 'Pagamento pendente (não agendado)'
+      : 'Venda confirmada (Ganho)';
+
+    const descricao = `${statusPgtoTexto} · Recebido no ato: ${formatarMoedaBRL(
       resumo.totalRecebidoAgora
     )} · Total do contrato: ${formatarMoedaBRL(resumo.totalContrato)}. ${partes.join(' | ')}${
       registro.observacao ? ` · Obs: ${registro.observacao}` : ''
@@ -425,6 +456,63 @@ export const GanhoPaymentModal: React.FC<GanhoPaymentModalProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Pergunta de agendamento quando houver pagamento pendente */}
+            {resumo.hasPendencia && (
+              <div className="p-3.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-700/80 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-amber-900 dark:text-amber-200">
+                    <CalendarClock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <div>
+                      <p className="text-xs font-bold">
+                        Pagamento pendente — foi agendado?
+                      </p>
+                      <p className="text-[10.5px] text-amber-800/80 dark:text-amber-300/80">
+                        O card permanecerá em <strong>Ganho</strong> na cor <strong>amarela</strong> até a confirmação do pagamento.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="inline-flex rounded-lg border border-amber-300 dark:border-amber-700 overflow-hidden text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setPagamentoAgendado(true)}
+                      className={`px-3 py-1 transition-colors cursor-pointer ${
+                        pagamentoAgendado
+                          ? 'bg-amber-400 text-amber-950'
+                          : 'bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 hover:bg-amber-100/70'
+                      }`}
+                    >
+                      Sim, agendado
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPagamentoAgendado(false)}
+                      className={`px-3 py-1 border-l border-amber-300 dark:border-amber-700 transition-colors cursor-pointer ${
+                        !pagamentoAgendado
+                          ? 'bg-amber-400 text-amber-950'
+                          : 'bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 hover:bg-amber-100/70'
+                      }`}
+                    >
+                      Não, em aberto
+                    </button>
+                  </div>
+                </div>
+
+                {pagamentoAgendado && (
+                  <div className="max-w-xs">
+                    <label className="block text-[11px] font-medium text-amber-900 dark:text-amber-200 mb-1">
+                      Data agendada para o pagamento
+                    </label>
+                    <input
+                      type="date"
+                      value={dataAgendamentoPagamento}
+                      onChange={(e) => setDataAgendamentoPagamento(e.target.value)}
+                      className="w-full px-3 py-1.5 bg-white dark:bg-neutral-900 border border-amber-300 dark:border-amber-700 rounded-lg font-mono text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* 2. Material e Outros Custos */}
             <div className="p-4 rounded-xl bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 space-y-3">
@@ -707,10 +795,22 @@ export const GanhoPaymentModal: React.FC<GanhoPaymentModalProps> = ({
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                className={`px-4 py-2 font-semibold rounded-lg inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors ${
+                  resumo.hasPendencia
+                    ? 'bg-amber-400 hover:bg-amber-300 text-amber-950'
+                    : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                }`}
               >
                 <Check className="w-3.5 h-3.5" />
-                <span>{existing ? 'Salvar Pagamento' : 'Confirmar Pagamento e Ganho'}</span>
+                <span>
+                  {existing
+                    ? 'Salvar Pagamento'
+                    : resumo.hasPendencia
+                      ? pagamentoAgendado
+                        ? 'Manter em Ganho (Agendado)'
+                        : 'Manter em Ganho (Pendente)'
+                      : 'Confirmar Pagamento e Ganho'}
+                </span>
               </button>
             </div>
           </div>

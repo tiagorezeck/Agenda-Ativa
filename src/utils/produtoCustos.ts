@@ -252,3 +252,18 @@ export function getCrmCardVendaBreakdown(
     pagamentosPorForma: []
   };
 }
+
+export function isGanhoPagamentoPendente(card?: CrmOportunidadeEntity | null): boolean {
+  if (!card || card.estagio !== 'GANHO') return false;
+  const reg = card.pagamento_ganho;
+  if (!reg) return false;
+  if (typeof reg.pagamento_pendente === 'boolean') return reg.pagamento_pendente;
+  return (reg.itens || []).some(
+    (item) =>
+      (item.tipo === 'MATRICULA' || item.tipo === 'OUTRO_CUSTO') &&
+      !item.isento &&
+      (Number(item.valor) || 0) > 0 &&
+      !item.pago
+  );
+}
+

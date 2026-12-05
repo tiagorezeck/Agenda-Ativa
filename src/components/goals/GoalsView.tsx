@@ -27,9 +27,11 @@ interface EventGoalMetrics {
   visitas: number;
   leadsCount: number;
   agendamentosCount: number;
+  atendidosCount: number;
   totalFunil: number;
   ganhosFunil: number;
   conversaoPct: number;
+  conversaoAtendidosPct: number;
   taxaVisitaLeadPct: number;
 }
 
@@ -123,9 +125,11 @@ export const GoalsView: React.FC = () => {
         visitas: 0,
         leadsCount: 0,
         agendamentosCount: 0,
+        atendidosCount: 0,
         totalFunil: 0,
         ganhosFunil: 0,
         conversaoPct: 0,
+        conversaoAtendidosPct: 0,
         taxaVisitaLeadPct: 0
       };
     }
@@ -152,6 +156,7 @@ export const GoalsView: React.FC = () => {
 
     const leadsCount = leadsDoEventoIds.size;
     const agendamentosCount = agdsDoEvento.length;
+    const atendidosCount = agdsDoEvento.filter(a => a.status === 'REALIZADO').length;
 
     const crmDoEvento = (db.crm || []).filter(c => {
       if (!activeLeadIds.has(c.id_lead)) return false;
@@ -164,16 +169,21 @@ export const GoalsView: React.FC = () => {
 
     const totalFunil = crmDoEvento.length;
     const ganhosFunil = crmDoEvento.filter(c => c.estagio === 'GANHO').length;
-    const conversaoPct = totalFunil > 0 ? Math.round((ganhosFunil / totalFunil) * 1000) / 10 : 0;
+    const baseAgendado = totalFunil > 0 ? totalFunil : agendamentosCount;
+    const conversaoPct = baseAgendado > 0 ? Math.round((ganhosFunil / baseAgendado) * 1000) / 10 : 0;
+    const conversaoAtendidosPct =
+      atendidosCount > 0 ? Math.round((ganhosFunil / atendidosCount) * 1000) / 10 : 0;
     const taxaVisitaLeadPct = visitas > 0 ? Math.round((leadsCount / visitas) * 1000) / 10 : 0;
 
     return {
       visitas,
       leadsCount,
       agendamentosCount,
+      atendidosCount,
       totalFunil,
       ganhosFunil,
       conversaoPct,
+      conversaoAtendidosPct,
       taxaVisitaLeadPct
     };
   };
@@ -453,6 +463,9 @@ export const GoalsView: React.FC = () => {
               const pctLeads = alvoLeads > 0
                 ? Math.min(100, Math.round((metrics.leadsCount / alvoLeads) * 100))
                 : (metrics.leadsCount > 0 ? 100 : 0);
+              const pctConversaoAtendidos = alvoConversao > 0
+                ? Math.min(100, Math.round((metrics.conversaoAtendidosPct / alvoConversao) * 100))
+                : (metrics.conversaoAtendidosPct > 0 ? 100 : 0);
               const pctConversao = alvoConversao > 0
                 ? Math.min(100, Math.round((metrics.conversaoPct / alvoConversao) * 100))
                 : (metrics.conversaoPct > 0 ? 100 : 0);
@@ -460,7 +473,7 @@ export const GoalsView: React.FC = () => {
               const todasAtingidas =
                 (alvoVisitas === 0 || metrics.visitas >= alvoVisitas) &&
                 (alvoLeads === 0 || metrics.leadsCount >= alvoLeads) &&
-                (alvoConversao === 0 || metrics.conversaoPct >= alvoConversao) &&
+                (alvoConversao === 0 || metrics.conversaoAtendidosPct >= alvoConversao) &&
                 (alvoVisitas > 0 || alvoLeads > 0 || alvoConversao > 0);
 
               return (
@@ -625,35 +638,64 @@ export const GoalsView: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* 3. Conversão no Kanban (%) */}
+                    {/* 3. Conversão sobre Atendidos (%) */}
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between text-xs">
                         <span className="flex items-center gap-1.5 font-medium text-neutral-700 dark:text-neutral-300">
                           <TrendingUp size={13} className="text-emerald-500" />
-                          <span>Conversão Kanban</span>
+                          <span>Conversão (Atendidos)</span>
                         </span>
                         <span className="font-mono font-bold text-neutral-900 dark:text-white">
-                          {metrics.conversaoPct}% <span className="text-neutral-400 font-normal">/ {alvoConversao}%</span>
+                          {metrics.conversaoAtendidosPct}% <span className="text-neutral-400 font-normal">/ {alvoConversao}%</span>
                           <span className="ml-1.5 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
-                            ({pctConversao}%)
+                            ({pctConversaoAtendidos}%)
                           </span>
                         </span>
                       </div>
                       <div className="w-full h-2 rounded-full bg-neutral-100 dark:bg-neutral-800 overflow-hidden">
                         <div
                           className={`h-full rounded-full transition-all duration-500 ${
-                            alvoConversao > 0 && metrics.conversaoPct >= alvoConversao ? 'bg-emerald-500' : 'bg-emerald-600/80'
+                            alvoConversao > 0 && metrics.conversaoAtendidosPct >= alvoConversao ? 'bg-emerald-500' : 'bg-emerald-600/80'
                           }`}
-                          style={{ width: `${pctConversao}%` }}
+                          style={{ width: `${pctConversaoAtendidos}%` }}
                         />
                       </div>
                       <div className="flex items-center justify-between text-[10px] text-neutral-500 dark:text-neutral-400">
-                        <span>{metrics.ganhosFunil} ganho(s) de {metrics.totalFunil} card(s) no Kanban</span>
+                        <span>{metrics.atendidosCount} atendido(s), {metrics.ganhosFunil} fecharam ({metrics.conversaoAtendidosPct}%)</span>
                         {todasAtingidas && (
                           <span className="text-emerald-600 dark:text-emerald-400 font-bold">
                             Metas Atingidas
                           </span>
                         )}
+                      </div>
+                    </div>
+
+                    {/* 4. Conversão sobre Total de Agendamentos / Kanban (%) */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="flex items-center gap-1.5 font-medium text-neutral-600 dark:text-neutral-400">
+                          <BarChart3 size={13} className="text-indigo-500" />
+                          <span>Conversão (Agendados)</span>
+                        </span>
+                        <span className="font-mono font-bold text-neutral-800 dark:text-neutral-200">
+                          {metrics.conversaoPct}% <span className="text-neutral-400 font-normal">/ {alvoConversao}%</span>
+                          <span className="ml-1.5 text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">
+                            ({pctConversao}%)
+                          </span>
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 rounded-full bg-neutral-100 dark:bg-neutral-800 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-500 ${
+                            alvoConversao > 0 && metrics.conversaoPct >= alvoConversao ? 'bg-emerald-500' : 'bg-indigo-500/80'
+                          }`}
+                          style={{ width: `${pctConversao}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-neutral-500 dark:text-neutral-400">
+                        <span>
+                          {metrics.totalFunil > 0 ? metrics.totalFunil : metrics.agendamentosCount} agendado(s), {metrics.ganhosFunil} fecharam ({metrics.conversaoPct}%)
+                        </span>
                       </div>
                     </div>
                   </div>

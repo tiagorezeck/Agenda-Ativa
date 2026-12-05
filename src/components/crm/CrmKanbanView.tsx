@@ -45,12 +45,16 @@ import {
   CheckCircle2,
   UserPlus,
   Check,
-  Edit
+  Edit,
+  MessageSquareText
 } from 'lucide-react';
 import { NewLeadModal } from '../leads/NewLeadModal';
 import { EditLeadModal } from '../leads/EditLeadModal';
 import { GanhoPaymentModal } from './GanhoPaymentModal';
-import { FORMA_PAGAMENTO_LABELS } from '../../utils/produtoCustos';
+import {
+  FORMA_PAGAMENTO_LABELS,
+  isGanhoPagamentoPendente
+} from '../../utils/produtoCustos';
 import {
   EventSchedulePicker,
   SchedulePickerValue,
@@ -112,6 +116,18 @@ export const CrmKanbanView: React.FC = () => {
   const [modalPerda, setModalPerda] = useState<{ idOportunidade: string; estagio: EstagioCrm } | null>(null);
   const [motivoPerdaInput, setMotivoPerdaInput] = useState('');
   const [modalGanho, setModalGanho] = useState<{ idOportunidade: string; estagio: EstagioCrm } | null>(null);
+  const [modalFollowStand, setModalFollowStand] = useState<{
+    idOportunidade: string;
+    modo: 'FOLLOW' | 'STAND';
+  } | null>(null);
+  const [motivoFollowStandInput, setMotivoFollowStandInput] = useState('');
+  const [comentarioPopover, setComentarioPopover] = useState<{
+    idOportunidade: string;
+    x: number;
+    y: number;
+    above: boolean;
+    pinned: boolean;
+  } | null>(null);
 
   // Submissão de anotação
   const [novaNota, setNovaNota] = useState('');
@@ -653,14 +669,46 @@ export const CrmKanbanView: React.FC = () => {
     setRefreshKey(k => k + 1);
   };
 
-  const handleToggleFollowStand = (idOportunidade: string) => {
-    storage.toggleCardFollowStand(idOportunidade);
-    // Atualizar card em edição se for o mesmo
-    if (cardEmEdicao && cardEmEdicao.id_oportunidade === idOportunidade) {
-      const atualizado = storage.getDatabase().crm.find(c => c.id_oportunidade === idOportunidade);
+  const openFollowStandModal = (card: CrmOportunidadeEntity, modo: 'FOLLOW' | 'STAND') => {
+    setComentarioPopover(null);
+    setModalFollowStand({ idOportunidade: card.id_oportunidade, modo });
+    setMotivoFollowStandInput(
+      modo === 'FOLLOW' ? card.motivo_followup || '' : card.motivo_standby || ''
+    );
+  };
+
+  const handleConfirmarFollowStand = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!modalFollowStand) return;
+    storage.toggleCardFollowStand(
+      modalFollowStand.idOportunidade,
+      modalFollowStand.modo,
+      motivoFollowStandInput
+    );
+    if (cardEmEdicao && cardEmEdicao.id_oportunidade === modalFollowStand.idOportunidade) {
+      const atualizado = storage
+        .getDatabase()
+        .crm.find(c => c.id_oportunidade === modalFollowStand.idOportunidade);
       if (atualizado) setCardEmEdicao({ ...atualizado });
     }
+    setModalFollowStand(null);
+    setMotivoFollowStandInput('');
     setRefreshKey(k => k + 1);
+  };
+
+  const openComentarioPopover = (
+    idOportunidade: string,
+    targetEl: HTMLElement,
+    pinned: boolean
+  ) => {
+    const rect = targetEl.getBoundingClientRect();
+    const popoverWidth = 272;
+    const margin = 12;
+    const rawX = rect.right - popoverWidth;
+    const x = Math.max(margin, Math.min(rawX, window.innerWidth - popoverWidth - margin));
+    const above = rect.top > 180;
+    const y = above ? rect.top - 8 : rect.bottom + 8;
+    setComentarioPopover({ idOportunidade, x, y, above, pinned });
   };
 
   const handleConfirmarPerda = () => {
@@ -684,6 +732,12 @@ export const CrmKanbanView: React.FC = () => {
       pagamentoGanho: registro,
       descricao: descricaoHistorico
     });
+    if (cardEmEdicao && cardEmEdicao.id_oportunidade === modalGanho.idOportunidade) {
+      const atualizado = storage
+        .getDatabase()
+        .crm.find((c) => c.id_oportunidade === modalGanho.idOportunidade);
+      if (atualizado) setCardEmEdicao({ ...atualizado });
+    }
     setModalGanho(null);
     setRefreshKey(k => k + 1);
   };
@@ -1049,8 +1103,13 @@ export const CrmKanbanView: React.FC = () => {
                             'bg-neutral-100 dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 hover:border-neutral-400 dark:hover:border-neutral-600';
                         }
                       } else if (coluna.id === 'GANHO') {
-                        cardStyle =
-                          'bg-emerald-50/80 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800/70 text-neutral-900 dark:text-emerald-100 hover:border-emerald-400 dark:hover:border-emerald-600';
+                        if (isGanhoPagamentoPendente(card)) {
+                          cardStyle =
+                            'bg-amber-50/90 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700/80 text-neutral-900 dark:text-amber-100 hover:border-amber-400 dark:hover:border-amber-500';
+                        } else {
+                          cardStyle =
+                            'bg-emerald-50/80 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800/70 text-neutral-900 dark:text-emerald-100 hover:border-emerald-400 dark:hover:border-emerald-600';
+                        }
                       } else if (coluna.id === 'PERDIDO') {
                         cardStyle =
                           'bg-red-50/80 dark:bg-red-950/35 border-red-200 dark:border-red-800/70 text-neutral-900 dark:text-red-100 hover:border-red-400 dark:hover:border-red-600';
@@ -1146,6 +1205,20 @@ export const CrmKanbanView: React.FC = () => {
                                   </span>
                                 </div>
                               )
+                            )}
+
+                            {coluna.id === 'GANHO' && isGanhoPagamentoPendente(card) && (
+                              <div className="flex items-center justify-between gap-1 px-1.5 py-0.5 rounded bg-amber-400 text-amber-950 text-[9.5px] font-bold">
+                                <span className="truncate">
+                                  {card.pagamento_ganho?.pagamento_agendado
+                                    ? `Pgto agendado${
+                                        card.pagamento_ganho.data_agendamento_pagamento
+                                          ? ` · ${formatarDataBR(card.pagamento_ganho.data_agendamento_pagamento)}`
+                                          : ''
+                                      }`
+                                    : 'Pgto pendente'}
+                                </span>
+                              </div>
                             )}
                           </div>
 
@@ -1248,38 +1321,100 @@ export const CrmKanbanView: React.FC = () => {
                             </div>
                           )}
 
-                          {/* Botão de Alternância Follow / Stand By apenas na coluna correspondente */}
-                          {isFollowUpCol && (
-                            <div className="pt-1 border-t border-current/10 flex items-center justify-between gap-1">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleToggleFollowStand(card.id_oportunidade);
-                                }}
-                                title={`Status: ${subStatus === 'FOLLOW' ? 'Follow-up (Amarelo)' : 'Stand By (Cinza)'}. Clique para alternar.`}
-                                className={`w-full py-1 px-2 rounded text-[10px] font-bold flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer ${
-                                  subStatus === 'FOLLOW'
-                                    ? 'bg-amber-200 hover:bg-amber-300 text-amber-950 dark:bg-amber-900/80 dark:hover:bg-amber-800 dark:text-amber-100 border border-amber-300 dark:border-amber-700'
-                                    : 'bg-neutral-200 hover:bg-neutral-300 text-neutral-800 dark:bg-neutral-800 dark:hover:bg-neutral-700 dark:text-neutral-200 border border-neutral-300 dark:border-neutral-600'
-                                }`}
-                              >
-                                {subStatus === 'FOLLOW' ? (
-                                  <>
-                                    <Zap className="w-3 h-3 text-amber-600 dark:text-amber-300 fill-amber-500/20" />
-                                    <span>Follow-up</span>
-                                    <ArrowRightLeft className="w-2.5 h-2.5 opacity-50 ml-0.5" />
-                                  </>
-                                ) : (
-                                  <>
-                                    <PauseCircle className="w-3 h-3 text-neutral-500 dark:text-neutral-400" />
-                                    <span>Stand By</span>
-                                    <ArrowRightLeft className="w-2.5 h-2.5 opacity-50 ml-0.5" />
-                                  </>
-                                )}
-                              </button>
-                            </div>
-                          )}
+                          {/* Botões Follow-up / Stand By + ícone de comentário (hover ou clique) */}
+                          {isFollowUpCol && (() => {
+                            const motivoAtivo =
+                              subStatus === 'FOLLOW'
+                                ? card.motivo_followup?.trim()
+                                : card.motivo_standby?.trim();
+                            const temQualquerMotivo = Boolean(
+                              card.motivo_followup?.trim() || card.motivo_standby?.trim()
+                            );
+                            const isPopoverPinnedHere =
+                              comentarioPopover?.idOportunidade === card.id_oportunidade &&
+                              comentarioPopover.pinned;
+                            return (
+                              <div className="pt-1 border-t border-current/10 flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openFollowStandModal(card, 'FOLLOW');
+                                  }}
+                                  title="Marcar / comentar motivo de Follow-up"
+                                  className={`flex-1 py-1 px-1.5 rounded text-[10px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                                    subStatus === 'FOLLOW'
+                                      ? 'bg-amber-300 hover:bg-amber-400 text-amber-950 dark:bg-amber-800 dark:hover:bg-amber-700 dark:text-amber-50 border border-amber-400 dark:border-amber-600 shadow-xs'
+                                      : 'bg-white/75 hover:bg-amber-100 text-neutral-600 hover:text-amber-950 dark:bg-neutral-900/80 dark:hover:bg-amber-950/60 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-700'
+                                  }`}
+                                >
+                                  <Zap className="w-2.5 h-2.5 shrink-0" />
+                                  <span className="truncate">Follow-up</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openFollowStandModal(card, 'STAND');
+                                  }}
+                                  title="Marcar / comentar motivo de Stand By"
+                                  className={`flex-1 py-1 px-1.5 rounded text-[10px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                                    subStatus === 'STAND'
+                                      ? 'bg-neutral-700 hover:bg-neutral-800 text-white dark:bg-neutral-200 dark:hover:bg-white dark:text-neutral-900 border border-neutral-800 dark:border-neutral-300 shadow-xs'
+                                      : 'bg-white/75 hover:bg-neutral-200 text-neutral-600 hover:text-neutral-900 dark:bg-neutral-900/80 dark:hover:bg-neutral-800 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-700'
+                                  }`}
+                                >
+                                  <PauseCircle className="w-2.5 h-2.5 shrink-0" />
+                                  <span className="truncate">Stand By</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onMouseEnter={(e) => {
+                                    if (!comentarioPopover?.pinned) {
+                                      openComentarioPopover(card.id_oportunidade, e.currentTarget, false);
+                                    }
+                                  }}
+                                  onMouseLeave={() => {
+                                    setComentarioPopover((prev) =>
+                                      prev && prev.idOportunidade === card.id_oportunidade && !prev.pinned
+                                        ? null
+                                        : prev
+                                    );
+                                  }}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (isPopoverPinnedHere) {
+                                      setComentarioPopover(null);
+                                    } else {
+                                      openComentarioPopover(card.id_oportunidade, e.currentTarget, true);
+                                    }
+                                  }}
+                                  aria-label="Ver comentário de Follow-up ou Stand By"
+                                  title={
+                                    motivoAtivo
+                                      ? 'Passe o mouse ou clique para ver o motivo'
+                                      : 'Clique para ver ou adicionar comentário'
+                                  }
+                                  className={`relative p-1 rounded border transition-colors shrink-0 cursor-pointer ${
+                                    temQualquerMotivo
+                                      ? subStatus === 'FOLLOW'
+                                        ? 'bg-amber-100 hover:bg-amber-200 border-amber-400 text-amber-900 dark:bg-amber-900/60 dark:border-amber-600 dark:text-amber-200'
+                                        : 'bg-neutral-200 hover:bg-neutral-300 border-neutral-400 text-neutral-900 dark:bg-neutral-700 dark:border-neutral-500 dark:text-neutral-100'
+                                      : 'bg-white/75 hover:bg-neutral-100 border-neutral-200 text-neutral-400 hover:text-neutral-700 dark:bg-neutral-900/80 dark:border-neutral-700 dark:text-neutral-500'
+                                  }`}
+                                >
+                                  <MessageSquareText className="w-3.5 h-3.5" />
+                                  {Boolean(motivoAtivo) && (
+                                    <span
+                                      className={`absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full ${
+                                        subStatus === 'FOLLOW' ? 'bg-amber-600' : 'bg-neutral-700 dark:bg-neutral-200'
+                                      }`}
+                                    />
+                                  )}
+                                </button>
+                              </div>
+                            );
+                          })()}
                         </div>
                       );
                     })
@@ -1474,6 +1609,237 @@ export const CrmKanbanView: React.FC = () => {
             onClose={() => setModalGanho(null)}
             onConfirm={handleConfirmarGanho}
           />
+        );
+      })()}
+
+      {/* Card flutuante de visualização do comentário (Follow-up / Stand By) */}
+      {comentarioPopover && (() => {
+        const cardPop = db.crm.find(c => c.id_oportunidade === comentarioPopover.idOportunidade);
+        if (!cardPop) return null;
+        const modoPop = getCardSubStatus(cardPop);
+        const motivoFollow = cardPop.motivo_followup?.trim();
+        const motivoStand = cardPop.motivo_standby?.trim();
+        const motivoPrincipal = modoPop === 'FOLLOW' ? motivoFollow : motivoStand;
+        const motivoSecundario = modoPop === 'FOLLOW' ? motivoStand : motivoFollow;
+        return (
+          <>
+            {comentarioPopover.pinned && (
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setComentarioPopover(null)}
+              />
+            )}
+            <div
+              style={{
+                left: `${comentarioPopover.x}px`,
+                top: `${comentarioPopover.y}px`,
+                transform: comentarioPopover.above ? 'translateY(-100%)' : 'none'
+              }}
+              onClick={(e) => e.stopPropagation()}
+              className={`fixed z-50 w-[272px] p-3 rounded-xl bg-white dark:bg-neutral-900 border shadow-xl text-xs space-y-2 ${
+                comentarioPopover.pinned ? 'pointer-events-auto' : 'pointer-events-none'
+              } ${
+                modoPop === 'FOLLOW'
+                  ? 'border-amber-300 dark:border-amber-700'
+                  : 'border-neutral-300 dark:border-neutral-600'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={`inline-flex items-center gap-1 text-[11px] font-bold ${
+                    modoPop === 'FOLLOW'
+                      ? 'text-amber-800 dark:text-amber-300'
+                      : 'text-neutral-700 dark:text-neutral-200'
+                  }`}
+                >
+                  {modoPop === 'FOLLOW' ? (
+                    <>
+                      <Zap className="w-3.5 h-3.5 text-amber-500" />
+                      <span>Motivo do Follow-up</span>
+                    </>
+                  ) : (
+                    <>
+                      <PauseCircle className="w-3.5 h-3.5 text-neutral-500" />
+                      <span>Motivo do Stand By</span>
+                    </>
+                  )}
+                </span>
+                {comentarioPopover.pinned && (
+                  <button
+                    type="button"
+                    onClick={() => setComentarioPopover(null)}
+                    aria-label="Fechar comentário"
+                    className="p-0.5 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {motivoPrincipal ? (
+                <p className="text-[11.5px] text-neutral-800 dark:text-neutral-200 whitespace-pre-wrap break-words leading-relaxed">
+                  {motivoPrincipal}
+                </p>
+              ) : (
+                <p className="text-[11px] text-neutral-400 dark:text-neutral-500 italic">
+                  Nenhum comentário registrado para {modoPop === 'FOLLOW' ? 'Follow-up' : 'Stand By'} ainda.
+                </p>
+              )}
+
+              {motivoSecundario && (
+                <div className="pt-1.5 border-t border-neutral-100 dark:border-neutral-800 space-y-0.5">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-neutral-400">
+                    {modoPop === 'FOLLOW' ? 'Último Stand By:' : 'Último Follow-up:'}
+                  </p>
+                  <p className="text-[10.5px] text-neutral-600 dark:text-neutral-400 whitespace-pre-wrap break-words">
+                    {motivoSecundario}
+                  </p>
+                </div>
+              )}
+
+              {comentarioPopover.pinned && (
+                <div className="pt-1.5 border-t border-neutral-100 dark:border-neutral-800 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => openFollowStandModal(cardPop, modoPop)}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-orange-600 dark:text-orange-400 hover:underline cursor-pointer"
+                  >
+                    <Edit className="w-3 h-3" />
+                    <span>{motivoPrincipal ? 'Editar comentário' : 'Adicionar comentário'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </>
+        );
+      })()}
+
+      {/* Modal 3B: Comentário de Follow-up / Stand By */}
+      {modalFollowStand && (() => {
+        const cardAlvo = db.crm.find(c => c.id_oportunidade === modalFollowStand.idOportunidade);
+        if (!cardAlvo) return null;
+        const ctxAlvo = getCardContext(cardAlvo);
+        const isFollow = modalFollowStand.modo === 'FOLLOW';
+        return (
+          <div
+            className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-black/65 dark:bg-black/80 backdrop-blur-sm"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setModalFollowStand(null);
+            }}
+          >
+            <form
+              onSubmit={handleConfirmarFollowStand}
+              className={`bg-white dark:bg-neutral-900 border rounded-2xl w-full max-w-md p-5 space-y-4 shadow-2xl text-neutral-900 dark:text-neutral-100 ${
+                isFollow
+                  ? 'border-amber-300 dark:border-amber-700'
+                  : 'border-neutral-300 dark:border-neutral-700'
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                      isFollow
+                        ? 'bg-amber-100 text-amber-700 dark:bg-amber-900/60 dark:text-amber-300'
+                        : 'bg-neutral-200 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-200'
+                    }`}
+                  >
+                    {isFollow ? <Zap className="w-4 h-4" /> : <PauseCircle className="w-4 h-4" />}
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold truncate">
+                      {isFollow ? 'Acompanhamento — Follow-up' : 'Em espera — Stand By'}
+                    </h3>
+                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                      {ctxAlvo.leadNomeDisplay}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setModalFollowStand(null)}
+                  className="p-1 text-neutral-400 hover:text-neutral-900 dark:hover:text-white rounded cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Alternar rapidamente entre Follow-up e Stand By */}
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-xl bg-neutral-100 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalFollowStand({ ...modalFollowStand, modo: 'FOLLOW' });
+                    setMotivoFollowStandInput(cardAlvo.motivo_followup || '');
+                  }}
+                  className={`py-1.5 rounded-lg flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    isFollow
+                      ? 'bg-amber-400 text-amber-950 shadow-xs'
+                      : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900'
+                  }`}
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  <span>Follow-up</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalFollowStand({ ...modalFollowStand, modo: 'STAND' });
+                    setMotivoFollowStandInput(cardAlvo.motivo_standby || '');
+                  }}
+                  className={`py-1.5 rounded-lg flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    !isFollow
+                      ? 'bg-neutral-700 text-white dark:bg-neutral-200 dark:text-neutral-900 shadow-xs'
+                      : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900'
+                  }`}
+                >
+                  <PauseCircle className="w-3.5 h-3.5" />
+                  <span>Stand By</span>
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300">
+                  {isFollow
+                    ? 'Por que estamos acompanhando este lead?'
+                    : 'Por que este lead está parado / em espera?'}
+                </label>
+                <textarea
+                  autoFocus
+                  rows={4}
+                  value={motivoFollowStandInput}
+                  onChange={(e) => setMotivoFollowStandInput(e.target.value)}
+                  placeholder={
+                    isFollow
+                      ? 'Ex: Aguardando conversar com o responsável, retornar na sexta-feira com proposta de bolsa...'
+                      : 'Ex: Sem disponibilidade financeira este mês, pediu para retomar contato em março...'
+                  }
+                  className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-xs text-neutral-900 dark:text-white focus:outline-none focus:border-amber-500 resize-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setModalFollowStand(null)}
+                  className="px-3.5 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg text-xs font-medium cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className={`px-4 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs ${
+                    isFollow
+                      ? 'bg-amber-400 hover:bg-amber-300 text-amber-950'
+                      : 'bg-neutral-800 hover:bg-neutral-700 dark:bg-neutral-200 dark:hover:bg-white text-white dark:text-neutral-900'
+                  }`}
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Salvar em {isFollow ? 'Follow-up' : 'Stand By'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
         );
       })()}
 
@@ -1880,40 +2246,87 @@ export const CrmKanbanView: React.FC = () => {
                 </div>
               )}
 
-              {/* Botão de Toggle Follow / Stand dentro do Modal (apenas para coluna Follow-up / Stand By) */}
-              {isCardInColumn(cardEmEdicao, 'FOLLOW_UP_STAND_BY') && (
-              <div className="p-3 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl flex items-center justify-between">
-                <div>
-                  <span className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">Modo da Oportunidade:</span>
-                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    Defina se o card está ativo em Follow-up (Amarelo) ou pausado em Stand By (Cinza)
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleToggleFollowStand(cardEmEdicao.id_oportunidade)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer ${
-                    getCardSubStatus(cardEmEdicao) === 'FOLLOW'
-                      ? 'bg-amber-200 hover:bg-amber-300 text-amber-950 dark:bg-amber-900 dark:hover:bg-amber-800 dark:text-amber-100 border border-amber-300 dark:border-amber-700'
-                      : 'bg-neutral-200 hover:bg-neutral-300 text-neutral-800 dark:bg-neutral-800 dark:hover:bg-neutral-700 dark:text-neutral-200 border border-neutral-300 dark:border-neutral-600'
-                  }`}
-                >
-                  {getCardSubStatus(cardEmEdicao) === 'FOLLOW' ? (
-                    <>
-                      <Zap className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300 fill-amber-500/20" />
-                      <span>Follow-up (Amarelo)</span>
-                      <ArrowRightLeft className="w-3 h-3 opacity-60 ml-1" />
-                    </>
-                  ) : (
-                    <>
-                      <PauseCircle className="w-3.5 h-3.5 text-neutral-500 dark:text-neutral-400" />
-                      <span>Stand By (Cinza)</span>
-                      <ArrowRightLeft className="w-3 h-3 opacity-60 ml-1" />
-                    </>
-                  )}
-                </button>
-              </div>
-              )}
+              {/* Controle Follow-up / Stand By + motivo dentro do Modal */}
+              {isCardInColumn(cardEmEdicao, 'FOLLOW_UP_STAND_BY') && (() => {
+                const subAtual = getCardSubStatus(cardEmEdicao);
+                const motivoAtual =
+                  subAtual === 'FOLLOW'
+                    ? cardEmEdicao.motivo_followup?.trim()
+                    : cardEmEdicao.motivo_standby?.trim();
+                return (
+                  <div
+                    className={`p-3.5 border rounded-xl space-y-2.5 ${
+                      subAtual === 'FOLLOW'
+                        ? 'bg-amber-50/75 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/70'
+                        : 'bg-neutral-50 dark:bg-neutral-950 border-neutral-200 dark:border-neutral-800'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200">
+                          Modo da Oportunidade:
+                        </span>
+                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                          Clique em Follow-up ou Stand By para definir o status e registrar o motivo
+                        </p>
+                      </div>
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openFollowStandModal(cardEmEdicao, 'FOLLOW')}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                            subAtual === 'FOLLOW'
+                              ? 'bg-amber-400 hover:bg-amber-300 text-amber-950 shadow-xs'
+                              : 'bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:bg-amber-50'
+                          }`}
+                        >
+                          <Zap className="w-3.5 h-3.5" />
+                          <span>Follow-up</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openFollowStandModal(cardEmEdicao, 'STAND')}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+                            subAtual === 'STAND'
+                              ? 'bg-neutral-700 hover:bg-neutral-800 text-white dark:bg-neutral-200 dark:text-neutral-900 shadow-xs'
+                              : 'bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100'
+                          }`}
+                        >
+                          <PauseCircle className="w-3.5 h-3.5" />
+                          <span>Stand By</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-current/10 flex items-start justify-between gap-2 text-xs">
+                      <div className="flex items-start gap-2 min-w-0">
+                        <MessageSquareText className="w-3.5 h-3.5 mt-0.5 text-neutral-500 shrink-0" />
+                        <div className="min-w-0">
+                          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400 block">
+                            {subAtual === 'FOLLOW' ? 'Motivo do Follow-up:' : 'Motivo do Stand By:'}
+                          </span>
+                          {motivoAtual ? (
+                            <p className="text-xs text-neutral-800 dark:text-neutral-200 whitespace-pre-wrap break-words mt-0.5">
+                              {motivoAtual}
+                            </p>
+                          ) : (
+                            <p className="text-[11px] text-neutral-400 italic mt-0.5">
+                              Nenhum comentário registrado ainda.
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openFollowStandModal(cardEmEdicao, subAtual)}
+                        className="text-[11px] font-semibold text-orange-600 dark:text-orange-400 hover:underline shrink-0 cursor-pointer"
+                      >
+                        {motivoAtual ? 'Editar' : 'Adicionar'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl text-xs">
                 <div>
@@ -1945,57 +2358,102 @@ export const CrmKanbanView: React.FC = () => {
               </div>
 
               {/* Pagamento registrado (para cards em Ganho) */}
-              {cardEmEdicao.estagio === 'GANHO' && (
-                <div className="p-4 bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/60 rounded-xl space-y-2.5 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 font-bold text-emerald-800 dark:text-emerald-300">
-                      <DollarSign className="w-4 h-4" />
-                      <span>
-                        {cardEmEdicao.pagamento_ganho
-                          ? `Pagamento Registrado · Recebido no ato: ${formatarMoedaBRL(cardEmEdicao.pagamento_ganho.total_recebido_agora)}`
-                          : 'Pagamento ainda não detalhado'}
-                      </span>
+              {cardEmEdicao.estagio === 'GANHO' && (() => {
+                const pgPendente = isGanhoPagamentoPendente(cardEmEdicao);
+                const pgReg = cardEmEdicao.pagamento_ganho;
+                return (
+                  <div
+                    className={`p-4 border rounded-xl space-y-2.5 text-xs ${
+                      pgPendente
+                        ? 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700/80'
+                        : 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/60'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div
+                        className={`flex items-center gap-1.5 font-bold ${
+                          pgPendente
+                            ? 'text-amber-900 dark:text-amber-200'
+                            : 'text-emerald-800 dark:text-emerald-300'
+                        }`}
+                      >
+                        <DollarSign className="w-4 h-4 shrink-0" />
+                        <span>
+                          {pgReg
+                            ? pgPendente
+                              ? pgReg.pagamento_agendado
+                                ? `Pagamento Agendado${
+                                    pgReg.data_agendamento_pagamento
+                                      ? ` para ${formatarDataBR(pgReg.data_agendamento_pagamento)}`
+                                      : ''
+                                  } · Recebido: ${formatarMoedaBRL(pgReg.total_recebido_agora)}`
+                                : `Pagamento Pendente · Recebido no ato: ${formatarMoedaBRL(pgReg.total_recebido_agora)}`
+                              : `Pagamento Registrado · Recebido no ato: ${formatarMoedaBRL(pgReg.total_recebido_agora)}`
+                            : 'Pagamento ainda não detalhado'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setModalGanho({
+                            idOportunidade: cardEmEdicao.id_oportunidade,
+                            estagio: 'GANHO'
+                          })
+                        }
+                        className={`px-2.5 py-1 bg-white dark:bg-neutral-900 border rounded-lg text-[11px] font-semibold cursor-pointer ${
+                          pgPendente
+                            ? 'border-amber-400 dark:border-amber-600 text-amber-900 dark:text-amber-200 hover:bg-amber-100/60 dark:hover:bg-amber-950/40'
+                            : 'border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                        }`}
+                      >
+                        {pgPendente
+                          ? 'Confirmar / Editar pagamento'
+                          : pgReg
+                            ? 'Editar pagamento'
+                            : 'Registrar pagamento'}
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setModalGanho({
-                          idOportunidade: cardEmEdicao.id_oportunidade,
-                          estagio: 'GANHO'
-                        })
-                      }
-                      className="px-2.5 py-1 bg-white dark:bg-neutral-900 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 rounded-lg text-[11px] font-semibold hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer"
-                    >
-                      {cardEmEdicao.pagamento_ganho ? 'Editar pagamento' : 'Registrar pagamento'}
-                    </button>
+                    {pgReg && (
+                      <div className="flex flex-wrap gap-1.5 text-[11px]">
+                        {pgReg.itens
+                          .filter((i) => !i.isento || i.tipo === 'MATRICULA')
+                          .map((item) => {
+                            const isItemPendente =
+                              (item.tipo === 'MATRICULA' || item.tipo === 'OUTRO_CUSTO') &&
+                              !item.isento &&
+                              item.valor > 0 &&
+                              !item.pago;
+                            return (
+                              <span
+                                key={item.id}
+                                className={`px-2 py-0.5 rounded-md border font-mono ${
+                                  item.isento
+                                    ? 'bg-neutral-100 dark:bg-neutral-800 border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300'
+                                    : item.pago
+                                      ? 'bg-emerald-100 dark:bg-emerald-900/50 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200'
+                                      : isItemPendente
+                                        ? 'bg-amber-200/80 dark:bg-amber-900/50 border-amber-400 dark:border-amber-700 text-amber-950 dark:text-amber-100'
+                                        : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300'
+                                }`}
+                              >
+                                {item.nome}:{' '}
+                                {item.isento ? 'Isento' : formatarMoedaBRL(item.valor)}
+                                {item.forma_pagamento
+                                  ? ` · ${FORMA_PAGAMENTO_LABELS[item.forma_pagamento]}`
+                                  : ''}
+                                {item.pago && !item.isento
+                                  ? ' (Pago)'
+                                  : isItemPendente
+                                    ? ' (Pendente)'
+                                    : ''}
+                              </span>
+                            );
+                          })}
+                      </div>
+                    )}
                   </div>
-                  {cardEmEdicao.pagamento_ganho && (
-                    <div className="flex flex-wrap gap-1.5 text-[11px]">
-                      {cardEmEdicao.pagamento_ganho.itens
-                        .filter((i) => !i.isento || i.tipo === 'MATRICULA')
-                        .map((item) => (
-                          <span
-                            key={item.id}
-                            className={`px-2 py-0.5 rounded-md border font-mono ${
-                              item.isento
-                                ? 'bg-neutral-100 dark:bg-neutral-800 border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300'
-                                : item.pago
-                                  ? 'bg-emerald-100 dark:bg-emerald-900/50 border-emerald-300 dark:border-emerald-700 text-emerald-800 dark:text-emerald-200'
-                                  : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300'
-                            }`}
-                          >
-                            {item.nome}:{' '}
-                            {item.isento ? 'Isento' : formatarMoedaBRL(item.valor)}
-                            {item.forma_pagamento
-                              ? ` · ${FORMA_PAGAMENTO_LABELS[item.forma_pagamento]}`
-                              : ''}
-                            {item.pago && !item.isento ? ' (Pago)' : ''}
-                          </span>
-                        ))}
-                    </div>
-                  )}
-                </div>
-              )}
+                );
+              })()}
 
               {/* Registro de Nova Interação */}
               <div className="p-4 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-3">

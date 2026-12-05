@@ -245,6 +245,9 @@ export interface PagamentoGanhoRegistro {
   total_parcelas_contratado: number;
   total_recebido_agora: number;
   total_contrato: number;
+  pagamento_pendente?: boolean; // true quando matrícula ou custo extra aplicável está pendente
+  pagamento_agendado?: boolean; // true quando o pagamento pendente foi agendado
+  data_agendamento_pagamento?: string; // YYYY-MM-DD
   observacao?: string;
 }
 
@@ -262,6 +265,8 @@ export interface CrmOportunidadeEntity {
   pagamento_ganho?: PagamentoGanhoRegistro; // Registro contábil de pagamento ao mover para Ganho
   estagio: EstagioCrm;
   sub_status?: 'FOLLOW' | 'STAND'; // 'FOLLOW' (amarelo) ou 'STAND' (cinza)
+  motivo_followup?: string; // Comentário/motivo do acompanhamento em Follow-up
+  motivo_standby?: string; // Comentário/motivo da pausa em Stand By
   valor_estimado: number;
   valor_fechado?: number;
   responsavel_id: string; // FK -> Usuario

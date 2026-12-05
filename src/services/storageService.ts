@@ -3730,20 +3730,39 @@ class StorageService {
     this.salvar(this.db);
   }
 
-  public toggleCardFollowStand(idOportunidade: string, modoForcado?: 'FOLLOW' | 'STAND'): 'FOLLOW' | 'STAND' {
+  public toggleCardFollowStand(
+    idOportunidade: string,
+    modoForcado?: 'FOLLOW' | 'STAND',
+    motivo?: string
+  ): 'FOLLOW' | 'STAND' {
     const op = this.db.crm.find(c => c.id_oportunidade === idOportunidade);
     if (!op) return 'FOLLOW';
 
     const modoAtual: 'FOLLOW' | 'STAND' = op.sub_status || (op.estagio === 'STAND_BY' ? 'STAND' : 'FOLLOW');
     const proximoModo: 'FOLLOW' | 'STAND' = modoForcado || (modoAtual === 'FOLLOW' ? 'STAND' : 'FOLLOW');
+    const mudouModo = proximoModo !== modoAtual;
 
     op.sub_status = proximoModo;
+    const motivoLimpo = motivo !== undefined ? motivo.trim() : undefined;
+    if (motivoLimpo !== undefined) {
+      if (proximoModo === 'FOLLOW') {
+        op.motivo_followup = motivoLimpo || undefined;
+      } else {
+        op.motivo_standby = motivoLimpo || undefined;
+      }
+    }
     op.atualizado_em = new Date().toISOString();
+
+    const labelModo = proximoModo === 'FOLLOW' ? '⚡ Follow-up (Amarelo)' : '⏸ Stand By (Cinza)';
+    const sufixoMotivo = motivoLimpo ? ` · Motivo: ${motivoLimpo}` : '';
+    const descHistorico = mudouModo
+      ? `Status do card alternado para ${labelModo}${sufixoMotivo}`
+      : `Comentário de ${proximoModo === 'FOLLOW' ? 'Follow-up' : 'Stand By'} atualizado${sufixoMotivo || ' (removido)'}`;
 
     this.addCrmHistory(
       idOportunidade,
-      'MUDANCA_ESTAGIO',
-      `Status do card alternado para ${proximoModo === 'FOLLOW' ? '⚡ Follow-up (Amarelo)' : '⏸ Stand By (Cinza)'}`
+      mudouModo ? 'MUDANCA_ESTAGIO' : 'NOTA',
+      descHistorico
     );
     this.salvar(this.db);
     return proximoModo;
