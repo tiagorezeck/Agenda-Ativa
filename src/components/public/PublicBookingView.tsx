@@ -831,8 +831,10 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     });
 
     try {
-      // Se ainda está confirmado no sistema, cancela primeiro liberando a vaga (respeitando o prazo limite)
-      if (liveAgd && liveStatus === 'CONFIRMADO') {
+      storage.processarExpiracoesNoShow();
+      const statusAtualCard = liveAgd?.status || liveStatus;
+      // Se ainda está confirmado no sistema (não expirado), cancela primeiro liberando a vaga (respeitando o prazo limite)
+      if (liveAgd && statusAtualCard === 'CONFIRMADO') {
         const check = storage.getCancellationEligibility(
           eventoCard,
           liveAgd.data_agendamento,
@@ -1320,10 +1322,20 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                   const eventoCard = db.eventos.find(
                     (ev) => ev.id_evento === liveAgd?.id_evento || ev.slug === item.slug_evento
                   );
-                  const liveStatus = liveAgd?.status || 'CONFIRMADO';
-                  const isCancelled = liveStatus === 'CANCELADO';
                   const dataExibida = liveAgd?.data_agendamento || item.data;
                   const horaExibida = liveAgd?.hora_inicio || item.hora_inicio;
+                  const horaFimExibida = liveAgd?.hora_fim || horaExibida;
+                  const rawStatus = liveAgd?.status || 'CONFIRMADO';
+                  const isDiaExpirado = storage.isAgendamentoDiaExpirado(
+                    dataExibida,
+                    eventoCard?.id_evento,
+                    horaFimExibida
+                  );
+                  const liveStatus =
+                    rawStatus === 'CONFIRMADO' && isDiaExpirado ? 'NO_SHOW' : rawStatus;
+                  const isCancelled = liveStatus === 'CANCELADO';
+                  const isExpiredNoShow = liveStatus === 'NO_SHOW' && isDiaExpirado;
+                  const isLiberadoRemarcacao = isCancelled || isExpiredNoShow;
                   const cancelEligibility = storage.getCancellationEligibility(
                     eventoCard,
                     dataExibida,
@@ -1340,14 +1352,16 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                       : liveStatus === 'REALIZADO'
                       ? 'Realizado'
                       : liveStatus === 'NO_SHOW'
-                      ? 'Não compareceu'
+                      ? isExpiredNoShow
+                        ? 'Não compareceu · Liberado'
+                        : 'Não compareceu'
                       : 'Confirmado';
 
                   return (
                     <div
                       key={item.protocolo}
                       className={`p-5 border rounded-2xl shadow-sm flex flex-col justify-between gap-4 transition-colors ${
-                        isCancelled
+                        isLiberadoRemarcacao
                           ? 'bg-neutral-200/80 dark:bg-neutral-800/75 border-neutral-300 dark:border-neutral-700 text-neutral-500 dark:text-neutral-400'
                           : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-900 dark:text-neutral-100'
                       }`}
@@ -1357,7 +1371,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                           <div className="flex items-center gap-1.5 min-w-0">
                             <span
                               className={`font-mono text-xs font-bold truncate ${
-                                isCancelled
+                                isLiberadoRemarcacao
                                   ? 'text-neutral-500 dark:text-neutral-400 line-through'
                                   : 'text-orange-600 dark:text-orange-400'
                               }`}
@@ -1404,7 +1418,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
 
                         <h3
                           className={`text-sm sm:text-base font-bold truncate ${
-                            isCancelled
+                            isLiberadoRemarcacao
                               ? 'text-neutral-600 dark:text-neutral-300'
                               : 'text-neutral-900 dark:text-white'
                           }`}
@@ -1414,7 +1428,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
 
                         <p
                           className={`text-xs font-mono tabular-nums ${
-                            isCancelled
+                            isLiberadoRemarcacao
                               ? 'text-neutral-500 dark:text-neutral-400 line-through'
                               : 'text-neutral-600 dark:text-neutral-400'
                           }`}
@@ -1554,6 +1568,21 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                 </div>
                               )}
 
+                              {isExpiredNoShow && (
+                                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-[11px] text-amber-900 dark:text-amber-200">
+                                  <strong>Não compareceu · Remarcação liberada:</strong> o último horário do evento já passou. Este agendamento foi encerrado na página pública e você já pode marcar outra data e horário.
+                                </div>
+                              )}
+
+                              {liveStatus === 'NO_SHOW' && !isExpiredNoShow && (
+                                <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                                  <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                                  <span>
+                                    Não pode mais cancelar. Você poderá remarcar após o encerramento do último horário do evento de hoje.
+                                  </span>
+                                </div>
+                              )}
+
                               {liveStatus === 'CONFIRMADO' && !cancelEligibility.allowed && (
                                 <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-[11px] text-amber-900 dark:text-amber-200 flex items-start gap-2">
                                   <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
@@ -1579,9 +1608,9 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                         {isConfirmingThis ? (
                           <div className="w-full flex flex-wrap items-center justify-between gap-2 bg-neutral-100 dark:bg-neutral-950/70 p-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700">
                             <span className="text-[11px] font-semibold text-neutral-800 dark:text-neutral-200">
-                              {cardActionConfirm.action === 'cancel'
+                                {cardActionConfirm.action === 'cancel'
                                 ? 'Confirmar cancelamento?'
-                                : isCancelled
+                                : isLiberadoRemarcacao
                                 ? 'Remover este cartão?'
                                 : 'Excluir e cancelar vaga?'}
                             </span>
@@ -1611,7 +1640,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                         ) : (
                           <>
                             <div className="flex flex-wrap items-center gap-2">
-                              {isCancelled && eventoCard && (
+                              {isLiberadoRemarcacao && eventoCard && (
                                 <button
                                   type="button"
                                   disabled={isBusyThis}
@@ -1619,7 +1648,9 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                                   className="px-3 py-1.5 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer shadow-sm"
                                 >
                                   <CalendarClock className="w-3.5 h-3.5" />
-                                  <span>Fazer Novo Agendamento</span>
+                                  <span>
+                                    {isExpiredNoShow ? 'Remarcar Nova Data' : 'Fazer Novo Agendamento'}
+                                  </span>
                                 </button>
                               )}
 
@@ -2146,93 +2177,126 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
             </div>
           )}
 
-          <div className="p-4 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-2xl space-y-3 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <strong className="text-neutral-900 dark:text-white">{ssResultado.evento.nome}</strong>
-              <span className="font-mono text-[11px] font-semibold text-orange-600 dark:text-orange-400">
-                {ssResultado.agendamento.status === 'CANCELADO' ? 'Cancelado' : ssResultado.agendamento.status}
-              </span>
-            </div>
-            <p className="text-neutral-600 dark:text-neutral-400">
-              Participante: <strong>{ssResultado.lead.nome}</strong> · Data atual:{' '}
-              <strong className="font-mono tabular-nums">
-                {formatarDataBR(ssResultado.agendamento.data_agendamento)} às {ssResultado.agendamento.hora_inicio}
-              </strong>
-            </p>
+          {(() => {
+            const modalDiaExpirado = storage.isAgendamentoDiaExpirado(
+              ssResultado.agendamento.data_agendamento,
+              ssResultado.evento.id_evento,
+              ssResultado.agendamento.hora_fim || ssResultado.agendamento.hora_inicio
+            );
+            const modalEffectiveStatus =
+              ssResultado.agendamento.status === 'CONFIRMADO' && modalDiaExpirado
+                ? 'NO_SHOW'
+                : ssResultado.agendamento.status;
+            const isModalExpiredNoShow = modalEffectiveStatus === 'NO_SHOW' && modalDiaExpirado;
+            const modalStatusLabel =
+              modalEffectiveStatus === 'CANCELADO'
+                ? 'Cancelado'
+                : modalEffectiveStatus === 'REALIZADO'
+                ? 'Realizado'
+                : modalEffectiveStatus === 'NO_SHOW'
+                ? isModalExpiredNoShow
+                  ? 'Não compareceu · Liberado'
+                  : 'Não compareceu'
+                : 'Confirmado';
+            const podeRemarcarNoModal =
+              modalEffectiveStatus !== 'CANCELADO' &&
+              modalEffectiveStatus !== 'REALIZADO' &&
+              (cancelCheckModal.allowed || isModalExpiredNoShow);
 
-            {ssResultado.agendamento.status !== 'CANCELADO' && !cancelCheckModal.allowed && (
-              <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200">
-                {cancelCheckModal.reason}
-              </div>
-            )}
+            return (
+              <div className="p-4 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded-2xl space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <strong className="text-neutral-900 dark:text-white">{ssResultado.evento.nome}</strong>
+                  <span className="font-mono text-[11px] font-semibold text-orange-600 dark:text-orange-400">
+                    {modalStatusLabel}
+                  </span>
+                </div>
+                <p className="text-neutral-600 dark:text-neutral-400">
+                  Participante: <strong>{ssResultado.lead.nome}</strong> · Data atual:{' '}
+                  <strong className="font-mono tabular-nums">
+                    {formatarDataBR(ssResultado.agendamento.data_agendamento)} às {ssResultado.agendamento.hora_inicio}
+                  </strong>
+                </p>
 
-            {ssResultado.agendamento.status !== 'CANCELADO' && cancelCheckModal.allowed && (
-              <div className="space-y-3 pt-2 border-t border-neutral-200 dark:border-neutral-800">
-                <div className="space-y-2">
-                  <p className="font-semibold text-neutral-800 dark:text-neutral-200">
-                    Remarcar para nova data e horário:
-                  </p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={ssRemarcarData}
-                      onChange={(e) => {
-                        setSsRemarcarData(e.target.value);
-                        setSsRemarcarSlot(null);
-                      }}
-                      className="px-2.5 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs"
-                    >
-                      <option value="">Nova data...</option>
-                      {ssDatasRemarcacao.map((d) => (
-                        <option key={d.dataIso} value={d.dataIso}>
-                          {formatarDataBR(d.dataIso)} ({d.rotulo})
-                        </option>
-                      ))}
-                    </select>
-
-                    <select
-                      disabled={!ssRemarcarData}
-                      value={ssRemarcarSlot ? `${ssRemarcarSlot.horaInicio}|${ssRemarcarSlot.horaFim}` : ''}
-                      onChange={(e) => {
-                        const [hi, hf] = e.target.value.split('|');
-                        setSsRemarcarSlot(hi ? { horaInicio: hi, horaFim: hf || hi } : null);
-                      }}
-                      className="px-2.5 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs"
-                    >
-                      <option value="">Novo horário...</option>
-                      {ssSlotsRemarcacao
-                        .filter((s) => s.disponivel)
-                        .map((s) => (
-                          <option key={s.hora_inicio} value={`${s.hora_inicio}|${s.hora_fim}`}>
-                            {s.hora_inicio} ({s.vagas_restantes} vagas)
-                          </option>
-                        ))}
-                    </select>
+                {modalEffectiveStatus !== 'CANCELADO' && !cancelCheckModal.allowed && (
+                  <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-200">
+                    {isModalExpiredNoShow
+                      ? 'O último horário do evento já passou e este agendamento foi encerrado na página pública como Não compareceu. Escolha uma nova data e horário abaixo para remarcar.'
+                      : cancelCheckModal.reason}
                   </div>
-                </div>
+                )}
 
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={ssBusy || !ssRemarcarData || !ssRemarcarSlot}
-                    onClick={handleRemarcarProtocolo}
-                    className="flex-1 py-2 px-3 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white rounded-xl font-semibold cursor-pointer"
-                  >
-                    {ssBusy ? 'Processando...' : 'Confirmar Remarcação'}
-                  </button>
+                {podeRemarcarNoModal && (
+                  <div className="space-y-3 pt-2 border-t border-neutral-200 dark:border-neutral-800">
+                    <div className="space-y-2">
+                      <p className="font-semibold text-neutral-800 dark:text-neutral-200">
+                        Remarcar para nova data e horário:
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <select
+                          value={ssRemarcarData}
+                          onChange={(e) => {
+                            setSsRemarcarData(e.target.value);
+                            setSsRemarcarSlot(null);
+                          }}
+                          className="px-2.5 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs"
+                        >
+                          <option value="">Nova data...</option>
+                          {ssDatasRemarcacao.map((d) => (
+                            <option key={d.dataIso} value={d.dataIso}>
+                              {formatarDataBR(d.dataIso)} ({d.rotulo})
+                            </option>
+                          ))}
+                        </select>
 
-                  <button
-                    type="button"
-                    disabled={ssBusy}
-                    onClick={handleCancelarProtocolo}
-                    className="py-2 px-3 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white rounded-xl font-semibold flex items-center gap-1 cursor-pointer"
-                  >
-                    <XCircle className="w-3.5 h-3.5" />
-                    <span>Cancelar Vaga</span>
-                  </button>
-                </div>
+                        <select
+                          disabled={!ssRemarcarData}
+                          value={ssRemarcarSlot ? `${ssRemarcarSlot.horaInicio}|${ssRemarcarSlot.horaFim}` : ''}
+                          onChange={(e) => {
+                            const [hi, hf] = e.target.value.split('|');
+                            setSsRemarcarSlot(hi ? { horaInicio: hi, horaFim: hf || hi } : null);
+                          }}
+                          className="px-2.5 py-2 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 rounded-lg text-xs"
+                        >
+                          <option value="">Novo horário...</option>
+                          {ssSlotsRemarcacao
+                            .filter((s) => s.disponivel)
+                            .map((s) => (
+                              <option key={s.hora_inicio} value={`${s.hora_inicio}|${s.hora_fim}`}>
+                                {s.hora_inicio} ({s.vagas_restantes} vagas)
+                              </option>
+                            ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={ssBusy || !ssRemarcarData || !ssRemarcarSlot}
+                        onClick={handleRemarcarProtocolo}
+                        className="flex-1 py-2 px-3 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white rounded-xl font-semibold cursor-pointer"
+                      >
+                        {ssBusy ? 'Processando...' : 'Confirmar Remarcação'}
+                      </button>
+
+                      {cancelCheckModal.allowed && (
+                        <button
+                          type="button"
+                          disabled={ssBusy}
+                          onClick={handleCancelarProtocolo}
+                          className="py-2 px-3 bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white rounded-xl font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          <XCircle className="w-3.5 h-3.5" />
+                          <span>Cancelar Vaga</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
+            );
+          })()}
         </div>
       </div>
     );

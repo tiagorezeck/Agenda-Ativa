@@ -973,9 +973,14 @@ function executeAtomicBookingOnDb(db, bookingData, dataFolder) {
     }
   }
 
+  applyExpiredNoShowTransitions_(db);
+
   for (var dup = 0; dup < db.agendamentos.length; dup++) {
     var exAgd = db.agendamentos[dup];
     if (exAgd.id_evento === evento.id_evento && matchingLeadIds[exAgd.id_lead] && exAgd.status !== "CANCELADO") {
+      if (exAgd.status === "NO_SHOW" && isAgendamentoDiaExpirado_(exAgd, db.horarios)) {
+        continue;
+      }
       var motivoDup = matchedContactInfo[exAgd.id_lead] || "WhatsApp ou e-mail";
       var dataParts = String(exAgd.data_agendamento || "").split("-");
       var dataBrDup = dataParts.length === 3 ? dataParts[2] + "/" + dataParts[1] + "/" + dataParts[0] : exAgd.data_agendamento;
@@ -1490,22 +1495,29 @@ function executeAtomicRescheduleOnDb(db, input) {
     }
   }
   if (!evento) return { success: false, error: "Evento não encontrado." };
-  if (agd.status === "REALIZADO" || agd.status === "NO_SHOW") {
-    return { success: false, error: "Este atendimento já foi encerrado e não pode mais ser remarcado online." };
+  applyExpiredNoShowTransitions_(db);
+  if (agd.status === "REALIZADO") {
+    return { success: false, error: "Este atendimento já foi realizado e não pode mais ser remarcado online." };
   }
-  if (evento.permite_cancelamento === false) {
-    return { success: false, error: "Este evento não permite remarcação online." };
+  var isExpiredNoShowRem = agd.status === "NO_SHOW" && isAgendamentoDiaExpirado_(agd, db.horarios);
+  if (agd.status === "NO_SHOW" && !isExpiredNoShowRem) {
+    return { success: false, error: "Você poderá remarcar após o encerramento do último horário do evento." };
   }
-  if (agd.data_agendamento && agd.hora_inicio) {
-    try {
-      var tzRem = Session.getScriptTimeZone() || "America/Sao_Paulo";
-      var targetRemDate = Utilities.parseDate(agd.data_agendamento + " " + agd.hora_inicio + ":00", tzRem, "yyyy-MM-dd HH:mm:ss");
-      var diffRemHours = (targetRemDate.getTime() - Date.now()) / (1000 * 60 * 60);
-      var minRemHours = Math.max(0, Number(evento.horas_antecedencia_cancelamento) || 0);
-      if (diffRemHours < 0 || (minRemHours > 0 && diffRemHours < minRemHours)) {
-        return { success: false, error: "O prazo limite de antecedência (" + minRemHours + "h) para alterações já foi ultrapassado." };
-      }
-    } catch (eRemDate) {}
+  if (!isExpiredNoShowRem) {
+    if (evento.permite_cancelamento === false) {
+      return { success: false, error: "Este evento não permite remarcação online." };
+    }
+    if (agd.data_agendamento && agd.hora_inicio) {
+      try {
+        var tzRem = "America/Sao_Paulo";
+        var targetRemDate = Utilities.parseDate(agd.data_agendamento + " " + agd.hora_inicio + ":00", tzRem, "yyyy-MM-dd HH:mm:ss");
+        var diffRemHours = (targetRemDate.getTime() - Date.now()) / (1000 * 60 * 60);
+        var minRemHours = Math.max(0, Number(evento.horas_antecedencia_cancelamento) || 0);
+        if (diffRemHours < 0 || (minRemHours > 0 && diffRemHours < minRemHours)) {
+          return { success: false, error: "O prazo limite de antecedência (" + minRemHours + "h) para alterações já foi ultrapassado. Você poderá remarcar após o encerramento do último horário do evento." };
+        }
+      } catch (eRemDate) {}
+    }
   }
 
   for (var b = 0; b < db.bloqueios.length; b++) {
@@ -2994,6 +3006,10 @@ function reconcileDatabaseIntegrityOnServer_(db) {
   for (var ab = 0; ab < db.agendamentos.length; ab++) {
     var agdItem = db.agendamentos[ab];
     if (!agdItem || deletedOrigins[agdItem.id_agendamento]) continue;
+    if (agdItem.status === "CONFIRMADO" && isAgendamentoDiaExpirado_(agdItem, db.horarios)) {
+      agdItem.status = "NO_SHOW";
+      mutated = true;
+    }
     var leadItem = leadById[agdItem.id_lead];
     if (leadItem && leadItem.excluido === true) continue;
 
@@ -3114,6 +3130,62 @@ function reconcileDatabaseIntegrityOnServer_(db) {
     mutated = true;
   }
 
+  return mutated;
+}
+
+function getLastEventHourForDate_(idEvento, dataIso, fallbackHora, horarios) {
+  var tzBr = "America/Sao_Paulo";
+  var maxHora = formatSheetTime_(fallbackHora || "", tzBr) || "";
+  if (maxHora === "ALL_DAY") maxHora = "";
+  var list = Array.isArray(horarios) ? horarios : [];
+  if (idEvento && list.length > 0) {
+    var diaAbrev = getDiaSemanaAbrev_(dataIso);
+    var ativos = [];
+    var doDia = [];
+    for (var i = 0; i < list.length; i++) {
+      var h = list[i];
+      if (!h || h.id_evento !== idEvento || h.ativo === false) continue;
+      ativos.push(h);
+      if (!diaAbrev || slotAppliesToWeekday_(h, diaAbrev)) {
+        doDia.push(h);
+      }
+    }
+    var target = doDia.length > 0 ? doDia : ativos;
+    for (var j = 0; j < target.length; j++) {
+      var hf = formatSheetTime_(target[j].hora_fim || target[j].hora_inicio || "", tzBr) || "";
+      if (hf && hf !== "ALL_DAY" && (!maxHora || hf > maxHora)) {
+        maxHora = hf;
+      }
+    }
+  }
+  return maxHora || "23:59";
+}
+
+function isAgendamentoDiaExpirado_(agd, horarios) {
+  if (!agd || !agd.data_agendamento) return false;
+  var tzBr = "America/Sao_Paulo";
+  var dataNorm = formatSheetDate_(agd.data_agendamento, tzBr) || String(agd.data_agendamento || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dataNorm)) return false;
+  var now = new Date();
+  var todayBr = Utilities.formatDate(now, tzBr, "yyyy-MM-dd");
+  if (dataNorm < todayBr) return true;
+  if (dataNorm > todayBr) return false;
+  var nowTimeBr = Utilities.formatDate(now, tzBr, "HH:mm");
+  var lastHour = getLastEventHourForDate_(agd.id_evento, dataNorm, agd.hora_fim || agd.hora_inicio, horarios);
+  return nowTimeBr > lastHour;
+}
+
+function applyExpiredNoShowTransitions_(db) {
+  if (!db || !Array.isArray(db.agendamentos)) return false;
+  var mutated = false;
+  for (var i = 0; i < db.agendamentos.length; i++) {
+    var agd = db.agendamentos[i];
+    if (!agd || agd.status !== "CONFIRMADO") continue;
+    if (isAgendamentoDiaExpirado_(agd, db.horarios)) {
+      agd.status = "NO_SHOW";
+      mutated = true;
+    }
+  }
   return mutated;
 }
 

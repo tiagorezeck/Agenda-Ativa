@@ -662,6 +662,13 @@ class StorageService {
       }
     }
 
+    // 5.1. Regra automática de Não Compareceu (NO_SHOW):
+    // Após vencer a última hora do evento no dia do agendamento (America/Sao_Paulo),
+    // agendamentos ainda como CONFIRMADO passam automaticamente para NO_SHOW.
+    if (this.applyExpiredNoShowTransitions(dbObj)) {
+      repaired = true;
+    }
+
     // 6. Sincronização & Backfill automático Agendamentos <-> Leads <-> CRM Kanban
     if (!options?.skipCrmBackfill) {
       // Identificar agendamentos cujo card CRM foi explicitamente excluído no histórico de logs
@@ -1731,12 +1738,28 @@ class StorageService {
 
     if (matchingLeads.size === 0) return null;
 
-    const activeBooking = this.db.agendamentos.find(
-      a =>
-        a.id_evento === evento.id_evento &&
-        matchingLeads.has(a.id_lead) &&
-        a.status !== 'CANCELADO'
-    );
+    // Garante transição automática de agendamentos expirados para NO_SHOW antes de validar duplicidade
+    if (this.applyExpiredNoShowTransitions(this.db)) {
+      this.salvar(this.db, true);
+    }
+
+    const activeBooking = this.db.agendamentos.find(a => {
+      if (a.id_evento !== evento.id_evento || !matchingLeads.has(a.id_lead)) return false;
+      if (a.status === 'CANCELADO') return false;
+      // Se marcou como NO_SHOW e o último horário do evento naquele dia já venceu,
+      // o agendamento fica liberado na página pública para o lead remarcar outra data/horário.
+      if (
+        a.status === 'NO_SHOW' &&
+        this.isAgendamentoDiaExpirado(
+          a.data_agendamento,
+          a.id_evento,
+          a.hora_fim || a.hora_inicio
+        )
+      ) {
+        return false;
+      }
+      return true;
+    });
 
     if (!activeBooking) return null;
     const matchInfo = matchingLeads.get(activeBooking.id_lead)!;
@@ -3005,6 +3028,114 @@ class StorageService {
     return { agendamento: agd, lead, evento };
   }
 
+  private getBrazilNowDateTime(): { dateIso: string; timeHHMM: string } {
+    const now = new Date();
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Sao_Paulo',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).formatToParts(now);
+    const map: Record<string, string> = {};
+    for (const p of parts) {
+      map[p.type] = p.value;
+    }
+    const hh = map.hour === '24' ? '00' : (map.hour || '00');
+    const mm = map.minute || '00';
+    return {
+      dateIso: `${map.year || '1970'}-${map.month || '01'}-${map.day || '01'}`,
+      timeHHMM: `${hh}:${mm}`
+    };
+  }
+
+  private getWeekdayAbrevFromIso(dataIso: string): string {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dataIso);
+    if (!m) return '';
+    const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0));
+    const map = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB'];
+    return map[d.getUTCDay()] || '';
+  }
+
+  public getLastEventHourForDate(
+    idEvento: string | undefined,
+    dataAgendamento: string,
+    fallbackHora?: string,
+    horariosList?: SheetDatabase['horarios']
+  ): string {
+    const dataNorm = normalizarDataIso(dataAgendamento);
+    const fbNorm = normalizarHoraHHMM(fallbackHora || '');
+    let maxHora = fbNorm && fbNorm !== 'ALL_DAY' ? fbNorm : '';
+
+    const source = horariosList || this.db.horarios || [];
+    if (idEvento && source.length > 0) {
+      const ativosEvento = source.filter(h => h && h.id_evento === idEvento && h.ativo !== false);
+      const diaAbrev = dataNorm ? this.getWeekdayAbrevFromIso(dataNorm) : '';
+      const doDia = diaAbrev
+        ? ativosEvento.filter(
+            h =>
+              !Array.isArray(h.dias_aplicaveis) ||
+              h.dias_aplicaveis.length === 0 ||
+              h.dias_aplicaveis.map((x: string) => String(x || '').toUpperCase()).includes(diaAbrev)
+          )
+        : ativosEvento;
+      const lista = doDia.length > 0 ? doDia : ativosEvento;
+      for (const h of lista) {
+        const hf = normalizarHoraHHMM(h.hora_fim || h.hora_inicio || '');
+        if (hf && hf !== 'ALL_DAY' && (!maxHora || hf > maxHora)) {
+          maxHora = hf;
+        }
+      }
+    }
+
+    return maxHora || '23:59';
+  }
+
+  public isAgendamentoDiaExpirado(
+    dataAgendamento: string,
+    idEvento?: string,
+    fallbackHora?: string,
+    horariosList?: SheetDatabase['horarios']
+  ): boolean {
+    const dataNorm = normalizarDataIso(dataAgendamento);
+    if (!dataNorm) return false;
+    const { dateIso: todayBr, timeHHMM: nowTimeBr } = this.getBrazilNowDateTime();
+    if (dataNorm < todayBr) return true;
+    if (dataNorm > todayBr) return false;
+    const lastHour = this.getLastEventHourForDate(idEvento, dataNorm, fallbackHora, horariosList);
+    return nowTimeBr > lastHour;
+  }
+
+  private applyExpiredNoShowTransitions(dbObj: SheetDatabase): boolean {
+    if (!Array.isArray(dbObj.agendamentos)) return false;
+    let mutated = false;
+    for (const agd of dbObj.agendamentos) {
+      if (!agd || agd.status !== 'CONFIRMADO') continue;
+      if (
+        this.isAgendamentoDiaExpirado(
+          agd.data_agendamento,
+          agd.id_evento,
+          agd.hora_fim || agd.hora_inicio,
+          dbObj.horarios
+        )
+      ) {
+        agd.status = 'NO_SHOW';
+        mutated = true;
+      }
+    }
+    return mutated;
+  }
+
+  public processarExpiracoesNoShow(): boolean {
+    const changed = this.applyExpiredNoShowTransitions(this.db);
+    if (changed) {
+      this.salvar(this.db, true);
+    }
+    return changed;
+  }
+
   public getCancellationEligibility(
     evento: EventoEntity | undefined,
     data: string,
@@ -3021,10 +3152,21 @@ class StorageService {
       };
     }
 
-    if (status === 'REALIZADO' || status === 'NO_SHOW') {
+    if (status === 'REALIZADO') {
       return {
         allowed: false,
-        reason: 'Este atendimento já foi encerrado e não pode mais ser cancelado online.',
+        reason: 'Este atendimento já foi realizado e não pode mais ser cancelado online.',
+        minHours
+      };
+    }
+
+    if (status === 'NO_SHOW') {
+      const expirado = this.isAgendamentoDiaExpirado(data, evento?.id_evento, horaInicio);
+      return {
+        allowed: false,
+        reason: expirado
+          ? 'Atendimento expirado (Não compareceu). Você já pode remarcar outra data e horário.'
+          : 'Não pode mais cancelar. Você poderá remarcar após o encerramento do último horário do evento.',
         minHours
       };
     }
@@ -3050,14 +3192,15 @@ class StorageService {
         if (diffHours < 0) {
           return {
             allowed: false,
-            reason: 'Não pode mais cancelar: o horário deste atendimento já passou.',
+            reason:
+              'Não pode mais cancelar: o horário deste atendimento já passou. Você poderá remarcar após o encerramento do último horário do evento.',
             minHours
           };
         }
         if (minHours > 0 && diffHours < minHours) {
           return {
             allowed: false,
-            reason: `Não pode mais cancelar: o prazo limite de ${minHours}h de antecedência já foi ultrapassado.`,
+            reason: `Não pode mais cancelar: o prazo limite de ${minHours}h de antecedência já foi ultrapassado. Você poderá remarcar após o encerramento do último horário do evento.`,
             minHours
           };
         }
@@ -3173,11 +3316,21 @@ class StorageService {
     const novaHoraInicioNorm = normalizarHoraHHMM(novaHoraInicio) || novaHoraInicio;
     const novaHoraFimNorm = normalizarHoraHHMM(novaHoraFim) || novaHoraFim || novaHoraInicioNorm;
 
+    this.processarExpiracoesNoShow();
     const { agendamento, evento } = this.findBookingByProtocol(protocolo, contatoVerificacao);
     if (agendamento.status === 'CANCELADO') {
-      throw new Error('Não é possível remarcar um agendamento cancelado.');
+      throw new Error('Não é possível remarcar um agendamento cancelado. Faça um novo agendamento.');
     }
-    this.assertCancellationWindow(evento, agendamento.data_agendamento, agendamento.hora_inicio, agendamento.status);
+    const isExpiredNoShow =
+      agendamento.status === 'NO_SHOW' &&
+      this.isAgendamentoDiaExpirado(
+        agendamento.data_agendamento,
+        agendamento.id_evento,
+        agendamento.hora_fim || agendamento.hora_inicio
+      );
+    if (!isExpiredNoShow) {
+      this.assertCancellationWindow(evento, agendamento.data_agendamento, agendamento.hora_inicio, agendamento.status);
+    }
 
     if (isCloudActive()) {
       const cfg = getDriveConfig();
