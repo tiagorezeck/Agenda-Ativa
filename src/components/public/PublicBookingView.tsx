@@ -183,6 +183,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
 
   // Meus Agendamentos salvos localmente (para acompanhamento automático na Landing Page)
   const [savedBookings, setSavedBookings] = useState<SavedPublicBooking[]>(() => readSavedPublicBookings());
+  const [dismissedNoShowBanners, setDismissedNoShowBanners] = useState<Record<string, boolean>>({});
 
   const initialLeadProfile = useMemo(() => readSavedLeadProfile(), []);
 
@@ -1251,6 +1252,135 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     </header>
   );
 
+  const getExpiredNoShowBannerItem = (onlyEvento?: EventoEntity | null) => {
+    for (const item of savedBookings) {
+      if (!item || dismissedNoShowBanners[item.protocolo]) continue;
+      const liveAgd = db.agendamentos.find(
+        (a) => a.protocolo.toUpperCase() === item.protocolo.toUpperCase()
+      );
+      const eventoItem = db.eventos.find(
+        (ev) => ev.id_evento === liveAgd?.id_evento || ev.slug === item.slug_evento
+      );
+      if (onlyEvento) {
+        const sameEvent =
+          (eventoItem && eventoItem.id_evento === onlyEvento.id_evento) ||
+          (item.slug_evento && item.slug_evento === onlyEvento.slug);
+        if (!sameEvent) continue;
+      }
+      if (eventoItem && eventoItem.agenda_publica_ativa === false) continue;
+
+      const dataItem = liveAgd?.data_agendamento || item.data;
+      const horaItem = liveAgd?.hora_inicio || item.hora_inicio;
+      const horaFimItem = liveAgd?.hora_fim || horaItem;
+      const rawStatus = liveAgd?.status || 'CONFIRMADO';
+      if (rawStatus !== 'CONFIRMADO' && rawStatus !== 'NO_SHOW') continue;
+
+      const expirado = storage.isAgendamentoDiaExpirado(
+        dataItem,
+        eventoItem?.id_evento,
+        horaFimItem
+      );
+      if (!expirado) continue;
+
+      // Se o lead já fez uma nova marcação ativa (ou já foi atendido) nesse mesmo evento, não exibe o banner
+      const jaRemarcouOuAtendido = savedBookings.some((other) => {
+        if (other.protocolo.toUpperCase() === item.protocolo.toUpperCase()) return false;
+        const otherAgd = db.agendamentos.find(
+          (a) => a.protocolo.toUpperCase() === other.protocolo.toUpperCase()
+        );
+        const sameEv =
+          (eventoItem && otherAgd?.id_evento === eventoItem.id_evento) ||
+          (item.slug_evento && other.slug_evento === item.slug_evento);
+        if (!sameEv) return false;
+        const otherStatus = otherAgd?.status || 'CONFIRMADO';
+        if (otherStatus === 'REALIZADO') return true;
+        if (otherStatus === 'CONFIRMADO') {
+          const otherExp = storage.isAgendamentoDiaExpirado(
+            otherAgd?.data_agendamento || other.data,
+            eventoItem?.id_evento,
+            otherAgd?.hora_fim || otherAgd?.hora_inicio || other.hora_inicio
+          );
+          return !otherExp;
+        }
+        return false;
+      });
+      if (jaRemarcouOuAtendido) continue;
+
+      return {
+        item,
+        eventoItem,
+        dataItem,
+        horaItem
+      };
+    }
+    return null;
+  };
+
+  const renderExpiredNoShowBanner = (onlyEvento?: EventoEntity | null) => {
+    const expiredInfo = getExpiredNoShowBannerItem(onlyEvento);
+    if (!expiredInfo) return null;
+    const { item, eventoItem, dataItem, horaItem } = expiredInfo;
+    const eventoNomeBanner = eventoItem?.nome || item.evento_nome || 'seu evento';
+    const isDirectEventMode = Boolean(onlyEvento);
+
+    return (
+      <div
+        role="status"
+        className="w-full rounded-2xl border border-amber-300 dark:border-amber-700/80 bg-gradient-to-r from-amber-50 via-orange-50/90 to-amber-50 dark:from-amber-950/60 dark:via-orange-950/45 dark:to-amber-950/60 px-4 py-3 sm:px-5 sm:py-3.5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0"
+      >
+        <div className="flex items-start gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-amber-400/25 dark:bg-amber-500/20 border border-amber-400/50 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0 mt-0.5">
+            <CalendarClock className="w-5 h-5" />
+          </div>
+          <div className="min-w-0 space-y-0.5">
+            <p className="text-xs sm:text-sm font-bold text-amber-950 dark:text-amber-100 leading-snug">
+              Não conseguiu comparecer? Sua remarcação já está liberada!
+            </p>
+            <p className="text-[11px] sm:text-xs text-amber-900/85 dark:text-amber-200/85 leading-relaxed">
+              Seu agendamento de <strong>{eventoNomeBanner}</strong> em{' '}
+              <span className="font-mono font-semibold">{formatarDataBR(dataItem)}</span> às{' '}
+              <span className="font-mono font-semibold">{horaItem}</span> já passou e foi encerrado como{' '}
+              <strong>Não compareceu</strong>. Escolha abaixo uma nova data e horário para ser atendido.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+          {(eventoItem?.slug || isDirectEventMode) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isDirectEventMode) {
+                  setEtapaAtual(1);
+                  setDataSelecionada('');
+                  setSlotSelecionado(null);
+                  setDismissedNoShowBanners((prev) => ({ ...prev, [item.protocolo]: true }));
+                } else if (eventoItem?.slug) {
+                  handleOpenEventBooking(eventoItem.slug);
+                }
+              }}
+              className="px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <CalendarClock className="w-3.5 h-3.5" />
+              <span>{isDirectEventMode ? 'Escolher Nova Data' : 'Remarcar Agora'}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() =>
+              setDismissedNoShowBanners((prev) => ({ ...prev, [item.protocolo]: true }))
+            }
+            title="Fechar aviso"
+            aria-label="Fechar aviso de remarcação"
+            className="p-1.5 rounded-lg text-amber-800/70 dark:text-amber-300/70 hover:text-amber-950 dark:hover:text-white hover:bg-amber-200/60 dark:hover:bg-amber-900/50 transition-colors cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   // =========================================================================
   // MODO 1: LANDING PAGE PÚBLICA (VINCULADA AO NAVEGADOR + EVENTOS DISPONÍVEIS)
   // =========================================================================
@@ -1259,7 +1389,9 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
       <div className="min-h-screen bg-neutral-100 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100 flex flex-col transition-colors">
         {renderTopBar()}
 
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8">
+        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+          {renderExpiredNoShowBanner()}
+
           {/* Hero Editorial Compacto */}
           <section className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-6 sm:p-8 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-6">
             <div className="space-y-2 max-w-2xl">
@@ -2310,7 +2442,8 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
       {renderTopBar()}
 
       {/* Área Central Principal */}
-      <main className="flex-1 min-h-0 w-full max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-8 py-3 md:py-4 flex flex-col">
+      <main className="flex-1 min-h-0 w-full max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-8 py-3 md:py-4 flex flex-col gap-3">
+        {eventoAtual && renderExpiredNoShowBanner(eventoAtual)}
         {!eventoAtual ? (
           <div className="flex-1 flex items-center justify-center py-8">
             <div className="max-w-lg w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-8 sm:p-10 text-center space-y-4 shadow-sm">
