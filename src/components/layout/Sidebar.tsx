@@ -16,7 +16,9 @@ import {
   RefreshCw,
   Pin,
   PinOff,
-  FileText
+  FileText,
+  X,
+  Download
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
 import { buildPublicEventPath, isCloudActive } from '../../services/driveSyncService';
@@ -46,7 +48,8 @@ export type ActiveTab =
   | 'config_empresa'
   | 'config_banco'
   | 'config_usuarios'
-  | 'config_engseg';
+  | 'config_engseg'
+  | 'config_pwa';
 
 interface SidebarProps {
   activeTab: ActiveTab;
@@ -55,6 +58,8 @@ interface SidebarProps {
   onRefresh: () => void;
   isPinned: boolean;
   onTogglePin: () => void;
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
   theme?: 'light' | 'dark';
 }
 
@@ -80,6 +85,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRefresh,
   isPinned,
   onTogglePin,
+  mobileOpen = false,
+  onCloseMobile,
   theme
 }) => {
   const [isHovered, setIsHovered] = useState(false);
@@ -93,8 +100,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return () => window.removeEventListener('auth_user_changed', handleAuthChange);
   }, []);
 
-  // A barra fica expandida se estiver fixada (pinned) OU quando o usuário passa o mouse por cima
-  const isExpanded = isPinned || isHovered;
+  // A barra fica expandida se estiver fixada (pinned), com mouse por cima no desktop OU aberta no drawer mobile
+  const isExpanded = isPinned || isHovered || mobileOpen;
 
   const canManageUsers = podeCriarOuAprovarUsuarios(currentUser);
   const pendingUsersCount = canManageUsers
@@ -218,6 +225,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           label: 'Engseg',
           icon: ShieldCheck,
           allowed: podeAcessarConfigEngseg(currentUser)
+        },
+        {
+          id: 'config_pwa',
+          label: 'Instalar App (PWA)',
+          icon: Download,
+          allowed: true
         }
       ]
     }
@@ -231,15 +244,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
     .filter((sec) => sec.items.length > 0);
 
   return (
-    <aside
-      onMouseEnter={() => !isPinned && setIsHovered(true)}
-      onMouseLeave={() => {
-        if (!isPinned) setIsHovered(false);
-      }}
-      className={`bg-white dark:bg-neutral-950 border-r border-neutral-200 dark:border-neutral-800 flex flex-col shrink-0 select-none transition-all duration-200 ease-in-out relative z-30 h-screen sticky top-0 ${
-        isExpanded ? 'w-56' : 'w-14'
-      }`}
-    >
+    <>
+      {/* Backdrop escuro para fechar o menu lateral no mobile */}
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/50 backdrop-blur-[1px] lg:hidden"
+          onClick={onCloseMobile}
+          aria-hidden="true"
+        />
+      )}
+
+      <aside
+        onMouseEnter={() => !isPinned && setIsHovered(true)}
+        onMouseLeave={() => {
+          if (!isPinned) setIsHovered(false);
+        }}
+        className={`bg-white dark:bg-neutral-950 border-r border-neutral-200 dark:border-neutral-800 flex flex-col shrink-0 select-none transition-all duration-200 ease-in-out h-screen fixed inset-y-0 left-0 z-50 w-64 shadow-2xl lg:shadow-none lg:sticky lg:top-0 lg:z-30 ${
+          mobileOpen
+            ? 'translate-x-0 pointer-events-auto'
+            : '-translate-x-full pointer-events-none lg:translate-x-0 lg:pointer-events-auto'
+        } ${isExpanded ? 'lg:w-56' : 'lg:w-14'}`}
+      >
       {/* Brand & Botão de Fixar / Desafixar */}
       <div
         className={`border-b border-neutral-200 dark:border-neutral-800 flex items-center h-13 shrink-0 ${
@@ -264,26 +289,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         {isExpanded && (
-          <button
-            type="button"
-            onClick={onTogglePin}
-            title={
-              isPinned
-                ? 'Desafixar menu (tornar retrátil ao sair com o mouse)'
-                : 'Fixar menu lateral aberto'
-            }
-            className={`p-1 rounded-md text-xs transition-colors shrink-0 cursor-pointer ${
-              isPinned
-                ? 'bg-orange-50 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400 border border-orange-200 dark:border-orange-800'
-                : 'text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-900'
-            }`}
-          >
-            {isPinned ? (
-              <PinOff className="w-3.5 h-3.5 fill-current" />
-            ) : (
-              <Pin className="w-3.5 h-3.5" />
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={onTogglePin}
+              title={
+                isPinned
+                  ? 'Desafixar menu (tornar retrátil ao sair com o mouse)'
+                  : 'Fixar menu lateral aberto'
+              }
+              className={`hidden lg:flex p-1 rounded-md text-xs transition-colors shrink-0 cursor-pointer ${
+                isPinned
+                  ? 'bg-orange-50 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400 border border-orange-200 dark:border-orange-800'
+                  : 'text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-900'
+              }`}
+            >
+              {isPinned ? (
+                <PinOff className="w-3.5 h-3.5 fill-current" />
+              ) : (
+                <Pin className="w-3.5 h-3.5" />
+              )}
+            </button>
+            {onCloseMobile && (
+              <button
+                type="button"
+                onClick={onCloseMobile}
+                title="Fechar menu lateral"
+                aria-label="Fechar menu lateral"
+                className="lg:hidden p-1.5 rounded-md text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
             )}
-          </button>
+          </div>
         )}
       </div>
 
@@ -432,6 +470,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         </div>
       </div>
-    </aside>
+      </aside>
+    </>
   );
 };

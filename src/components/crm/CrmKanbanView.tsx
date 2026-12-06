@@ -1167,9 +1167,9 @@ export const CrmKanbanView: React.FC = () => {
         )}
       </div>
 
-      {/* 6 Colunas do Kanban com altura responsiva preenchendo até o final da tela */}
-      <div className="w-full overflow-x-auto pb-4 custom-scrollbar">
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2.5 min-w-[980px] xl:min-w-0 w-full">
+      {/* 6 Colunas do Kanban sempre em uma única linha horizontal (scroll no mobile/tablet, 6 colunas no desktop) */}
+      <div className="w-full overflow-x-auto pb-4 custom-scrollbar -mx-1 px-1">
+        <div className="flex xl:grid xl:grid-cols-6 gap-2.5 snap-x snap-proximity xl:snap-none w-max xl:w-full">
           {COLUNAS_CRM.map((coluna) => {
             const cardsDaColunaBase = cardsFiltrados
               .filter(c => isCardInColumn(c, coluna.id))
@@ -1199,7 +1199,7 @@ export const CrmKanbanView: React.FC = () => {
                 key={coluna.id}
                 onDragOver={handleDragOver}
                 onDrop={() => handleDrop(coluna.id)}
-                className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-2.5 flex flex-col h-[calc(100vh-215px)] min-h-[500px] shadow-sm transition-colors"
+                className="w-[270px] sm:w-[285px] shrink-0 xl:w-auto xl:min-w-0 snap-start bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-2.5 flex flex-col h-[calc(100vh-215px)] min-h-[460px] shadow-sm transition-colors"
               >
                 {/* Header da Coluna */}
                 <div className={`pb-2 mb-2 border-b-2 ${coluna.cor} flex items-center justify-between gap-1`}>

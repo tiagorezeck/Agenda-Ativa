@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { ActiveTab } from './Sidebar';
 import { 
   Plus, Clock, Sun, Moon, 
-  PanelLeftClose, PanelLeft, Maximize, Minimize, Bell, FolderArchive,
+  PanelLeftClose, PanelLeft, Maximize, Minimize, Bell, FolderArchive, Menu,
   User, LogOut, Check, X, CheckCheck, AlertCircle, Calendar, Zap, UserCheck, RefreshCw 
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
@@ -24,6 +24,7 @@ interface HeaderProps {
   onToggleTheme: () => void;
   isPinned: boolean;
   onTogglePin: () => void;
+  onOpenMobileMenu?: () => void;
   onLogout?: () => void;
   onOpenProfile?: () => void;
   onOpenNotificationsArchive?: () => void;
@@ -53,6 +54,7 @@ const TAB_TITLES: Record<ActiveTab, { title: string; subtitle: string }> = {
   config_banco: { title: 'Banco de Dados', subtitle: 'Motor DADOS DRIVE v2.0, multi-drive e Google Sheets' },
   config_usuarios: { title: 'Usuários & Permissões', subtitle: 'Cadastro de colaboradores, senhas, fotos e níveis de acesso' },
   config_engseg: { title: 'Engseg 2FA', subtitle: 'Segurança e autenticação em duas etapas por e-mail' },
+  config_pwa: { title: 'Instalar App (PWA)', subtitle: 'Instale o sistema no notebook, celular ou tablet' },
 };
 
 export const Header: React.FC<HeaderProps> = ({
@@ -63,6 +65,7 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleTheme,
   isPinned,
   onTogglePin,
+  onOpenMobileMenu,
   onLogout,
   onOpenProfile,
   onOpenNotificationsArchive,
@@ -140,13 +143,25 @@ export const Header: React.FC<HeaderProps> = ({
   };
 
   return (
-    <header className="h-16 px-6 bg-white/90 dark:bg-neutral-950/90 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-6 shrink-0 transition-colors relative z-30">
-      {/* Zone 1: Toggle Pin / Breadcrumb & View Title */}
-      <div className="flex items-center gap-3 truncate">
+    <header className="h-14 sm:h-16 px-3 sm:px-6 bg-white/90 dark:bg-neutral-950/90 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-2 sm:gap-6 shrink-0 transition-colors relative z-30">
+      {/* Zone 1: Mobile Hamburger / Desktop Toggle Pin & View Title */}
+      <div className="flex items-center gap-2 sm:gap-3 truncate min-w-0">
+        {onOpenMobileMenu && (
+          <button
+            type="button"
+            onClick={onOpenMobileMenu}
+            title="Abrir menu lateral"
+            aria-label="Abrir menu lateral"
+            className="lg:hidden p-2 rounded-lg text-neutral-700 dark:text-neutral-200 hover:text-orange-600 dark:hover:text-orange-400 bg-neutral-100 dark:bg-neutral-900 hover:bg-neutral-200 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-800 transition-colors flex items-center justify-center shrink-0 cursor-pointer"
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+        )}
+
         <button
           onClick={onTogglePin}
           title={isPinned ? 'Desafixar menu lateral (tornar retrátil)' : 'Fixar menu lateral aberto'}
-          className={`p-1.5 rounded-lg text-xs transition-colors flex items-center gap-1 shrink-0 ${
+          className={`hidden lg:flex p-1.5 rounded-lg text-xs transition-colors items-center gap-1 shrink-0 cursor-pointer ${
             isPinned
               ? 'bg-orange-50 dark:bg-orange-950/60 text-orange-600 dark:text-orange-400 border border-orange-200 dark:border-orange-800'
               : 'text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white hover:bg-neutral-100 dark:hover:bg-neutral-900 border border-transparent'
@@ -158,13 +173,13 @@ export const Header: React.FC<HeaderProps> = ({
           </span>
         </button>
 
-        <span className="text-neutral-300 dark:text-neutral-700" aria-hidden="true">·</span>
+        <span className="hidden sm:inline text-neutral-300 dark:text-neutral-700" aria-hidden="true">·</span>
 
-        <span className="text-xs font-medium text-neutral-500 dark:text-neutral-400 whitespace-nowrap shrink-0">
+        <span className="hidden sm:inline text-xs font-medium text-neutral-500 dark:text-neutral-400 whitespace-nowrap shrink-0">
           {empresaNome}
         </span>
-        <span className="text-neutral-400 dark:text-neutral-600 text-xs shrink-0" aria-hidden="true">/</span>
-        <div className="truncate">
+        <span className="hidden sm:inline text-neutral-400 dark:text-neutral-600 text-xs shrink-0" aria-hidden="true">/</span>
+        <div className="truncate min-w-0">
           <h2 className="text-sm font-semibold text-neutral-900 dark:text-neutral-100 whitespace-nowrap truncate">
             {current.title}
           </h2>

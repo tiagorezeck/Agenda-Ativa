@@ -19,6 +19,11 @@ import { LoginLandingView } from './components/security/LoginLandingView';
 import { GoalsView } from './components/goals/GoalsView';
 import { InternalPublicPageView } from './components/protocols/InternalPublicPageView';
 import { NotificationsArchiveView } from './components/notifications/NotificationsArchiveView';
+import {
+  PWAInstallStartupModal,
+  PwaSettingsView,
+  OfflineIndicator
+} from './components/pwa/PWAInstallComponents';
 import { storage } from './services/storageService';
 import {
   applyDriveOverrideFromLocation,
@@ -52,7 +57,7 @@ export default function App() {
   useEffect(() => {
     const canViewTab = (tab: ActiveTab): boolean => {
       const usr = getLoggedInUser();
-      if (tab === 'notificacoes') return true;
+      if (tab === 'notificacoes' || tab === 'config_pwa') return true;
       if (tab === 'pagina_publica_interna') {
         return podeAcessarModulo(usr, 'eventos') || podeAcessarModulo(usr, 'leads');
       }
@@ -94,6 +99,7 @@ export default function App() {
     const saved = localStorage.getItem('sidebar_pinned');
     return saved === null ? true : saved === 'true';
   });
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Módulo ENGSEG — Estado 2FA
   const [engsegEnabled, setEngsegEnabled] = useState<boolean>(() => getEngsegConfig().enabled);
@@ -309,12 +315,16 @@ export default function App() {
   // Se não estiver logado e não for visualização pública, exibe a Mini Landing Page de Login
   if (!isLoggedIn && !isPublicView) {
     return (
-      <LoginLandingView
-        onLoginSuccess={() => setIsLoggedIn(true)}
-        onOpenPublicBooking={handleOpenPublicGeneral}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-      />
+      <>
+        <LoginLandingView
+          onLoginSuccess={() => setIsLoggedIn(true)}
+          onOpenPublicBooking={handleOpenPublicGeneral}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+        />
+        <PWAInstallStartupModal />
+        <OfflineIndicator />
+      </>
     );
   }
 
@@ -351,17 +361,23 @@ export default function App() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-neutral-100 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100 transition-colors">
-      {/* Sidebar Lateral Retrátil com Fixação */}
+      {/* Sidebar Lateral Retrátil com Fixação (desktop) e Drawer completo (mobile) */}
       <Sidebar
         activeTab={activeTab}
         onTabChange={(tab) => {
           setActiveTab(tab);
           setTargetEventoId(undefined);
+          setMobileMenuOpen(false);
         }}
-        onOpenPublicView={handleOpenPublicGeneral}
+        onOpenPublicView={() => {
+          setMobileMenuOpen(false);
+          handleOpenPublicGeneral();
+        }}
         onRefresh={handleRefresh}
         isPinned={isPinned}
         onTogglePin={handleTogglePin}
+        mobileOpen={mobileMenuOpen}
+        onCloseMobile={() => setMobileMenuOpen(false)}
         theme={theme}
       />
 
@@ -374,6 +390,7 @@ export default function App() {
           onToggleTheme={toggleTheme}
           isPinned={isPinned}
           onTogglePin={handleTogglePin}
+          onOpenMobileMenu={() => setMobileMenuOpen(prev => !prev)}
           onNewEvent={() => setModalNewEventOpen(true)}
           onOpenPublic={handleOpenPublicGeneral}
           onLogout={() => setIsLoggedIn(false)}
@@ -384,7 +401,7 @@ export default function App() {
         />
 
         {/* Viewport dos Módulos com Rolagem */}
-        <main className="flex-1 overflow-y-auto p-6 md:p-8 space-y-6">
+        <main className="flex-1 overflow-y-auto p-3 sm:p-6 md:p-8 space-y-6">
           {cloudBootstrapping && (
             <div className="px-4 py-2.5 bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-900/60 rounded-xl text-xs text-orange-800 dark:text-orange-200 flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-orange-500 animate-ping" />
@@ -482,6 +499,8 @@ export default function App() {
           {activeTab === 'config_engseg' && podeAcessarConfigEngseg(getLoggedInUser()) && (
             <SettingsView key="engseg" section="engseg" onDataSynced={() => setRefreshCounter((c) => c + 1)} />
           )}
+
+          {activeTab === 'config_pwa' && <PwaSettingsView key="pwa" />}
         </main>
       </div>
 
@@ -509,6 +528,8 @@ export default function App() {
         />
       )}
 
+      <PWAInstallStartupModal />
+      <OfflineIndicator />
     </div>
   );
 }
