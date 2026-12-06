@@ -46,7 +46,10 @@ import {
   UserPlus,
   Check,
   Edit,
-  MessageSquareText
+  MessageSquareText,
+  MessageCircle,
+  Copy,
+  ExternalLink
 } from 'lucide-react';
 import { NewLeadModal } from '../leads/NewLeadModal';
 import { EditLeadModal } from '../leads/EditLeadModal';
@@ -118,6 +121,7 @@ export const CrmKanbanView: React.FC = () => {
   const [dataFiltro, setDataFiltro] = useState('todas');
   const [horarioFiltro, setHorarioFiltro] = useState('todos');
   const [responsavelFiltro, setResponsavelFiltro] = useState('todos');
+  const [statusAgdFiltro, setStatusAgdFiltro] = useState<'todos' | StatusAgendamento>('todos');
   const [followStandFiltro, setFollowStandFiltro] = useState<'FOLLOW' | 'STAND' | null>(null);
   const [draggedCardId, setDraggedCardId] = useState<string | null>(null);
   const [expandedCardIds, setExpandedCardIds] = useState<Record<string, boolean>>({});
@@ -151,6 +155,18 @@ export const CrmKanbanView: React.FC = () => {
     above: boolean;
     pinned: boolean;
   } | null>(null);
+  const [whatsappPopover, setWhatsappPopover] = useState<{
+    idOportunidade: string;
+    leadNome: string;
+    rawPhone: string;
+    formattedPhone: string;
+    waUrl: string;
+    x: number;
+    y: number;
+    above: boolean;
+    pinned: boolean;
+  } | null>(null);
+  const [copiedPhoneId, setCopiedPhoneId] = useState<string | null>(null);
 
   // Submissão de anotação
   const [novaNota, setNovaNota] = useState('');
@@ -491,6 +507,7 @@ export const CrmKanbanView: React.FC = () => {
     setDataFiltro('todas');
     setHorarioFiltro('todos');
     setResponsavelFiltro('todos');
+    setStatusAgdFiltro('todos');
     setFollowStandFiltro(null);
   };
 
@@ -500,6 +517,7 @@ export const CrmKanbanView: React.FC = () => {
     dataFiltro !== 'todas' ||
     horarioFiltro !== 'todos' ||
     responsavelFiltro !== 'todos' ||
+    statusAgdFiltro !== 'todos' ||
     followStandFiltro !== null;
 
   // Contagem de cards por Evento para o seletor
@@ -627,26 +645,29 @@ export const CrmKanbanView: React.FC = () => {
     return list.sort((a, b) => a.hora_inicio.localeCompare(b.hora_inicio));
   }, [eventoFiltro, dataFiltro, db.horarios, cardsBaseEventoBusca, agendamentosById, db.agendamentos]);
 
-  // Cards Filtrados finais (Evento + Data + Horário + Responsável + Busca)
+  // Cards Filtrados finais (Evento + Data + Horário + Status + Responsável + Busca)
   const cardsFiltrados = useMemo(() => {
     return cardsBaseEventoBusca.filter((card) => {
-      if (dataFiltro === 'todas' && horarioFiltro === 'todos') return true;
       const agd = findAgendamentoForCard(card);
-      if (!agd) return false;
-      const dataIso = normalizarDataIso(agd.data_agendamento);
-      const hi = normalizarHoraHHMM(agd.hora_inicio);
-      if (dataFiltro !== 'todas' && dataIso !== dataFiltro) return false;
-      if (horarioFiltro !== 'todos' && hi !== horarioFiltro) return false;
+      if (dataFiltro !== 'todas' || horarioFiltro !== 'todos') {
+        if (!agd) return false;
+        const dataIso = normalizarDataIso(agd.data_agendamento);
+        const hi = normalizarHoraHHMM(agd.hora_inicio);
+        if (dataFiltro !== 'todas' && dataIso !== dataFiltro) return false;
+        if (horarioFiltro !== 'todos' && hi !== horarioFiltro) return false;
+      }
+      if (statusAgdFiltro !== 'todos') {
+        if (statusAgdFiltro === 'CANCELADO') {
+          if (agd?.status !== 'CANCELADO' && card.estagio !== 'CANCELADO') return false;
+        } else if (statusAgdFiltro === 'CONFIRMADO') {
+          if (!agd || (agd.status && agd.status !== 'CONFIRMADO')) return false;
+        } else {
+          if (agd?.status !== statusAgdFiltro) return false;
+        }
+      }
       return true;
     });
-  }, [cardsBaseEventoBusca, dataFiltro, horarioFiltro, agendamentosById, db.agendamentos]);
-
-  // Totalizador de Vendas Conquistadas (reflete o filtro ativo, ex: só o evento selecionado)
-  const valorTotalGanho = useMemo(() => {
-    return cardsFiltrados
-      .filter(c => c.estagio === 'GANHO')
-      .reduce((acc, c) => acc + (c.valor_fechado || c.valor_estimado || 0), 0);
-  }, [cardsFiltrados]);
+  }, [cardsBaseEventoBusca, dataFiltro, horarioFiltro, statusAgdFiltro, agendamentosById, db.agendamentos]);
 
   const valorTotalAberto = useMemo(() => {
     return cardsFiltrados
@@ -727,6 +748,7 @@ export const CrmKanbanView: React.FC = () => {
     targetEl: HTMLElement,
     pinned: boolean
   ) => {
+    setWhatsappPopover(null);
     const rect = targetEl.getBoundingClientRect();
     const popoverWidth = 272;
     const margin = 12;
@@ -735,6 +757,43 @@ export const CrmKanbanView: React.FC = () => {
     const above = rect.top > 180;
     const y = above ? rect.top - 8 : rect.bottom + 8;
     setComentarioPopover({ idOportunidade, x, y, above, pinned });
+  };
+
+  const getWhatsAppUrl = (raw?: string): string => {
+    const digits = String(raw || '').replace(/\D/g, '');
+    if (!digits) return '';
+    const withCountry = digits.length === 10 || digits.length === 11 ? `55${digits}` : digits;
+    return `https://wa.me/${withCountry}`;
+  };
+
+  const openWhatsappPopover = (
+    idOportunidade: string,
+    leadNome: string,
+    rawPhone: string,
+    targetEl: HTMLElement,
+    pinned: boolean
+  ) => {
+    setComentarioPopover(null);
+    const rect = targetEl.getBoundingClientRect();
+    const popoverWidth = 248;
+    const margin = 12;
+    const rawX = rect.right - popoverWidth;
+    const x = Math.max(margin, Math.min(rawX, window.innerWidth - popoverWidth - margin));
+    const above = rect.top > 150;
+    const y = above ? rect.top - 8 : rect.bottom + 8;
+    const formattedPhone = rawPhone ? formatarTelefoneBR(rawPhone) : '';
+    const waUrl = getWhatsAppUrl(rawPhone);
+    setWhatsappPopover({
+      idOportunidade,
+      leadNome,
+      rawPhone,
+      formattedPhone,
+      waUrl,
+      x,
+      y,
+      above,
+      pinned
+    });
   };
 
   const openPerdaModal = (idOportunidade: string, motivoExistente?: string) => {
@@ -917,7 +976,7 @@ export const CrmKanbanView: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 flex-1 min-w-[300px]">
             <h2 className="text-sm font-bold text-neutral-900 dark:text-white tracking-tight shrink-0">
-              CRM Kanban
+              CRM
             </h2>
             {eventoSelecionadoObj && (
               <span className="px-2 py-0.5 rounded bg-orange-500/10 border border-orange-500/30 text-orange-600 dark:text-orange-400 text-[10px] font-semibold truncate max-w-[120px]">
@@ -984,6 +1043,19 @@ export const CrmKanbanView: React.FC = () => {
               </select>
 
               <select
+                value={statusAgdFiltro}
+                onChange={(e) => setStatusAgdFiltro(e.target.value as 'todos' | StatusAgendamento)}
+                aria-label="Filtrar por Status do Atendimento"
+                className="w-32 px-2 py-1 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded text-[11px] text-neutral-800 dark:text-white focus:outline-none focus:border-orange-500 truncate"
+              >
+                <option value="todos">Todos Status</option>
+                <option value="CONFIRMADO">Confirmado</option>
+                <option value="REALIZADO">Realizado</option>
+                <option value="NO_SHOW">Não compareceu</option>
+                <option value="CANCELADO">Cancelou</option>
+              </select>
+
+              <select
                 value={responsavelFiltro}
                 onChange={(e) => setResponsavelFiltro(e.target.value)}
                 aria-label="Filtrar por Responsável"
@@ -999,15 +1071,8 @@ export const CrmKanbanView: React.FC = () => {
             </div>
           </div>
 
-          {/* Lado Direito: Ganho, Aberto e Botão + Novo */}
+          {/* Lado Direito: Aberto e Botão + Novo */}
           <div className="flex items-center gap-2 shrink-0">
-            <div className="px-2 py-0.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded text-[10px] flex items-center gap-1 font-mono">
-              <span className="text-neutral-500 font-semibold">Ganho:</span>
-              <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                {formatarMoedaBRL(valorTotalGanho)}
-              </span>
-            </div>
-
             <div className="px-2 py-0.5 bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 rounded text-[10px] flex items-center gap-1 font-mono">
               <span className="text-neutral-500 font-semibold">Aberto:</span>
               <span className="font-bold text-orange-600 dark:text-orange-400">
@@ -1210,12 +1275,19 @@ export const CrmKanbanView: React.FC = () => {
                   ) : (
                     cardsDaColuna.map((card) => {
                       const {
+                        lead,
                         agendamento,
                         evento,
                         primeirasDuasPerguntas,
                         escolaLocal,
                         leadNomeDisplay
                       } = getCardContext(card);
+                      const leadWhatsappRaw = (lead?.whatsapp || '').trim();
+                      const leadWhatsappUrl = getWhatsAppUrl(leadWhatsappRaw);
+                      const leadWhatsappFmt = leadWhatsappRaw ? formatarTelefoneBR(leadWhatsappRaw) : '';
+                      const isWaPopoverPinnedHere =
+                        whatsappPopover?.idOportunidade === card.id_oportunidade &&
+                        whatsappPopover.pinned;
                       const resp = usuariosById.get(card.responsavel_id);
                       const subStatus = getCardSubStatus(card);
                       const isFollowUpCol = coluna.id === 'FOLLOW_UP_STAND_BY';
@@ -1270,36 +1342,111 @@ export const CrmKanbanView: React.FC = () => {
                           onClick={() => setCardEmEdicao(card)}
                           className={`p-2.5 border rounded-lg cursor-grab active:cursor-grabbing shadow-xs hover:shadow-md transition-all space-y-1.5 select-none ${cardStyle}`}
                         >
-                          {/* 1. Nome completo do lead + botão Excluir da linha de atendimento */}
-                          <div className="flex items-start justify-between gap-1.5">
-                            <h4 className="text-xs font-bold leading-snug break-words flex-1 min-w-0">
+                          {/* 1. Nome completo do lead + ícone WhatsApp + botão Excluir */}
+                          <div className="flex items-start justify-between gap-1">
+                            <h4 className="text-xs font-bold leading-snug break-words flex-1 min-w-0 line-clamp-2">
                               {leadNomeDisplay}
                             </h4>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setConfirmDeleteCardId(card.id_oportunidade);
-                              }}
-                              title="Excluir card da linha de atendimento"
-                              aria-label="Excluir card do Kanban"
-                              className={`p-1 -mt-0.5 -mr-0.5 rounded transition-colors shrink-0 cursor-pointer ${
-                                isPerdidoCol
-                                  ? 'text-red-100 hover:text-white hover:bg-red-800/70'
-                                  : 'text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60'
-                              }`}
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="flex items-center gap-0.5 -mt-0.5 -mr-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onMouseEnter={(e) => {
+                                  if (!whatsappPopover?.pinned) {
+                                    openWhatsappPopover(
+                                      card.id_oportunidade,
+                                      leadNomeDisplay,
+                                      leadWhatsappRaw,
+                                      e.currentTarget,
+                                      false
+                                    );
+                                  }
+                                }}
+                                onMouseLeave={() => {
+                                  setWhatsappPopover((prev) =>
+                                    prev &&
+                                    prev.idOportunidade === card.id_oportunidade &&
+                                    !prev.pinned
+                                      ? null
+                                      : prev
+                                  );
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (isWaPopoverPinnedHere) {
+                                    setWhatsappPopover(null);
+                                  } else {
+                                    openWhatsappPopover(
+                                      card.id_oportunidade,
+                                      leadNomeDisplay,
+                                      leadWhatsappRaw,
+                                      e.currentTarget,
+                                      true
+                                    );
+                                  }
+                                }}
+                                title={
+                                  leadWhatsappFmt
+                                    ? `WhatsApp: ${leadWhatsappFmt} · Clique para abrir`
+                                    : 'Sem WhatsApp cadastrado'
+                                }
+                                aria-label="Ver ou abrir WhatsApp do lead"
+                                className={`p-1 rounded transition-colors cursor-pointer ${
+                                  leadWhatsappUrl
+                                    ? isPerdidoCol
+                                      ? 'text-emerald-200 hover:text-white hover:bg-red-800/70'
+                                      : 'text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/60'
+                                    : isPerdidoCol
+                                      ? 'text-red-200/50 hover:bg-red-800/40'
+                                      : 'text-neutral-300 dark:text-neutral-600 hover:bg-neutral-100 dark:hover:bg-neutral-800'
+                                }`}
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmDeleteCardId(card.id_oportunidade);
+                                }}
+                                title="Excluir card da linha de atendimento"
+                                aria-label="Excluir card do Kanban"
+                                className={`p-1 rounded transition-colors cursor-pointer ${
+                                  isPerdidoCol
+                                    ? 'text-red-100 hover:text-white hover:bg-red-800/70'
+                                    : 'text-neutral-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/60'
+                                }`}
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
 
-                          {/* 2. Evento agendado + Data e Horário sempre visíveis no card */}
+                          {/* 2. Evento agendado + Seta expandir/recolher + Data e Horário */}
                           <div className="space-y-1">
-                            <div className={`flex items-center gap-1.5 text-[10px] font-medium ${isPerdidoCol ? 'text-red-50' : 'opacity-80'}`}>
-                              <Calendar className={`w-3 h-3 shrink-0 ${isPerdidoCol ? 'text-red-100' : 'text-orange-500'}`} />
-                              <span className="truncate" title={evento?.nome || card.produto_nome || ''}>
-                                {evento ? evento.nome : (card.produto_nome || 'Evento não vinculado')}
-                              </span>
+                            <div className="flex items-center justify-between gap-1">
+                              <div className={`flex items-center gap-1.5 text-[10px] font-medium min-w-0 flex-1 ${isPerdidoCol ? 'text-red-50' : 'opacity-80'}`}>
+                                <Calendar className={`w-3 h-3 shrink-0 ${isPerdidoCol ? 'text-red-100' : 'text-orange-500'}`} />
+                                <span className="truncate" title={evento?.nome || card.produto_nome || ''}>
+                                  {evento ? evento.nome : (card.produto_nome || 'Evento não vinculado')}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={(e) => toggleExpandCard(card.id_oportunidade, e)}
+                                aria-label={isCardExpanded ? 'Recolher informações' : 'Expandir informações'}
+                                title={isCardExpanded ? 'Recolher detalhes (aluno, turma, protocolo...)' : 'Expandir detalhes (aluno, turma, protocolo...)'}
+                                className={`p-0.5 rounded transition-colors shrink-0 cursor-pointer ${
+                                  isPerdidoCol
+                                    ? 'text-red-100 hover:text-white hover:bg-red-800/70'
+                                    : 'hover:bg-neutral-200/80 dark:hover:bg-neutral-800 text-neutral-500 dark:text-neutral-400 hover:text-orange-600 dark:hover:text-orange-400'
+                                }`}
+                              >
+                                {isCardExpanded ? (
+                                  <ChevronUp className="w-3.5 h-3.5" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                )}
+                              </button>
                             </div>
 
                             {agendamento ? (() => {
@@ -1361,66 +1508,37 @@ export const CrmKanbanView: React.FC = () => {
                             )}
                           </div>
 
-                          {/* 3. As duas primeiras perguntas do formulário criado + Seta de expandir */}
-                          <div className="flex items-start justify-between gap-1.5 pt-1 border-t border-current/10">
-                            <div className="min-w-0 flex-1 space-y-1">
-                              {primeirasDuasPerguntas.length > 0 ? (
-                                primeirasDuasPerguntas.map((pq, idx) => (
-                                  <div key={pq.id_campo} className="leading-snug break-words">
-                                    <span
-                                      className="text-[9.5px] opacity-65 block truncate"
-                                      title={pq.label}
-                                    >
-                                      {pq.label}:
-                                    </span>
-                                    <span
-                                      className={`text-[11px] block break-words ${
-                                        idx === 0
-                                          ? isPerdidoCol
-                                            ? 'font-semibold text-white'
-                                            : 'font-semibold text-orange-600 dark:text-orange-400'
-                                          : isPerdidoCol
-                                            ? 'font-medium text-red-50'
-                                            : 'font-medium opacity-90'
-                                      }`}
-                                    >
-                                      {pq.valor || 'Não informado'}
-                                    </span>
-                                  </div>
-                                ))
-                              ) : escolaLocal ? (
-                                <p className="text-[10px] font-medium opacity-75 leading-snug break-words flex items-start gap-1">
-                                  <MapPin className="w-2.5 h-2.5 shrink-0 mt-0.5" />
-                                  <span>{escolaLocal}</span>
-                                </p>
-                              ) : (
-                                <p className="text-[10px] opacity-60 italic">
-                                  Detalhes do agendamento
-                                </p>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={(e) => toggleExpandCard(card.id_oportunidade, e)}
-                              aria-label={isCardExpanded ? 'Recolher informações' : 'Expandir informações'}
-                              title={isCardExpanded ? 'Recolher informações' : 'Expandir informações'}
-                              className={`p-0.5 rounded transition-colors shrink-0 cursor-pointer mt-0.5 ${
-                                isPerdidoCol
-                                  ? 'text-red-100 hover:text-white hover:bg-red-800/70'
-                                  : 'hover:bg-neutral-200/80 dark:hover:bg-neutral-800 text-neutral-500 dark:text-neutral-400 hover:text-orange-600 dark:hover:text-orange-400'
-                              }`}
-                            >
-                              {isCardExpanded ? (
-                                <ChevronUp className="w-3.5 h-3.5" />
-                              ) : (
-                                <ChevronDown className="w-3.5 h-3.5" />
-                              )}
-                            </button>
-                          </div>
-
-                          {/* Bloco Expansível: Protocolo, Local, Produto, Valor e Responsável */}
+                          {/* Bloco Expansível: Aluno/Turma (2 primeiras perguntas), Protocolo, Local, Produto, Valor e Responsável */}
                           {isCardExpanded && (
-                            <div className="space-y-1.5 pt-1">
+                            <div className="space-y-1.5 pt-1.5 border-t border-current/10">
+                              {primeirasDuasPerguntas.length > 0 && (
+                                <div className="space-y-1">
+                                  {primeirasDuasPerguntas.map((pq, idx) => (
+                                    <div key={pq.id_campo} className="leading-snug break-words">
+                                      <span
+                                        className="text-[9.5px] opacity-65 block truncate"
+                                        title={pq.label}
+                                      >
+                                        {pq.label}:
+                                      </span>
+                                      <span
+                                        className={`text-[11px] block break-words ${
+                                          idx === 0
+                                            ? isPerdidoCol
+                                              ? 'font-semibold text-white'
+                                              : 'font-semibold text-orange-600 dark:text-orange-400'
+                                            : isPerdidoCol
+                                              ? 'font-medium text-red-50'
+                                              : 'font-medium opacity-90'
+                                        }`}
+                                      >
+                                        {pq.valor || 'Não informado'}
+                                      </span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
                               {agendamento && (
                                 <div className={`px-1.5 py-1 rounded-md border flex items-center justify-between gap-1 text-[9.5px] font-mono ${
                                   isPerdidoCol
@@ -1861,6 +1979,101 @@ export const CrmKanbanView: React.FC = () => {
           />
         );
       })()}
+
+      {/* Card flutuante de visualização rápida e abertura do WhatsApp */}
+      {whatsappPopover && (
+        <>
+          {whatsappPopover.pinned && (
+            <div
+              className="fixed inset-0 z-40"
+              onClick={() => setWhatsappPopover(null)}
+            />
+          )}
+          <div
+            style={{
+              left: `${whatsappPopover.x}px`,
+              top: `${whatsappPopover.y}px`,
+              transform: whatsappPopover.above ? 'translateY(-100%)' : 'none'
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className={`fixed z-50 w-[248px] p-3 rounded-xl bg-white dark:bg-neutral-900 border border-emerald-300 dark:border-emerald-700 shadow-xl text-xs space-y-2 ${
+              whatsappPopover.pinned ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 min-w-0">
+                <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">WhatsApp</span>
+              </span>
+              {whatsappPopover.pinned && (
+                <button
+                  type="button"
+                  onClick={() => setWhatsappPopover(null)}
+                  aria-label="Fechar WhatsApp"
+                  className="p-0.5 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+              {whatsappPopover.leadNome}
+            </p>
+
+            {whatsappPopover.waUrl ? (
+              <>
+                <div className="px-2.5 py-1.5 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 font-mono text-xs font-bold text-neutral-900 dark:text-emerald-100 select-all">
+                  {whatsappPopover.formattedPhone}
+                </div>
+                {whatsappPopover.pinned ? (
+                  <div className="flex items-center gap-1.5 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(whatsappPopover.formattedPhone || whatsappPopover.rawPhone);
+                        setCopiedPhoneId(whatsappPopover.idOportunidade);
+                        window.setTimeout(() => setCopiedPhoneId(null), 1800);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 inline-flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                    >
+                      {copiedPhoneId === whatsappPopover.idOportunidade ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-600" />
+                          <span>Copiado</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copiar</span>
+                        </>
+                      )}
+                    </button>
+                    <a
+                      href={whatsappPopover.waUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => setWhatsappPopover(null)}
+                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 shadow-xs transition-colors"
+                    >
+                      <span>Abrir WhatsApp</span>
+                      <ExternalLink className="w-3 h-3 shrink-0" />
+                    </a>
+                  </div>
+                ) : (
+                  <p className="text-[10px] text-neutral-400 dark:text-neutral-500">
+                    Clique no ícone para copiar ou abrir conversa
+                  </p>
+                )}
+              </>
+            ) : (
+              <p className="text-[11px] text-neutral-400 dark:text-neutral-500 italic">
+                Nenhum número de WhatsApp cadastrado para este lead.
+              </p>
+            )}
+          </div>
+        </>
+      )}
 
       {/* Card flutuante de visualização do comentário (Follow-up / Stand By) */}
       {comentarioPopover && (() => {
