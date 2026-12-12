@@ -4,6 +4,11 @@
  */
 
 import {
+  triggerBookingConfirmedWhatsApp,
+  triggerBookingCancelledWhatsApp,
+  triggerBookingNoShowWhatsApp
+} from './whatsappService';
+import {
   SheetDatabase,
   EventoEntity,
   HorarioEntity,
@@ -27,7 +32,9 @@ import {
   StatusClienteLead,
   TipoAtendimentoAgendamento,
   MotivoIndisponivelEvento,
-  PagamentoGanhoRegistro
+  PagamentoGanhoRegistro,
+  ModoDatasEvento,
+  EventoFaseHistorico
 } from '../types/database';
 import {
   BookingSubmissionPayload,
@@ -244,6 +251,7 @@ class StorageService {
   private activePushPromise: Promise<any> | null = null;
   private activePullPromise: Promise<SheetDatabase> | null = null;
   private pendingMutationId: number = 0;
+  private lastSyncedMutationId: number = 0;
   private lastAutoRepairSignature: string = '';
 
   // Rastreamento para merge seguro no servidor sem apagar agendamentos concorrentes nem ressuscitar exclusões
@@ -413,6 +421,7 @@ class StorageService {
         this.cloudState = { ...this.cloudState, syncing: true, lastError: null };
         this.notifyListeners();
         try {
+          const pushedMutationId = this.pendingMutationId;
           const syncMeta = this.buildSyncMeta();
           const res = await pushToGoogleDrive(
             latestCfg.webappUrl || undefined,
@@ -420,6 +429,9 @@ class StorageService {
             latestCfg.apiToken,
             syncMeta
           );
+          if (pushedMutationId > this.lastSyncedMutationId) {
+            this.lastSyncedMutationId = pushedMutationId;
+          }
           this.forceReplaceNextPush = false;
           this.deletedAgendamentoIds.clear();
           this.deletedLeadIds.clear();
@@ -1103,6 +1115,7 @@ class StorageService {
     });
     this.captureKnownIds(merged, isPublicPayload);
     this.salvar(merged, true);
+    this.lastSyncedMutationId = this.pendingMutationId;
 
     // Se houve reparo/backfill no painel administrativo, sobe automaticamente para Drive + Sheets
     if (
@@ -1181,11 +1194,15 @@ class StorageService {
 
     const pullPromise = (async () => {
       // Garante que qualquer alteração ou exclusão local pendente seja enviada ANTES do GET (somente no painel admin)
-      if (!this.isPublicPayloadBlockedFromSave() && (this.autoSyncTimer || this.activePushPromise)) {
+      if (
+        !this.isPublicPayloadBlockedFromSave() &&
+        (this.autoSyncTimer || this.activePushPromise || this.pendingMutationId > this.lastSyncedMutationId)
+      ) {
         try {
           await this.pushDbSerialized();
         } catch {
-          // segue tentativa de pull mesmo se push anterior falhar
+          // Não sobrescreve alterações locais pendentes se a nuvem falhou ao receber o envio
+          return this.db;
         }
       }
 
@@ -2002,6 +2019,7 @@ class StorageService {
       status: 'CONFIRMADO',
       local: localNorm || undefined,
       aluno_ganhador: alunoGanhadorNorm || undefined,
+      fase_numero: Math.max(1, Number(evento.fase_atual) || 1),
       criado_em: nowIso
     };
     this.db.agendamentos.unshift(novoAgendamento);
@@ -2077,6 +2095,15 @@ class StorageService {
 
     this.log('INFO', 'BOOKING_CONFIRMED', `Agendamento ${protocolo} criado para ${payload.nome}`);
     this.salvar(this.db, skipSaveSync);
+
+    if (!skipSaveSync) {
+      const leadCriado = this.db.leads.find(l => l.id_lead === idLead);
+      triggerBookingConfirmedWhatsApp({
+        agendamento: novoAgendamento,
+        lead: leadCriado,
+        evento
+      }).catch(() => {});
+    }
 
     const camposLblMap = new Map(
       this.db.campos_formulario
@@ -2787,6 +2814,42 @@ class StorageService {
     }
 
     saveDriveConfig({ syncStatus: 'synced', lastSyncTimestamp: Date.now() });
+
+    const agdCloud = this.db.agendamentos.find(a => a.protocolo === res.data.protocolo);
+    const evCloud = this.db.eventos.find(
+      e => e.id_evento === agdCloud?.id_evento || e.slug === payloadLimpo.slug_evento
+    );
+    const leadCloud =
+      this.db.leads.find(l => l.id_lead === agdCloud?.id_lead) ||
+      ({
+        id_lead: agdCloud?.id_lead || 'CLOUD',
+        nome: payloadLimpo.nome,
+        whatsapp: normalizarWhatsApp(payloadLimpo.whatsapp),
+        email: payloadLimpo.email || '',
+        origem_primeiro_evento: evCloud?.id_evento || '',
+        total_agendamentos: 1,
+        data_ultimo_agendamento: res.data.data,
+        responsavel_id: 'USR-001',
+        criado_em: new Date().toISOString(),
+        atualizado_em: new Date().toISOString()
+      } as LeadEntity);
+
+    triggerBookingConfirmedWhatsApp({
+      agendamento: agdCloud || {
+        id_agendamento: res.data.protocolo,
+        protocolo: res.data.protocolo,
+        id_evento: evCloud?.id_evento || '',
+        id_lead: leadCloud.id_lead,
+        data_agendamento: normalizarDataIso(res.data.data) || res.data.data,
+        hora_inicio: normalizarHoraHHMM(res.data.hora_inicio) || res.data.hora_inicio,
+        hora_fim: normalizarHoraHHMM(res.data.hora_fim) || res.data.hora_fim,
+        status: 'CONFIRMADO',
+        criado_em: new Date().toISOString()
+      },
+      lead: leadCloud,
+      evento: evCloud
+    }).catch(() => {});
+
     return res.data;
   }
 
@@ -2833,6 +2896,12 @@ class StorageService {
 
     this.log('INFO', 'BOOKING_STATUS_UPDATED', `Agendamento ${agd.protocolo} marcado como ${novoStatus}.`);
     this.salvarAndFlush(this.db);
+
+    if (novoStatus === 'NO_SHOW' && statusAnterior !== 'NO_SHOW') {
+      const leadNs = this.db.leads.find(l => l.id_lead === agd.id_lead);
+      const evNs = this.db.eventos.find(e => e.id_evento === agd.id_evento);
+      triggerBookingNoShowWhatsApp({ agendamento: agd, lead: leadNs, evento: evNs }).catch(() => {});
+    }
   }
 
   public adminCancelAgendamento(
@@ -2878,6 +2947,7 @@ class StorageService {
       `Agendamento ${agd.protocolo}${lead ? ` (${lead.nome})` : ''} cancelado pelo operador. Novo agendamento liberado.`
     );
     this.salvarAndFlush(this.db);
+    triggerBookingCancelledWhatsApp({ agendamento: agd, lead, evento }).catch(() => {});
     return agd;
   }
 
@@ -2932,6 +3002,8 @@ class StorageService {
       (ev?.duracao_minutos ? this.addMinutesToHHMM(hiNorm, Number(ev.duracao_minutos)) : hiNorm);
 
     const statusAnterior = agd.status;
+    const dataAnterior = agd.data_agendamento;
+    const horaAnterior = agd.hora_inicio;
     agd.data_agendamento = dataNorm;
     agd.hora_inicio = hiNorm;
     agd.hora_fim = hfNorm;
@@ -2994,6 +3066,16 @@ class StorageService {
       `Agendamento ${agd.protocolo} atualizado para ${formatarDataBR(dataNorm)} às ${hiNorm} (${agd.status}).`
     );
     this.salvarAndFlush(this.db);
+
+    const leadEdit = this.db.leads.find(l => l.id_lead === agd.id_lead);
+    if (agd.status === 'CANCELADO' && statusAnterior !== 'CANCELADO') {
+      triggerBookingCancelledWhatsApp({ agendamento: agd, lead: leadEdit, evento: ev }).catch(() => {});
+    } else if (agd.status === 'NO_SHOW' && statusAnterior !== 'NO_SHOW') {
+      triggerBookingNoShowWhatsApp({ agendamento: agd, lead: leadEdit, evento: ev }).catch(() => {});
+    } else if (agd.status === 'CONFIRMADO' && (dataAnterior !== agd.data_agendamento || horaAnterior !== agd.hora_inicio)) {
+      triggerBookingConfirmedWhatsApp({ agendamento: agd, lead: leadEdit, evento: ev, isReschedule: true }).catch(() => {});
+    }
+
     return agd;
   }
 
@@ -3123,6 +3205,11 @@ class StorageService {
       ) {
         agd.status = 'NO_SHOW';
         mutated = true;
+        const leadExp = dbObj.leads?.find(l => l.id_lead === agd.id_lead);
+        const evExp = dbObj.eventos?.find(e => e.id_evento === agd.id_evento);
+        if (leadExp?.whatsapp) {
+          triggerBookingNoShowWhatsApp({ agendamento: agd, lead: leadExp, evento: evExp }).catch(() => {});
+        }
       }
     }
     return mutated;
@@ -3243,6 +3330,8 @@ class StorageService {
       });
       if (res.database && Array.isArray(res.database.eventos)) {
         this.replaceDatabase(res.database);
+        const leadC = this.db.leads.find(l => l.id_lead === agendamento.id_lead);
+        triggerBookingCancelledWhatsApp({ agendamento: res.data || agendamento, lead: leadC, evento }).catch(() => {});
         return res.data;
       }
 
@@ -3302,6 +3391,7 @@ class StorageService {
     );
     this.log('INFO', 'BOOKING_CANCELLED', `Protocolo ${agendamento.protocolo} cancelado pelo cliente.`);
     this.salvar(this.db);
+    triggerBookingCancelledWhatsApp({ agendamento, lead: leadCancel, evento }).catch(() => {});
     return agendamento;
   }
 
@@ -3349,6 +3439,13 @@ class StorageService {
       if (res.database && Array.isArray(res.database.eventos)) {
         this.replaceDatabase(res.database);
       }
+      const leadRc = this.db.leads.find(l => l.id_lead === agendamento.id_lead);
+      triggerBookingConfirmedWhatsApp({
+        agendamento: res.data || { ...agendamento, data_agendamento: novaDataNorm, hora_inicio: novaHoraInicioNorm, hora_fim: novaHoraFimNorm, status: 'CONFIRMADO' },
+        lead: leadRc,
+        evento,
+        isReschedule: true
+      }).catch(() => {});
       return res.data;
     }
 
@@ -3373,6 +3470,7 @@ class StorageService {
     );
     this.log('INFO', 'BOOKING_RESCHEDULED', `Protocolo ${agendamento.protocolo} remarcado de ${oldDate} para ${novaDataNorm} ${novaHoraInicioNorm}.`);
     this.salvar(this.db);
+    triggerBookingConfirmedWhatsApp({ agendamento, lead: leadResch, evento, isReschedule: true }).catch(() => {});
     return agendamento;
   }
 
@@ -3430,16 +3528,48 @@ class StorageService {
       });
     }
 
-    // Atualizar horários do evento
+    // Normalizar e atualizar horários do evento
+    const fallbackDias =
+      Array.isArray(evento.dias_semana) && evento.dias_semana.length > 0
+        ? evento.dias_semana
+        : ['SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB', 'DOM'];
+    const sanitizedHorarios: HorarioEntity[] = (horarios || [])
+      .map((h) => {
+        const hi = normalizarHoraHHMM(h.hora_inicio) || h.hora_inicio;
+        const hf = normalizarHoraHHMM(h.hora_fim) || h.hora_fim;
+        return {
+          ...h,
+          id_horario: h.id_horario?.trim() || `SCH-${gerarCodigoAleatorio(4)}`,
+          id_evento: evento.id_evento,
+          hora_inicio: hi,
+          hora_fim: hf,
+          capacidade: Math.max(1, Number(h.capacidade) || evento.capacidade_padrao || 1),
+          dias_aplicaveis:
+            Array.isArray(h.dias_aplicaveis) && h.dias_aplicaveis.length > 0
+              ? Array.from(new Set(h.dias_aplicaveis))
+              : [...fallbackDias],
+          ativo: h.ativo !== false
+        };
+      })
+      .filter((h) => Boolean(h.hora_inicio && h.hora_fim))
+      .sort((a, b) => a.hora_inicio.localeCompare(b.hora_inicio));
+
     this.db.horarios = this.db.horarios.filter(h => h.id_evento !== evento.id_evento);
-    this.db.horarios.push(...horarios);
+    this.db.horarios.push(...sanitizedHorarios);
 
     // Atualizar campos do formulário
+    const sanitizedCampos: CampoFormularioEntity[] = (campos || []).map((c, idx) => ({
+      ...c,
+      id_campo: c.id_campo?.trim() || `FLD-${gerarCodigoAleatorio(4)}`,
+      id_evento: evento.id_evento,
+      ordem: idx + 1,
+      ativo: c.ativo !== false
+    }));
     this.db.campos_formulario = this.db.campos_formulario.filter(c => c.id_evento !== evento.id_evento);
-    this.db.campos_formulario.push(...campos);
+    this.db.campos_formulario.push(...sanitizedCampos);
 
     this.log('INFO', 'EVENT_SAVED', `Evento ${evento.nome} (${evento.id_evento}) salvo.`);
-    this.salvar(this.db);
+    this.salvarAndFlush(this.db);
   }
 
   public updateEventoPublicConfig(
@@ -3626,11 +3756,366 @@ class StorageService {
   }
 
   public deleteEvento(idEvento: string) {
-    this.db.eventos = this.db.eventos.filter(e => e.id_evento !== idEvento);
+    this.db.eventos = this.db.eventos
+      .filter(e => e.id_evento !== idEvento)
+      .map(e => (e.id_evento_pai === idEvento ? { ...e, id_evento_pai: undefined } : e));
     this.db.horarios = this.db.horarios.filter(h => h.id_evento !== idEvento);
     this.db.campos_formulario = this.db.campos_formulario.filter(c => c.id_evento !== idEvento);
     this.log('INFO', 'EVENT_DELETED', `Evento ${idEvento} excluído.`);
     this.salvar(this.db);
+  }
+
+  public getEdicoesDoEvento(idEventoPai: string): EventoEntity[] {
+    return (this.db.eventos || [])
+      .filter((e) => e.id_evento_pai === idEventoPai)
+      .sort((a, b) => (a.numero_edicao ?? 999) - (b.numero_edicao ?? 999));
+  }
+
+  public generateUniqueEventSlug(rawSlug: string, ignoreEventoId?: string): string {
+    const cleanBase =
+      String(rawSlug || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9-]+/g, '-')
+        .replace(/^-+|-+$/g, '') || `evento-${gerarCodigoAleatorio(4).toLowerCase()}`;
+
+    const existingSlugs = new Set(
+      (this.db.eventos || [])
+        .filter((e) => e.id_evento !== ignoreEventoId)
+        .map((e) => e.slug.toLowerCase())
+    );
+    if (!existingSlugs.has(cleanBase)) return cleanBase;
+    let suffix = 2;
+    while (existingSlugs.has(`${cleanBase}-${suffix}`)) {
+      suffix += 1;
+    }
+    return `${cleanBase}-${suffix}`;
+  }
+
+  public createEventoEdicao(
+    idEventoPai: string,
+    opts: {
+      nomeEdicao: string;
+      nomeCompleto?: string;
+      slug?: string;
+      localPadrao?: string;
+      modo_datas: ModoDatasEvento;
+      data_inicio?: string;
+      data_fim?: string;
+      datas_especificas?: string[];
+      dias_semana?: string[];
+      publicarAgora?: boolean;
+    }
+  ): EventoEntity {
+    const pai = this.db.eventos.find((e) => e.id_evento === idEventoPai);
+    if (!pai) {
+      throw new Error('Evento principal não encontrado.');
+    }
+
+    const edicoesExistentes = this.getEdicoesDoEvento(idEventoPai);
+    const nextNumero = Math.max(0, ...edicoesExistentes.map((e) => e.numero_edicao || 0)) + 1;
+    const nomeEdicaoClean = opts.nomeEdicao.trim();
+    if (!nomeEdicaoClean) {
+      throw new Error('Informe o nome da edição.');
+    }
+
+    let novoId = `EVT-${gerarCodigoAleatorio(4)}`;
+    while (this.db.eventos.some((e) => e.id_evento === novoId)) {
+      novoId = `EVT-${gerarCodigoAleatorio(4)}`;
+    }
+
+    const nomeFinal = opts.nomeCompleto?.trim() || `${pai.nome} - ${nomeEdicaoClean}`;
+    const slugFinal = this.generateUniqueEventSlug(
+      opts.slug?.trim() || `${pai.slug}-${nomeEdicaoClean}`
+    );
+    const nowIso = new Date().toISOString();
+
+    const isDatasEspecificas = opts.modo_datas === 'DATAS_ESPECIFICAS';
+    const isRecorrente =
+      opts.modo_datas === 'RECORRENTE' ||
+      opts.modo_datas === 'SEMANAL' ||
+      opts.modo_datas === 'MENSAL' ||
+      opts.modo_datas === 'TOTAL';
+
+    const datasEspClean = isDatasEspecificas
+      ? Array.from(new Set((opts.datas_especificas || []).map((d) => normalizarDataIso(d) || d).filter(Boolean))).sort()
+      : [];
+
+    const diasFromEspecificas = Array.from(new Set(datasEspClean.map((iso) => obterDiaSemanaAbrev(iso))));
+    const diasSemanaFinal = isDatasEspecificas
+      ? diasFromEspecificas.length > 0
+        ? diasFromEspecificas
+        : ['SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB', 'DOM']
+      : Array.isArray(opts.dias_semana) && opts.dias_semana.length > 0
+      ? [...opts.dias_semana]
+      : [...(pai.dias_semana || ['SEG', 'TER', 'QUA', 'QUI', 'SEX'])];
+
+    // Clonar opções de local herdando 100% do evento pai e destacando o local padrão da edição se informado
+    const baseLocalOpcoes = Array.isArray(pai.local_opcoes) ? [...pai.local_opcoes] : [];
+    const localPadraoClean = (opts.localPadrao || '').trim();
+    let localOpcoesFinal = baseLocalOpcoes;
+    if (localPadraoClean) {
+      const semDuplicado = baseLocalOpcoes.filter(
+        (l) => l.toLowerCase() !== localPadraoClean.toLowerCase()
+      );
+      localOpcoesFinal = [localPadraoClean, ...semDuplicado];
+    }
+
+    const publicarAgora = opts.publicarAgora !== false;
+
+    const novaEdicao: EventoEntity = {
+      ...pai,
+      id_evento: novoId,
+      slug: slugFinal,
+      nome: nomeFinal,
+      id_evento_pai: pai.id_evento,
+      nome_edicao: nomeEdicaoClean,
+      numero_edicao: nextNumero,
+      fase_atual: 1,
+      fase_rotulo: undefined,
+      fases_historico: [],
+      local_opcoes: localOpcoesFinal,
+      modo_datas: opts.modo_datas,
+      recorrencia_ativa: isRecorrente,
+      datas_especificas: datasEspClean,
+      data_inicio: isDatasEspecificas
+        ? datasEspClean[0] || opts.data_inicio || nowIso.slice(0, 10)
+        : normalizarDataIso(opts.data_inicio || '') || opts.data_inicio || pai.data_inicio || nowIso.slice(0, 10),
+      data_fim: isRecorrente
+        ? ''
+        : isDatasEspecificas
+        ? datasEspClean[datasEspClean.length - 1] || opts.data_fim || ''
+        : normalizarDataIso(opts.data_fim || '') || opts.data_fim || pai.data_fim || '',
+      dias_semana: diasSemanaFinal,
+      status: publicarAgora ? 'PUBLICADO' : 'RASCUNHO',
+      agenda_publica_ativa: publicarAgora,
+      motivo_indisponivel: undefined,
+      mensagem_indisponivel: undefined,
+      visitas: 0,
+      criado_em: nowIso,
+      atualizado_em: nowIso
+    };
+
+    // Clonar 100% dos horários do pai garantindo cobertura dos dias escolhidos nesta edição
+    const parentHorarios = this.db.horarios.filter((h) => h.id_evento === pai.id_evento);
+    const missingDaysForSlots = diasSemanaFinal.filter(
+      (dia) => !parentHorarios.some((h) => h.ativo && (!Array.isArray(h.dias_aplicaveis) || h.dias_aplicaveis.includes(dia)))
+    );
+
+    const novosHorarios: HorarioEntity[] = parentHorarios.map((h) => {
+      const baseDias = Array.isArray(h.dias_aplicaveis) ? [...h.dias_aplicaveis] : [...diasSemanaFinal];
+      const mergedDias =
+        missingDaysForSlots.length > 0
+          ? Array.from(new Set([...baseDias, ...missingDaysForSlots]))
+          : baseDias;
+      return {
+        ...h,
+        id_horario: `SCH-${gerarCodigoAleatorio(4)}`,
+        id_evento: novoId,
+        dias_aplicaveis: mergedDias
+      };
+    });
+
+    // Clonar 100% dos campos do formulário do pai
+    const novosCampos: CampoFormularioEntity[] = this.db.campos_formulario
+      .filter((c) => c.id_evento === pai.id_evento)
+      .map((c) => ({
+        ...c,
+        id_campo: `FLD-${gerarCodigoAleatorio(4)}`,
+        id_evento: novoId,
+        opcoes: Array.isArray(c.opcoes) ? [...c.opcoes] : undefined
+      }));
+
+    const paiIdx = this.db.eventos.findIndex((e) => e.id_evento === pai.id_evento);
+    if (paiIdx >= 0) {
+      // Insere logo após o pai / última edição do mesmo grupo
+      const lastChildIdx = this.db.eventos.reduce(
+        (acc, e, idx) => (e.id_evento_pai === pai.id_evento ? idx : acc),
+        paiIdx
+      );
+      this.db.eventos.splice(lastChildIdx + 1, 0, novaEdicao);
+    } else {
+      this.db.eventos.unshift(novaEdicao);
+    }
+
+    this.db.horarios.push(...novosHorarios);
+    this.db.campos_formulario.push(...novosCampos);
+
+    this.log('INFO', 'EDITION_CREATED', `Edição "${nomeFinal}" (${novoId}) criada a partir de ${pai.id_evento}.`);
+    this.salvar(this.db);
+    return novaEdicao;
+  }
+
+  public reativarEventoNovaFase(
+    idEvento: string,
+    opts: {
+      rotulo?: string;
+      modo_datas: ModoDatasEvento;
+      data_inicio?: string;
+      data_fim?: string;
+      datas_especificas?: string[];
+      dias_semana?: string[];
+      duracao_minutos?: number;
+      horarios?: HorarioEntity[];
+      campos_formulario?: CampoFormularioEntity[];
+      editarFaseAtual?: boolean;
+    }
+  ): EventoEntity | null {
+    const idx = this.db.eventos.findIndex((e) => e.id_evento === idEvento);
+    if (idx < 0) return null;
+
+    const atual = this.db.eventos[idx];
+    const nowIso = new Date().toISOString();
+    const faseAtual = Math.max(1, Number(atual.fase_atual) || 1);
+    const isEdicaoFaseAtual = Boolean(opts.editarFaseAtual);
+    const totalAgdFase = this.db.agendamentos.filter(
+      (a) =>
+        a.id_evento === idEvento &&
+        a.status !== 'CANCELADO' &&
+        Math.max(1, Number(a.fase_numero) || 1) === faseAtual
+    ).length;
+
+    const historicoItem: EventoFaseHistorico = {
+      fase: faseAtual,
+      rotulo: atual.fase_rotulo || undefined,
+      modo_datas: atual.modo_datas,
+      data_inicio: atual.data_inicio,
+      data_fim: atual.data_fim,
+      datas_especificas: Array.isArray(atual.datas_especificas)
+        ? [...atual.datas_especificas]
+        : undefined,
+      dias_semana: Array.isArray(atual.dias_semana) ? [...atual.dias_semana] : [],
+      encerrada_em: nowIso,
+      total_agendamentos: totalAgdFase
+    };
+
+    const nextFase = isEdicaoFaseAtual ? faseAtual : faseAtual + 1;
+    const isDatasEspecificas = opts.modo_datas === 'DATAS_ESPECIFICAS';
+    const isRecorrente =
+      opts.modo_datas === 'RECORRENTE' ||
+      opts.modo_datas === 'SEMANAL' ||
+      opts.modo_datas === 'MENSAL' ||
+      opts.modo_datas === 'TOTAL';
+
+    const datasEspClean = isDatasEspecificas
+      ? Array.from(new Set((opts.datas_especificas || []).map((d) => normalizarDataIso(d) || d).filter(Boolean))).sort()
+      : [];
+
+    const diasFromEspecificas = Array.from(new Set(datasEspClean.map((iso) => obterDiaSemanaAbrev(iso))));
+    const diasSemanaFinal = isDatasEspecificas
+      ? diasFromEspecificas.length > 0
+        ? diasFromEspecificas
+        : ['SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SAB', 'DOM']
+      : Array.isArray(opts.dias_semana) && opts.dias_semana.length > 0
+      ? [...opts.dias_semana]
+      : [...(atual.dias_semana || ['SEG', 'TER', 'QUA', 'QUI', 'SEX'])];
+
+    // Se o usuário editou os horários no modal de Repick, substitui os horários do evento
+    if (Array.isArray(opts.horarios)) {
+      const sanitizedHorarios: HorarioEntity[] = opts.horarios
+        .map((h) => {
+          const hi = normalizarHoraHHMM(h.hora_inicio) || h.hora_inicio;
+          const hf = normalizarHoraHHMM(h.hora_fim) || h.hora_fim;
+          return {
+            id_horario: h.id_horario?.trim() || `SCH-${gerarCodigoAleatorio(4)}`,
+            id_evento: idEvento,
+            hora_inicio: hi,
+            hora_fim: hf,
+            capacidade: Math.max(1, Number(h.capacidade) || atual.capacidade_padrao || 1),
+            dias_aplicaveis:
+              Array.isArray(h.dias_aplicaveis) && h.dias_aplicaveis.length > 0
+                ? Array.from(new Set(h.dias_aplicaveis))
+                : [...diasSemanaFinal],
+            ativo: h.ativo !== false
+          };
+        })
+        .filter((h) => Boolean(h.hora_inicio && h.hora_fim))
+        .sort((a, b) => a.hora_inicio.localeCompare(b.hora_inicio));
+
+      this.db.horarios = [
+        ...this.db.horarios.filter((h) => h.id_evento !== idEvento),
+        ...sanitizedHorarios
+      ];
+    }
+
+    // Se o usuário editou o questionário durante o Repick / edição de etapa, atualiza os campos
+    if (Array.isArray(opts.campos_formulario)) {
+      const sanitizedCampos: CampoFormularioEntity[] = opts.campos_formulario.map((c, cIdx) => ({
+        ...c,
+        id_campo: c.id_campo?.trim() || `FLD-${gerarCodigoAleatorio(4)}`,
+        id_evento: idEvento,
+        obrigatorio: Boolean(c.obrigatorio) || /\*\s*$/.test(String(c.label || '').trim()),
+        ordem: cIdx + 1,
+        ativo: c.ativo !== false
+      }));
+      this.db.campos_formulario = [
+        ...this.db.campos_formulario.filter((c) => c.id_evento !== idEvento),
+        ...sanitizedCampos
+      ];
+    }
+
+    // Garante que os horários ativos cubram os dias escolhidos para a fase
+    const eventHorarios = this.db.horarios.filter((h) => h.id_evento === idEvento && h.ativo);
+    const missingDays = diasSemanaFinal.filter(
+      (dia) => !eventHorarios.some((h) => !Array.isArray(h.dias_aplicaveis) || h.dias_aplicaveis.includes(dia))
+    );
+    if (missingDays.length > 0) {
+      for (const h of eventHorarios) {
+        if (Array.isArray(h.dias_aplicaveis)) {
+          h.dias_aplicaveis = Array.from(new Set([...h.dias_aplicaveis, ...missingDays]));
+        }
+      }
+    }
+
+    const historicoFinal = isEdicaoFaseAtual
+      ? Array.isArray(atual.fases_historico)
+        ? [...atual.fases_historico]
+        : []
+      : [...(Array.isArray(atual.fases_historico) ? atual.fases_historico : []), historicoItem];
+
+    const atualizado: EventoEntity = {
+      ...atual,
+      fase_atual: nextFase,
+      fase_rotulo: opts.rotulo?.trim() || undefined,
+      fases_historico: historicoFinal,
+      modo_datas: opts.modo_datas,
+      recorrencia_ativa: isRecorrente,
+      datas_especificas: datasEspClean,
+      data_inicio: isDatasEspecificas
+        ? datasEspClean[0] || opts.data_inicio || nowIso.slice(0, 10)
+        : normalizarDataIso(opts.data_inicio || '') || opts.data_inicio || atual.data_inicio || nowIso.slice(0, 10),
+      data_fim: isRecorrente
+        ? ''
+        : isDatasEspecificas
+        ? datasEspClean[datasEspClean.length - 1] || opts.data_fim || ''
+        : normalizarDataIso(opts.data_fim || '') || opts.data_fim || '',
+      dias_semana: diasSemanaFinal,
+      duracao_minutos:
+        typeof opts.duracao_minutos === 'number' && opts.duracao_minutos >= 5
+          ? opts.duracao_minutos
+          : atual.duracao_minutos,
+      status: isEdicaoFaseAtual ? atual.status : 'PUBLICADO',
+      agenda_publica_ativa: isEdicaoFaseAtual ? atual.agenda_publica_ativa : true,
+      motivo_indisponivel: isEdicaoFaseAtual ? atual.motivo_indisponivel : undefined,
+      mensagem_indisponivel: isEdicaoFaseAtual ? atual.mensagem_indisponivel : undefined,
+      atualizado_em: nowIso
+    };
+
+    this.db.eventos[idx] = atualizado;
+    if (isEdicaoFaseAtual) {
+      this.log('INFO', 'EVENT_PHASE_UPDATED', `Etapa vigente (Fase ${nextFase}) do evento ${idEvento} atualizada.`);
+    } else {
+      this.adicionarNotificacao(
+        'SISTEMA',
+        `Fase ${nextFase} (Repick) Ativada`,
+        `O evento "${atualizado.nome}" foi reativado na Fase ${nextFase}${atualizado.fase_rotulo ? ` (${atualizado.fase_rotulo})` : ''} com novas datas.`,
+        false
+      );
+      this.log('INFO', 'EVENT_REPICK_PHASE', `Evento ${idEvento} reativado para Fase ${nextFase}.`);
+    }
+    this.salvarAndFlush(this.db);
+    return atualizado;
   }
 
   public duplicateEvento(idEvento: string): EventoEntity | null {
@@ -3638,7 +4123,7 @@ class StorageService {
     if (!original) return null;
 
     const novoId = `EVT-${gerarCodigoAleatorio(4)}`;
-    const novoSlug = `${original.slug}-copia-${Date.now().toString().slice(-4)}`;
+    const novoSlug = this.generateUniqueEventSlug(`${original.slug}-copia`);
     const nowIso = new Date().toISOString();
 
     const novoEvento: EventoEntity = {
@@ -3646,6 +4131,12 @@ class StorageService {
       id_evento: novoId,
       slug: novoSlug,
       nome: `${original.nome} (Cópia)`,
+      id_evento_pai: undefined,
+      nome_edicao: undefined,
+      numero_edicao: undefined,
+      fase_atual: 1,
+      fase_rotulo: undefined,
+      fases_historico: [],
       status: 'RASCUNHO',
       visitas: 0,
       criado_em: nowIso,
@@ -4384,6 +4875,7 @@ class StorageService {
         tipo_atendimento: tipoFinal,
         local: localFinal,
         aluno_ganhador: alunoFinal,
+        fase_numero: Math.max(1, Number(evento.fase_atual) || 1),
         criado_em: nowIso
       };
       this.db.agendamentos = [agd, ...this.db.agendamentos];

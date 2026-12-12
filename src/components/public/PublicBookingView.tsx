@@ -47,7 +47,8 @@ import {
   BellRing,
   LayoutGrid,
   PauseCircle,
-  Trash2
+  Trash2,
+  Layers
 } from 'lucide-react';
 
 interface PublicBookingViewProps {
@@ -91,6 +92,21 @@ function isCampoMarcadoObrigatorio(campo: Partial<CampoFormularioEntity>): boole
 
 function limparAsteriscoLabel(label?: string): string {
   return String(label || '').replace(/\s*\*+\s*$/, '').trim();
+}
+
+function formatResumoDatasEventoPortal(ev: EventoEntity): string {
+  if (ev.modo_datas === 'DATAS_ESPECIFICAS' && Array.isArray(ev.datas_especificas) && ev.datas_especificas.length > 0) {
+    const sorted = [...ev.datas_especificas].sort();
+    const preview = sorted.slice(0, 3).map((d) => formatarDataBR(d)).join(' · ');
+    return sorted.length > 3 ? `${preview} (+${sorted.length - 3})` : preview;
+  }
+  if (ev.data_inicio && ev.data_fim) {
+    return `${formatarDataBR(ev.data_inicio)} até ${formatarDataBR(ev.data_fim)}`;
+  }
+  if (ev.data_inicio) {
+    return `A partir de ${formatarDataBR(ev.data_inicio)}`;
+  }
+  return 'Agenda recorrente';
 }
 
 function readSavedPublicBookings(): SavedPublicBooking[] {
@@ -261,6 +277,20 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
     return storage.getEventoDisponibilidadeResumo(eventoAtual);
   }, [eventoAtual, db.agendamentos, db.horarios, db.bloqueios]);
 
+  const edicoesDoEventoAtual = useMemo(() => {
+    if (!eventoAtual) return [];
+    return eventos
+      .filter((e) => e.id_evento_pai === eventoAtual.id_evento && e.status !== 'RASCUNHO')
+      .sort((a, b) => (Number(a.numero_edicao) || 0) - (Number(b.numero_edicao) || 0));
+  }, [eventos, eventoAtual]);
+
+  const eventoPaiDoAtual = useMemo(() => {
+    if (!eventoAtual?.id_evento_pai) return null;
+    return eventos.find((e) => e.id_evento === eventoAtual.id_evento_pai) || null;
+  }, [eventos, eventoAtual?.id_evento_pai]);
+
+  const isPortalDeEdicoes = Boolean(eventoAtual && edicoesDoEventoAtual.length > 0);
+
   // Contabiliza visita no link público quando abre diretamente um evento em modo booking
   useEffect(() => {
     if (cloudState.bootstrapping || viewMode !== 'booking' || !eventoAtual?.id_evento) return;
@@ -311,8 +341,11 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
   const handleOpenEventBooking = (slug: string) => {
     const targetEv = eventos.find((e) => e.slug === slug || e.id_evento === slug);
     if (targetEv) {
+      const targetHasEdicoes = eventos.some(
+        (c) => c.id_evento_pai === targetEv.id_evento && c.status !== 'RASCUNHO'
+      );
       const res = storage.getEventoDisponibilidadeResumo(targetEv);
-      if (!res.disponivel && viewMode === 'landing') {
+      if (!res.disponivel && !targetHasEdicoes && viewMode === 'landing') {
         handleOpenUnavailableModal(targetEv);
         return;
       }
@@ -940,12 +973,49 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
 
   // --- CATÁLOGO DE EVENTOS PARA A LANDING PAGE ---
   const eventosCatalogo = useMemo(() => {
+    const publishedParents = new Set(
+      eventos.filter((e) => e.status !== 'RASCUNHO' && !e.id_evento_pai).map((e) => e.id_evento)
+    );
+
     return eventos
-      .filter((ev) => ev.status !== 'RASCUNHO')
-      .map((ev) => ({
-        evento: ev,
-        resumo: storage.getEventoDisponibilidadeResumo(ev)
-      }));
+      .filter((ev) => ev.status !== 'RASCUNHO' && (!ev.id_evento_pai || !publishedParents.has(ev.id_evento_pai)))
+      .map((ev) => {
+        const ownResumo = storage.getEventoDisponibilidadeResumo(ev);
+        const edicoesFilhas = eventos
+          .filter((c) => c.id_evento_pai === ev.id_evento && c.status !== 'RASCUNHO')
+          .sort((a, b) => (Number(a.numero_edicao) || 0) - (Number(b.numero_edicao) || 0));
+
+        if (edicoesFilhas.length === 0) {
+          return {
+            evento: ev,
+            resumo: ownResumo,
+            edicoesFilhas: [] as Array<{ evento: EventoEntity; resumo: ReturnType<typeof storage.getEventoDisponibilidadeResumo> }>
+          };
+        }
+
+        const edicoesComResumo = edicoesFilhas.map((ed) => ({
+          evento: ed,
+          resumo: storage.getEventoDisponibilidadeResumo(ed)
+        }));
+        const abertas = edicoesComResumo.filter((i) => i.resumo.disponivel);
+        const totalVagas = abertas.reduce((acc, i) => acc + i.resumo.vagasTotais, 0);
+        const totalDatas = abertas.reduce((acc, i) => acc + i.resumo.datasComVaga, 0);
+
+        return {
+          evento: ev,
+          edicoesFilhas: edicoesComResumo,
+          resumo: {
+            ...ownResumo,
+            disponivel: abertas.length > 0 || ownResumo.disponivel,
+            vagasTotais: totalVagas + (ownResumo.disponivel ? ownResumo.vagasTotais : 0),
+            datasComVaga: totalDatas + (ownResumo.disponivel ? ownResumo.datasComVaga : 0),
+            tituloStatus:
+              abertas.length > 0
+                ? `${abertas.length} de ${edicoesComResumo.length} edições abertas`
+                : `${edicoesComResumo.length} edições · Agenda fechada`
+          }
+        };
+      });
   }, [eventos, db.agendamentos, db.horarios, db.bloqueios]);
 
   const eventosFiltrados = useMemo(() => {
@@ -1927,8 +1997,9 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                {eventosFiltrados.map(({ evento: ev, resumo }) => {
+                {eventosFiltrados.map(({ evento: ev, resumo, edicoesFilhas }) => {
                   const hasImg = Boolean(ev.imagem_url) && !catalogImgErrors[ev.id_evento];
+                  const temEdicoes = edicoesFilhas.length > 0;
 
                   return (
                     <article
@@ -1978,6 +2049,38 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                           {ev.descricao || 'Atendimento programado com agendamento online de data e horário.'}
                         </p>
 
+                        {temEdicoes && (
+                          <div className="p-2.5 rounded-xl bg-neutral-50 dark:bg-neutral-950 border border-neutral-200 dark:border-neutral-800 space-y-1.5">
+                            <p className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 flex items-center gap-1.5">
+                              <Layers className="w-3.5 h-3.5 text-orange-500 shrink-0" />
+                              <span>{edicoesFilhas.length} {edicoesFilhas.length === 1 ? 'edição disponível' : 'edições cadastradas'}</span>
+                            </p>
+                            <div className="space-y-1">
+                              {edicoesFilhas.slice(0, 3).map(({ evento: ed, resumo: rEd }) => (
+                                <div key={ed.id_evento} className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="text-neutral-600 dark:text-neutral-300 truncate">
+                                    • {ed.nome_edicao || ed.nome}
+                                  </span>
+                                  <span
+                                    className={`font-mono tabular-nums shrink-0 ${
+                                      rEd.disponivel
+                                        ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                                        : 'text-neutral-400 dark:text-neutral-500'
+                                    }`}
+                                  >
+                                    {rEd.disponivel ? `${rEd.vagasTotais} vagas` : 'Fechada'}
+                                  </span>
+                                </div>
+                              ))}
+                              {edicoesFilhas.length > 3 && (
+                                <p className="text-[10px] text-neutral-400 dark:text-neutral-500">
+                                  + {edicoesFilhas.length - 3} outra(s) edição(ões) no portal
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
                         {ev.exibir_produto_publico && (ev.produto_nome || (ev.produto_valor && ev.produto_valor > 0)) && (
                           <div className="pt-2.5 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between gap-2 text-xs">
                             <span className="text-neutral-600 dark:text-neutral-300 font-medium truncate">
@@ -2002,14 +2105,25 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                             </span>
                           ) : (
                             <span className="text-neutral-500 dark:text-neutral-400">
-                              {resumo.permitirListaEspera
+                              {temEdicoes
+                                ? 'Confira as edições no portal deste evento'
+                                : resumo.permitirListaEspera
                                 ? 'Cadastre-se para ser avisado na reabertura'
                                 : 'Indisponível no momento'}
                             </span>
                           )}
                         </div>
 
-                        {resumo.disponivel ? (
+                        {temEdicoes ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEventBooking(ev.slug)}
+                            className="w-full py-2.5 px-4 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-sm cursor-pointer"
+                          >
+                            <span>Ver Edições e Agendar</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        ) : resumo.disponivel ? (
                           <button
                             type="button"
                             onClick={() => handleOpenEventBooking(ev.slug)}
@@ -2078,189 +2192,191 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
         )}
 
         {/* MODAL: EVENTO INDISPONÍVEL + LISTA DE ESPERA */}
-        {waitlistEvent && (() => {
-          const wResumo = storage.getEventoDisponibilidadeResumo(waitlistEvent);
-          return (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-sm">
-              <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-4 shadow-2xl">
-                <div className="flex items-start justify-between gap-3 pb-3 border-b border-neutral-200 dark:border-neutral-800">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/70 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
-                      <AlertCircle className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                        {wResumo.tituloStatus}
-                      </p>
-                      <h3 className="text-sm sm:text-base font-bold text-neutral-900 dark:text-white truncate">
-                        {waitlistEvent.nome}
-                      </h3>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setWaitlistEvent(null)}
-                    className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-900 dark:hover:text-white cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                {/* Mensagem configurada no admin */}
-                <div className="p-4 bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded-xl text-xs sm:text-sm text-amber-950 dark:text-amber-100 leading-relaxed">
-                  {wResumo.mensagem}
-                </div>
-
-                {wlSucesso ? (
-                  <div className="p-5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-xl text-center space-y-3">
-                    <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto" />
-                    <div className="space-y-1">
-                      <h4 className="text-sm font-bold text-emerald-900 dark:text-emerald-200">
-                        Interesse registrado com sucesso!
-                      </h4>
-                      <p className="text-xs text-emerald-800 dark:text-emerald-300 leading-relaxed">
-                        {wlSucesso.mensagem}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setWaitlistEvent(null)}
-                      className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold cursor-pointer"
-                    >
-                      Voltar para os Eventos
-                    </button>
-                  </div>
-                ) : wResumo.permitirListaEspera ? (
-                  <form onSubmit={(e) => handleSubmitWaitlist(e, waitlistEvent)} className="space-y-3 text-xs">
-                    <div className="flex items-center gap-1.5 text-neutral-800 dark:text-neutral-200 font-semibold">
-                      <BellRing className="w-3.5 h-3.5 text-orange-500" />
-                      <span>Cadastre-se para nossa equipe avisar quando a agenda abrir:</span>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                          Nome Completo *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={wlNome}
-                          onChange={(e) => setWlNome(e.target.value)}
-                          placeholder="Seu nome completo"
-                          className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                          WhatsApp com DDD *
-                        </label>
-                        <input
-                          type="tel"
-                          inputMode="tel"
-                          required
-                          maxLength={15}
-                          value={wlWhatsapp}
-                          onChange={(e) => setWlWhatsapp(aplicarMascaraTelefoneBR(e.target.value))}
-                          placeholder="(11) 99999-9999"
-                          className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl font-mono text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                          E-mail
-                        </label>
-                        <input
-                          type="email"
-                          value={wlEmail}
-                          onChange={(e) => setWlEmail(sanitizarEmailInput(e.target.value))}
-                          placeholder="seuemail@exemplo.com"
-                          className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                        />
-                      </div>
-
-                      <div>
-                        <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                          {waitlistEvent.label_local?.trim() || 'Escola / Bairro / Local'}
-                        </label>
-                        <input
-                          type="text"
-                          value={wlLocal}
-                          onChange={(e) => setWlLocal(e.target.value)}
-                          placeholder="Onde você prefere ou estuda"
-                          className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                        Observação (opcional)
-                      </label>
-                      <input
-                        type="text"
-                        value={wlObservacao}
-                        onChange={(e) => setWlObservacao(e.target.value)}
-                        placeholder="Ex: Prefiro atendimento no período da manhã"
-                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
-                      />
-                    </div>
-
-                    {wlErro && (
-                      <div className="p-2.5 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 rounded-xl text-xs">
-                        {wlErro}
-                      </div>
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={wlSubmitting}
-                      className="w-full py-2.5 px-4 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-sm cursor-pointer"
-                    >
-                      {wlSubmitting ? (
-                        <>
-                          <Loader2 className="w-4 h-4 animate-spin" />
-                          <span>Registrando interesse...</span>
-                        </>
-                      ) : (
-                        <>
-                          <BellRing className="w-4 h-4" />
-                          <span>Avise-me Quando a Agenda Abrir</span>
-                        </>
-                      )}
-                    </button>
-                  </form>
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                    {empresaWhatsapp && (
-                      <a
-                        href={gerarLinkWhatsApp(empresaWhatsapp, `Olá! Vi que o evento "${waitlistEvent.nome}" está indisponível. Gostaria de informações.`)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-2"
-                      >
-                        <MessageSquare className="w-4 h-4" />
-                        <span>Falar com o Atendimento</span>
-                      </a>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setWaitlistEvent(null)}
-                      className="px-4 py-2.5 bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 rounded-xl text-xs font-semibold cursor-pointer"
-                    >
-                      Fechar
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        })()}
+        {renderWaitlistModal()}
 
         {/* Modal Autoatendimento */}
         {renderSelfServiceModal()}
+      </div>
+    );
+  }
+
+  function renderWaitlistModal() {
+    if (!waitlistEvent) return null;
+    const wResumo = storage.getEventoDisponibilidadeResumo(waitlistEvent);
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-sm">
+        <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-4 shadow-2xl">
+          <div className="flex items-start justify-between gap-3 pb-3 border-b border-neutral-200 dark:border-neutral-800">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/70 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                <AlertCircle className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                  {wResumo.tituloStatus}
+                </p>
+                <h3 className="text-sm sm:text-base font-bold text-neutral-900 dark:text-white truncate">
+                  {waitlistEvent.nome}
+                </h3>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setWaitlistEvent(null)}
+              className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-900 dark:hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="p-4 bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 rounded-xl text-xs sm:text-sm text-amber-950 dark:text-amber-100 leading-relaxed">
+            {wResumo.mensagem}
+          </div>
+
+          {wlSucesso ? (
+            <div className="p-5 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-xl text-center space-y-3">
+              <CheckCircle2 className="w-8 h-8 text-emerald-600 dark:text-emerald-400 mx-auto" />
+              <div className="space-y-1">
+                <h4 className="text-sm font-bold text-emerald-900 dark:text-emerald-200">
+                  Interesse registrado com sucesso!
+                </h4>
+                <p className="text-xs text-emerald-800 dark:text-emerald-300 leading-relaxed">
+                  {wlSucesso.mensagem}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWaitlistEvent(null)}
+                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold cursor-pointer"
+              >
+                Voltar para os Eventos
+              </button>
+            </div>
+          ) : wResumo.permitirListaEspera ? (
+            <form onSubmit={(e) => handleSubmitWaitlist(e, waitlistEvent)} className="space-y-3 text-xs">
+              <div className="flex items-center gap-1.5 text-neutral-800 dark:text-neutral-200 font-semibold">
+                <BellRing className="w-3.5 h-3.5 text-orange-500" />
+                <span>Cadastre-se para nossa equipe avisar quando a agenda abrir:</span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                    Nome Completo *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={wlNome}
+                    onChange={(e) => setWlNome(e.target.value)}
+                    placeholder="Seu nome completo"
+                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                    WhatsApp com DDD *
+                  </label>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    required
+                    maxLength={15}
+                    value={wlWhatsapp}
+                    onChange={(e) => setWlWhatsapp(aplicarMascaraTelefoneBR(e.target.value))}
+                    placeholder="(11) 99999-9999"
+                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl font-mono text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                    E-mail
+                  </label>
+                  <input
+                    type="email"
+                    value={wlEmail}
+                    onChange={(e) => setWlEmail(sanitizarEmailInput(e.target.value))}
+                    placeholder="seuemail@exemplo.com"
+                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                    {waitlistEvent.label_local?.trim() || 'Escola / Bairro / Local'}
+                  </label>
+                  <input
+                    type="text"
+                    value={wlLocal}
+                    onChange={(e) => setWlLocal(e.target.value)}
+                    placeholder="Onde você prefere ou estuda"
+                    className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
+                  Observação (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={wlObservacao}
+                  onChange={(e) => setWlObservacao(e.target.value)}
+                  placeholder="Ex: Prefiro atendimento no período da manhã"
+                  className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-xl text-neutral-900 dark:text-white focus:outline-none focus:border-orange-500"
+                />
+              </div>
+
+              {wlErro && (
+                <div className="p-2.5 bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 rounded-xl text-xs">
+                  {wlErro}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={wlSubmitting}
+                className="w-full py-2.5 px-4 bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+              >
+                {wlSubmitting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Registrando interesse...</span>
+                  </>
+                ) : (
+                  <>
+                    <BellRing className="w-4 h-4" />
+                    <span>Avise-me Quando a Agenda Abrir</span>
+                  </>
+                )}
+              </button>
+            </form>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              {empresaWhatsapp && (
+                <a
+                  href={gerarLinkWhatsApp(empresaWhatsapp, `Olá! Vi que o evento "${waitlistEvent.nome}" está indisponível. Gostaria de informações.`)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex-1 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-2"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  <span>Falar com o Atendimento</span>
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => setWaitlistEvent(null)}
+                className="px-4 py-2.5 bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200 rounded-xl text-xs font-semibold cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
+          )}
+        </div>
       </div>
     );
   }
@@ -2435,15 +2551,19 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
   }
 
   // =========================================================================
-  // MODO 2: AGENDAMENTO DIRETO NO EVENTO SELECIONADO
+  // MODO 2: AGENDAMENTO DIRETO NO EVENTO OU PORTAL DE EDIÇÕES
   // =========================================================================
   return (
-    <div className="min-h-screen md:h-screen md:overflow-hidden bg-neutral-100 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100 flex flex-col transition-colors">
+    <div
+      className={`${
+        isPortalDeEdicoes ? 'min-h-screen' : 'min-h-screen md:h-screen md:overflow-hidden'
+      } bg-neutral-100 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100 flex flex-col transition-colors`}
+    >
       {renderTopBar()}
 
       {/* Área Central Principal */}
       <main className="flex-1 min-h-0 w-full max-w-[1220px] mx-auto px-4 sm:px-6 lg:px-8 py-3 md:py-4 flex flex-col gap-3">
-        {eventoAtual && renderExpiredNoShowBanner(eventoAtual)}
+        {eventoAtual && !isPortalDeEdicoes && renderExpiredNoShowBanner(eventoAtual)}
         {!eventoAtual ? (
           <div className="flex-1 flex items-center justify-center py-8">
             <div className="max-w-lg w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-8 sm:p-10 text-center space-y-4 shadow-sm">
@@ -2472,11 +2592,211 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
               </button>
             </div>
           </div>
+        ) : isPortalDeEdicoes ? (
+          <div className="flex-1 py-2 sm:py-4 space-y-6">
+            {/* Cabeçalho do Portal do Evento */}
+            <section className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-5 sm:p-7 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-5">
+              <div className="flex items-start gap-4 min-w-0 flex-1">
+                {eventoAtual.imagem_url && !eventoImgErro ? (
+                  <img
+                    src={eventoAtual.imagem_url}
+                    alt={eventoAtual.nome}
+                    referrerPolicy="no-referrer"
+                    onError={() => setEventoImgErro(true)}
+                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border border-neutral-200 dark:border-neutral-800 shrink-0 bg-neutral-50 dark:bg-neutral-950"
+                  />
+                ) : (
+                  <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-orange-600 text-white font-bold text-2xl flex items-center justify-center shrink-0">
+                    {eventoAtual.nome.charAt(0).toUpperCase()}
+                  </div>
+                )}
+
+                <div className="min-w-0 flex-1 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
+                    <span className="inline-flex items-center gap-1 font-semibold text-orange-600 dark:text-orange-400">
+                      <Layers className="w-3.5 h-3.5 shrink-0" />
+                      <span>Portal do Evento · {edicoesDoEventoAtual.length} edições</span>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">{eventoAtual.duracao_minutos} min</span>
+                  </div>
+
+                  <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-neutral-900 dark:text-white leading-tight text-balance">
+                    {eventoAtual.nome}
+                  </h1>
+
+                  <p className="text-xs sm:text-sm text-neutral-600 dark:text-neutral-300 leading-relaxed whitespace-pre-line break-words max-w-3xl">
+                    {eventoAtual.descricao || 'Selecione abaixo a edição ou local desejado para visualizar datas e horários disponíveis.'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col items-start md:items-end gap-2.5 shrink-0">
+                {eventoAtual.exibir_produto_publico && (eventoAtual.produto_nome || (eventoAtual.produto_valor && eventoAtual.produto_valor > 0)) && (
+                  <div className="px-3.5 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 flex items-center gap-2 text-xs">
+                    <Tag className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span className="text-emerald-900 dark:text-emerald-200 font-medium">
+                      {eventoAtual.produto_nome || eventoAtual.nome}
+                    </span>
+                    {eventoAtual.produto_valor && eventoAtual.produto_valor > 0 ? (
+                      <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">
+                        {eventoAtual.produto_parcelas && eventoAtual.produto_parcelas > 1 && eventoAtual.produto_valor_mensal && eventoAtual.produto_valor_mensal > 0
+                          ? `${eventoAtual.produto_parcelas}x ${formatarMoedaBRL(eventoAtual.produto_valor_mensal)}`
+                          : formatarMoedaBRL(eventoAtual.produto_valor)}
+                      </span>
+                    ) : null}
+                  </div>
+                )}
+
+                {empresaWhatsapp && (
+                  <a
+                    href={gerarLinkWhatsApp(empresaWhatsapp, `Olá! Gostaria de informações sobre as edições de ${eventoAtual.nome} (${empresaNome}).`)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800/80 rounded-xl text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                    <span>Dúvidas no WhatsApp</span>
+                  </a>
+                )}
+              </div>
+            </section>
+
+            {/* Grid de Edições */}
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base sm:text-lg font-bold tracking-tight text-neutral-900 dark:text-white">
+                    Escolha a Edição / Local para Agendar
+                  </h2>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                    Cada edição possui suas próprias datas e vagas exclusivas.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+                {edicoesDoEventoAtual.map((ed, idx) => {
+                  const resumoEd = storage.getEventoDisponibilidadeResumo(ed);
+                  const numEd = ed.numero_edicao || idx + 1;
+                  const faseAtualEd = Number(ed.fase_atual) || 1;
+                  const localPrincipal = Array.isArray(ed.local_opcoes) && ed.local_opcoes.length > 0 ? ed.local_opcoes[0] : '';
+
+                  return (
+                    <article
+                      key={ed.id_evento}
+                      className="p-5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-sm flex flex-col justify-between gap-4"
+                    >
+                      <div className="space-y-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400 font-mono tabular-nums">
+                            Edição #{numEd}
+                            {faseAtualEd > 1 || ed.fase_rotulo
+                              ? ` · Fase ${faseAtualEd}${ed.fase_rotulo ? ` (${ed.fase_rotulo})` : ''}`
+                              : ''}
+                          </span>
+                          <span
+                            className={`text-[11px] font-semibold shrink-0 ${
+                              resumoEd.disponivel
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : resumoEd.estado === 'ENCERRADO'
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {resumoEd.tituloStatus}
+                          </span>
+                        </div>
+
+                        <div className="space-y-1">
+                          <h3 className="text-base font-bold tracking-tight text-neutral-900 dark:text-white leading-snug">
+                            {ed.nome_edicao || ed.nome}
+                          </h3>
+                          {ed.nome_edicao && ed.nome !== ed.nome_edicao && (
+                            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
+                              {ed.nome}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="space-y-1.5 pt-2 border-t border-neutral-100 dark:border-neutral-800 text-xs text-neutral-600 dark:text-neutral-300">
+                          <div className="flex items-start gap-2">
+                            <Calendar className="w-3.5 h-3.5 text-orange-500 shrink-0 mt-0.5" />
+                            <span className="font-mono tabular-nums leading-snug">
+                              {formatResumoDatasEventoPortal(ed)}
+                            </span>
+                          </div>
+                          {localPrincipal && (
+                            <div className="flex items-start gap-2">
+                              <MapPin className="w-3.5 h-3.5 text-neutral-400 shrink-0 mt-0.5" />
+                              <span className="truncate">{localPrincipal}</span>
+                            </div>
+                          )}
+                          <div className="flex items-center gap-2 text-neutral-500 dark:text-neutral-400">
+                            <Clock className="w-3.5 h-3.5 text-neutral-400 shrink-0" />
+                            <span className="font-mono tabular-nums">
+                              {ed.duracao_minutos} min
+                              {resumoEd.disponivel
+                                ? ` · ${resumoEd.vagasTotais} vaga${resumoEd.vagasTotais !== 1 ? 's' : ''} em ${resumoEd.datasComVaga} dia${resumoEd.datasComVaga !== 1 ? 's' : ''}`
+                                : ''}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800">
+                        {resumoEd.disponivel ? (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEventBooking(ed.slug)}
+                            className="w-full py-2.5 px-4 bg-orange-600 hover:bg-orange-500 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors shadow-sm cursor-pointer"
+                          >
+                            <span>Escolher Horário nesta Edição</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenUnavailableModal(ed)}
+                            className="w-full py-2.5 px-4 bg-neutral-100 hover:bg-amber-50 dark:bg-neutral-800 dark:hover:bg-amber-950/40 border border-neutral-200 dark:border-neutral-700 hover:border-amber-400 text-neutral-800 dark:text-neutral-200 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                          >
+                            {resumoEd.estado === 'ENCERRADO' ? (
+                              <PauseCircle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                            ) : (
+                              <BellRing className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                            )}
+                            <span>
+                              {resumoEd.estado === 'ENCERRADO'
+                                ? 'Encerrado · Ver Aviso / Lista de Espera'
+                                : resumoEd.estado === 'ESGOTADO'
+                                ? 'Vagas Esgotadas · Avise-me'
+                                : 'Agenda Fechada · Lista de Espera'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
         ) : (
           <div className="flex-1 min-h-0 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-sm grid grid-cols-1 md:grid-cols-12 overflow-hidden">
             {/* COLUNA ESQUERDA: Identidade do Evento + Resumo + Contatos */}
             <aside className="md:col-span-5 border-b md:border-b-0 md:border-r border-neutral-200 dark:border-neutral-800 p-5 sm:p-6 flex flex-col justify-between gap-4 md:overflow-y-auto bg-neutral-50/70 dark:bg-neutral-950/30">
               <div className="space-y-4">
+                {eventoPaiDoAtual && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEventBooking(eventoPaiDoAtual.slug)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 hover:border-orange-500 text-xs font-medium text-neutral-600 dark:text-neutral-300 hover:text-orange-600 dark:hover:text-orange-400 transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Ver todas as edições de {eventoPaiDoAtual.nome}</span>
+                  </button>
+                )}
+
                 <div className="flex items-center gap-3.5">
                   {eventoAtual.imagem_url && !eventoImgErro ? (
                     <img
@@ -2493,8 +2813,20 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
                   )}
 
                   <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400">
-                      <span>Agendamento Online</span>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-neutral-500 dark:text-neutral-400">
+                      <span>
+                        {eventoAtual.nome_edicao
+                          ? `Edição #${eventoAtual.numero_edicao || 1}`
+                          : 'Agendamento Online'}
+                      </span>
+                      {(Number(eventoAtual.fase_atual) || 1) > 1 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-orange-600 dark:text-orange-400 font-semibold font-mono">
+                            Fase {eventoAtual.fase_atual}
+                          </span>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span className="font-mono tabular-nums">{eventoAtual.duracao_minutos} min</span>
                     </div>
@@ -3560,6 +3892,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
         </span>
       </footer>
 
+      {renderWaitlistModal()}
       {renderSelfServiceModal()}
       {adminVaultOpen && (
         <ProtocolVaultModal

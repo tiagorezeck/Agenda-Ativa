@@ -1,10 +1,12 @@
 import express from 'express';
 import type { Request, Response } from 'express';
+import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { GLOBAL_GAS_CONFIG } from './src/config/gasConfig';
+import { handleWhatsAppRequest } from './server/whatsappHandler';
 
 dotenv.config();
 
@@ -143,6 +145,16 @@ async function startServer() {
       status: 'ok',
       service: 'Agenda Ativa — Motor DADOS DRIVE v2.0',
       timestamp: new Date().toISOString()
+    });
+  });
+
+  // Módulo WhatsApp (proxy autenticado + webhook + fila offline + Agente de IA Gemini)
+  app.use('/api/whatsapp', (req: Request, res: Response) => {
+    handleWhatsAppRequest(req, res, req.path).catch((err: any) => {
+      res.status(500).json({
+        ok: false,
+        error: err?.message || 'Erro interno no módulo WhatsApp.'
+      });
     });
   });
 
@@ -529,10 +541,18 @@ export const GLOBAL_GAS_CONFIG = {
     }
   });
 
+  const httpServer = http.createServer(app);
+
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+        hmr: hmrDisabled ? false : { server: httpServer }
+      },
       appType: 'spa'
     });
     app.use(vite.middlewares);
@@ -544,7 +564,7 @@ export const GLOBAL_GAS_CONFIG = {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`[Agenda Ativa] Servidor ativo em http://0.0.0.0:${PORT} (${IS_PROD ? 'production' : 'development'})`);
   });
 }

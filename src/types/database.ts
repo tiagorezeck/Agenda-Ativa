@@ -22,6 +22,7 @@ export interface UsuarioPermissoes {
   crm?: boolean;
   metas?: boolean;
   qrcode?: boolean;
+  whatsapp?: boolean;
   config_empresa?: boolean;
   config_usuarios?: boolean;
   config_banco?: boolean;
@@ -78,6 +79,18 @@ export interface EventoCustoAdicional {
   valor: number; // R$
 }
 
+export interface EventoFaseHistorico {
+  fase: number;
+  rotulo?: string;
+  modo_datas?: ModoDatasEvento;
+  data_inicio: string;
+  data_fim: string;
+  datas_especificas?: string[];
+  dias_semana: string[];
+  encerrada_em: string;
+  total_agendamentos?: number;
+}
+
 export interface EventoEntity {
   id_evento: string; // ex: EVT-001
   slug: string; // ex: mentoria-comercial
@@ -114,6 +127,12 @@ export interface EventoEntity {
   permite_cancelamento: boolean;
   horas_antecedencia_cancelamento: number;
   visitas?: number;
+  id_evento_pai?: string; // Se preenchido, este evento é uma Edição vinculada ao evento pai
+  nome_edicao?: string; // Rótulo da edição (ex: "Colégio CEI", "Colégio Barão de Aiuruoca")
+  numero_edicao?: number; // Sequência da edição (1, 2, 3...)
+  fase_atual?: number; // Fase de atendimento (1 = inicial, 2+ = reativação/repick)
+  fase_rotulo?: string; // Rótulo opcional da fase atual (ex: "Repick Março")
+  fases_historico?: EventoFaseHistorico[]; // Histórico das fases anteriores reativadas
   criado_em: string;
   atualizado_em: string;
 }
@@ -155,6 +174,7 @@ export interface AgendamentoEntity {
   tipo_atendimento?: TipoAtendimentoAgendamento; // NORMAL, ENCAIXE (extra além da capacidade) ou AVULSO (horário livre)
   local?: string; // Redundância do Local/Escola escolhido neste agendamento
   aluno_ganhador?: string; // Redundância do Nome do Aluno informado neste agendamento
+  fase_numero?: number; // Número da fase do evento no momento da reserva (1, 2, 3...)
   motivo_cancelamento?: string;
   cancelado_em?: string;
   criado_em: string;

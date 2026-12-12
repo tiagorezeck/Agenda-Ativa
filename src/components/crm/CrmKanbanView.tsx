@@ -53,6 +53,8 @@ import {
 } from 'lucide-react';
 import { NewLeadModal } from '../leads/NewLeadModal';
 import { EditLeadModal } from '../leads/EditLeadModal';
+import { WhatsAppQuickSendPopover } from '../whatsapp/WhatsAppQuickSendPopover';
+import { WhatsAppLeadContext } from '../../services/whatsappTemplatesService';
 import { GanhoPaymentModal } from './GanhoPaymentModal';
 import {
   FORMA_PAGAMENTO_LABELS,
@@ -165,6 +167,13 @@ export const CrmKanbanView: React.FC = () => {
     y: number;
     above: boolean;
     pinned: boolean;
+  } | null>(null);
+  const [whatsappBalloon, setWhatsappBalloon] = useState<{
+    idOportunidade?: string;
+    leadName: string;
+    rawPhone: string;
+    context?: WhatsAppLeadContext;
+    anchorRect?: { top: number; bottom: number; left: number; right: number } | null;
   } | null>(null);
   const [copiedPhoneId, setCopiedPhoneId] = useState<string | null>(null);
 
@@ -1351,7 +1360,7 @@ export const CrmKanbanView: React.FC = () => {
                               <button
                                 type="button"
                                 onMouseEnter={(e) => {
-                                  if (!whatsappPopover?.pinned) {
+                                  if (!whatsappBalloon) {
                                     openWhatsappPopover(
                                       card.id_oportunidade,
                                       leadNomeDisplay,
@@ -1372,17 +1381,30 @@ export const CrmKanbanView: React.FC = () => {
                                 }}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  if (isWaPopoverPinnedHere) {
-                                    setWhatsappPopover(null);
-                                  } else {
-                                    openWhatsappPopover(
-                                      card.id_oportunidade,
-                                      leadNomeDisplay,
-                                      leadWhatsappRaw,
-                                      e.currentTarget,
-                                      true
-                                    );
-                                  }
+                                  setWhatsappPopover(null);
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  setWhatsappBalloon({
+                                    idOportunidade: card.id_oportunidade,
+                                    leadName: leadNomeDisplay,
+                                    rawPhone: leadWhatsappRaw,
+                                    context: {
+                                      nome: leadNomeDisplay,
+                                      whatsapp: leadWhatsappRaw,
+                                      evento: evento?.nome,
+                                      edicao: evento?.nome_edicao,
+                                      fase: agendamento?.fase_numero || evento?.fase_atual,
+                                      data: agendamento?.data_agendamento,
+                                      hora: agendamento?.hora_inicio,
+                                      aluno: agendamento?.aluno_ganhador || lead?.aluno_ganhador,
+                                      escola: escolaLocal || agendamento?.local || lead?.local
+                                    },
+                                    anchorRect: {
+                                      top: rect.top,
+                                      bottom: rect.bottom,
+                                      left: rect.left,
+                                      right: rect.right
+                                    }
+                                  });
                                 }}
                                 title={
                                   leadWhatsappFmt
@@ -1980,99 +2002,46 @@ export const CrmKanbanView: React.FC = () => {
         );
       })()}
 
-      {/* Card flutuante de visualização rápida e abertura do WhatsApp */}
-      {whatsappPopover && (
-        <>
-          {whatsappPopover.pinned && (
-            <div
-              className="fixed inset-0 z-40"
-              onClick={() => setWhatsappPopover(null)}
-            />
-          )}
-          <div
-            style={{
-              left: `${whatsappPopover.x}px`,
-              top: `${whatsappPopover.y}px`,
-              transform: whatsappPopover.above ? 'translateY(-100%)' : 'none'
-            }}
-            onClick={(e) => e.stopPropagation()}
-            className={`fixed z-50 w-[248px] p-3 rounded-xl bg-white dark:bg-neutral-900 border border-emerald-300 dark:border-emerald-700 shadow-xl text-xs space-y-2 ${
-              whatsappPopover.pinned ? 'pointer-events-auto' : 'pointer-events-none'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-400 min-w-0">
-                <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">WhatsApp</span>
-              </span>
-              {whatsappPopover.pinned && (
-                <button
-                  type="button"
-                  onClick={() => setWhatsappPopover(null)}
-                  aria-label="Fechar WhatsApp"
-                  className="p-0.5 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer shrink-0"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-
-            <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
-              {whatsappPopover.leadNome}
-            </p>
-
-            {whatsappPopover.waUrl ? (
-              <>
-                <div className="px-2.5 py-1.5 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 font-mono text-xs font-bold text-neutral-900 dark:text-emerald-100 select-all">
-                  {whatsappPopover.formattedPhone}
-                </div>
-                {whatsappPopover.pinned ? (
-                  <div className="flex items-center gap-1.5 pt-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard?.writeText(whatsappPopover.formattedPhone || whatsappPopover.rawPhone);
-                        setCopiedPhoneId(whatsappPopover.idOportunidade);
-                        window.setTimeout(() => setCopiedPhoneId(null), 1800);
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800 hover:bg-neutral-100 dark:hover:bg-neutral-700 text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 inline-flex items-center justify-center gap-1 transition-colors cursor-pointer"
-                    >
-                      {copiedPhoneId === whatsappPopover.idOportunidade ? (
-                        <>
-                          <Check className="w-3 h-3 text-emerald-600" />
-                          <span>Copiado</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3 h-3" />
-                          <span>Copiar</span>
-                        </>
-                      )}
-                    </button>
-                    <a
-                      href={whatsappPopover.waUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => setWhatsappPopover(null)}
-                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 shadow-xs transition-colors"
-                    >
-                      <span>Abrir WhatsApp</span>
-                      <ExternalLink className="w-3 h-3 shrink-0" />
-                    </a>
-                  </div>
-                ) : (
-                  <p className="text-[10px] text-neutral-400 dark:text-neutral-500">
-                    Clique no ícone para copiar ou abrir conversa
-                  </p>
-                )}
-              </>
-            ) : (
-              <p className="text-[11px] text-neutral-400 dark:text-neutral-500 italic">
-                Nenhum número de WhatsApp cadastrado para este lead.
-              </p>
-            )}
+      {/* Tooltip leve de hover no ícone WhatsApp */}
+      {whatsappPopover && !whatsappPopover.pinned && !whatsappBalloon && (
+        <div
+          style={{
+            left: `${whatsappPopover.x}px`,
+            top: `${whatsappPopover.y}px`,
+            transform: whatsappPopover.above ? 'translateY(-100%)' : 'none'
+          }}
+          className="fixed z-50 w-[240px] p-2.5 rounded-xl bg-white dark:bg-neutral-900 border border-emerald-300 dark:border-emerald-700 shadow-xl text-xs space-y-1.5 pointer-events-none"
+        >
+          <div className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-400">
+            <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{whatsappPopover.leadNome}</span>
           </div>
-        </>
+          {whatsappPopover.waUrl ? (
+            <>
+              <div className="px-2 py-1 rounded-lg bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 font-mono text-xs font-bold text-neutral-900 dark:text-emerald-100">
+                {whatsappPopover.formattedPhone}
+              </div>
+              <p className="text-[10px] text-neutral-400 dark:text-neutral-500">
+                Clique para escolher mensagem ou abrir WhatsApp
+              </p>
+            </>
+          ) : (
+            <p className="text-[11px] text-neutral-400 dark:text-neutral-500 italic">
+              Nenhum número de WhatsApp cadastrado.
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Balão interativo de mensagens padrão/avulsa do WhatsApp */}
+      {whatsappBalloon && (
+        <WhatsAppQuickSendPopover
+          leadName={whatsappBalloon.leadName}
+          rawPhone={whatsappBalloon.rawPhone}
+          context={whatsappBalloon.context}
+          anchorRect={whatsappBalloon.anchorRect}
+          onClose={() => setWhatsappBalloon(null)}
+        />
       )}
 
       {/* Card flutuante de visualização do comentário (Follow-up / Stand By) */}
@@ -2383,9 +2352,45 @@ export const CrmKanbanView: React.FC = () => {
                     </p>
                   </div>
                   {modalLead?.whatsapp && (
-                    <div className="sm:col-span-2 pt-2 border-t border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center gap-3 text-[11px] text-neutral-600 dark:text-neutral-300">
-                      <span className="font-mono font-medium">WhatsApp: {formatarTelefoneBR(modalLead.whatsapp)}</span>
-                      {modalLead.email && <span>E-mail: {modalLead.email}</span>}
+                    <div className="sm:col-span-2 pt-2 border-t border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-2 text-[11px] text-neutral-600 dark:text-neutral-300">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="font-mono font-medium">WhatsApp: {formatarTelefoneBR(modalLead.whatsapp)}</span>
+                        {modalLead.email && <span>E-mail: {modalLead.email}</span>}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setWhatsappBalloon({
+                              idOportunidade: cardEmEdicao?.id_oportunidade,
+                              leadName: modalLead.nome,
+                              rawPhone: modalLead.whatsapp,
+                              context: {
+                                nome: modalLead.nome,
+                                whatsapp: modalLead.whatsapp,
+                                evento: modalEvt?.nome,
+                                edicao: modalEvt?.nome_edicao,
+                                fase: modalAgd?.fase_numero || modalEvt?.fase_atual,
+                                data: modalAgd?.data_agendamento,
+                                hora: modalAgd?.hora_inicio,
+                                aluno: modalAgd?.aluno_ganhador || modalLead.aluno_ganhador,
+                                escola: modalCtx.escolaLocal || modalAgd?.local || modalLead.local
+                              },
+                              anchorRect: {
+                                top: rect.top,
+                                bottom: rect.bottom,
+                                left: rect.left,
+                                right: rect.right
+                              }
+                            });
+                          }}
+                          className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                        >
+                          <MessageCircle className="w-3 h-3" />
+                          <span>Enviar WhatsApp</span>
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

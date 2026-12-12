@@ -1,6 +1,8 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { storage } from '../../services/storageService';
 import { getLoggedInUser, podeAcessarTodoCrm } from '../../services/authService';
+import { WhatsAppQuickSendPopover } from '../whatsapp/WhatsAppQuickSendPopover';
+import { WhatsAppLeadContext } from '../../services/whatsappTemplatesService';
 import {
   AgendamentoEntity,
   CampoFormularioEntity,
@@ -38,6 +40,8 @@ import {
   X,
   Phone,
   Mail,
+  MessageCircle,
+  ExternalLink,
   Check,
   Trash2,
   RotateCcw,
@@ -115,6 +119,12 @@ export const LeadsView: React.FC = () => {
   const [confirmCancelAgdId, setConfirmCancelAgdId] = useState<string | null>(null);
   const [ultimoMovidoLixeira, setUltimoMovidoLixeira] = useState<LeadEntity | null>(null);
   const [csvFeedback, setCsvFeedback] = useState<{ tipo: 'sucesso' | 'erro'; texto: string } | null>(null);
+  const [whatsappBalloon, setWhatsappBalloon] = useState<{
+    leadName: string;
+    rawPhone: string;
+    context?: WhatsAppLeadContext;
+    anchorRect?: { top: number; bottom: number; left: number; right: number } | null;
+  } | null>(null);
 
   useEffect(() => {
     if (!leadSelecionado) return;
@@ -1211,7 +1221,44 @@ export const LeadsView: React.FC = () => {
 
                     <td className="py-3.5 px-4">
                       <div className="space-y-0.5">
-                        <p className="font-mono text-neutral-800 dark:text-neutral-200">{formatarTelefoneBR(lead.whatsapp)}</p>
+                        <div className="flex items-center gap-1.5">
+                          <p className="font-mono text-neutral-800 dark:text-neutral-200">{formatarTelefoneBR(lead.whatsapp)}</p>
+                          {lead.whatsapp && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                setWhatsappBalloon({
+                                  leadName: lead.nome,
+                                  rawPhone: lead.whatsapp,
+                                  context: {
+                                    nome: lead.nome,
+                                    whatsapp: lead.whatsapp,
+                                    evento: details.eventoOrigem?.nome,
+                                    edicao: details.eventoOrigem?.nome_edicao,
+                                    fase: details.ultimoAgd?.fase_numero || details.eventoOrigem?.fase_atual,
+                                    data: details.ultimoAgd?.data_agendamento,
+                                    hora: details.ultimoAgd?.hora_inicio,
+                                    aluno: details.alunoGanhadorResolvido,
+                                    escola: details.localResolvido
+                                  },
+                                  anchorRect: {
+                                    top: rect.top,
+                                    bottom: rect.bottom,
+                                    left: rect.left,
+                                    right: rect.right
+                                  }
+                                });
+                              }}
+                              title="Escolher mensagem ou enviar no WhatsApp"
+                              aria-label="Abrir mensagens do WhatsApp"
+                              className="p-1 rounded-md text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 transition-colors cursor-pointer"
+                            >
+                              <MessageCircle className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                         <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate max-w-[180px]">
                           {lead.email || '-'}
                         </p>
@@ -1447,9 +1494,42 @@ export const LeadsView: React.FC = () => {
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-3 text-xs text-neutral-500 dark:text-neutral-400 pt-1">
-                    <span className="flex items-center gap-1">
+                    <span className="flex items-center gap-1.5">
                       <Phone className="w-3.5 h-3.5 text-orange-500" />
-                      {formatarTelefoneBR(leadSelecionado.whatsapp)}
+                      <span>{formatarTelefoneBR(leadSelecionado.whatsapp)}</span>
+                      {leadSelecionado.whatsapp && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setWhatsappBalloon({
+                              leadName: leadSelecionado.nome,
+                              rawPhone: leadSelecionado.whatsapp,
+                              context: {
+                                nome: leadSelecionado.nome,
+                                whatsapp: leadSelecionado.whatsapp,
+                                evento: detailsLead.eventoOrigem?.nome,
+                                edicao: detailsLead.eventoOrigem?.nome_edicao,
+                                fase: detailsLead.ultimoAgd?.fase_numero || detailsLead.eventoOrigem?.fase_atual,
+                                data: detailsLead.ultimoAgd?.data_agendamento,
+                                hora: detailsLead.ultimoAgd?.hora_inicio,
+                                aluno: detailsLead.alunoGanhadorResolvido,
+                                escola: detailsLead.localResolvido
+                              },
+                              anchorRect: {
+                                top: rect.top,
+                                bottom: rect.bottom,
+                                left: rect.left,
+                                right: rect.right
+                              }
+                            });
+                          }}
+                          className="ml-1 px-2.5 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                        >
+                          <MessageCircle className="w-3 h-3" />
+                          <span>Enviar WhatsApp</span>
+                        </button>
+                      )}
                     </span>
                     <span>·</span>
                     <span className="flex items-center gap-1">
@@ -2601,6 +2681,15 @@ export const LeadsView: React.FC = () => {
                   : `Lead "${lead.nome}" atualizado com sucesso${crmCard ? ' e adicionado ao CRM' : ''}.`
             });
           }}
+        />
+      )}
+      {whatsappBalloon && (
+        <WhatsAppQuickSendPopover
+          leadName={whatsappBalloon.leadName}
+          rawPhone={whatsappBalloon.rawPhone}
+          context={whatsappBalloon.context}
+          anchorRect={whatsappBalloon.anchorRect}
+          onClose={() => setWhatsappBalloon(null)}
         />
       )}
     </div>

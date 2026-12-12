@@ -90,13 +90,16 @@ import {
   Upload,
   Search,
   Link2,
-  Code2
+  Code2,
+  MessageCircle
 } from 'lucide-react';
 import {
   getLoggedInUser,
   podeAcessarConfigBanco,
   podeAcessarConfigEngseg
 } from '../../services/authService';
+import { WhatsAppTemplatesModal } from '../whatsapp/WhatsAppTemplatesModal';
+import { getWhatsAppTemplates } from '../../services/whatsappTemplatesService';
 
 export type SettingsSection = 'empresa' | 'banco' | 'engseg';
 
@@ -141,6 +144,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
   const [termosLgpd, setTermosLgpd] = useState(
     db.config.find(c => c.chave === 'TERMOS_LGPD')?.valor || ''
   );
+  const [whatsappTemplatesOpen, setWhatsappTemplatesOpen] = useState(false);
+  const [whatsappTemplatesCount, setWhatsappTemplatesCount] = useState(() => getWhatsAppTemplates().length);
 
   // Motor DADOS DRIVE v2.0
   const [driveCfg, setDriveCfg] = useState<DriveConfig>(() => getDriveConfig());
@@ -1263,6 +1268,31 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
                     </div>
                   )}
                 </div>
+              </div>
+            </div>
+
+            <div className="p-6 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl space-y-3 shadow-sm">
+              <div className="flex items-center gap-2">
+                <MessageCircle className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                <h3 className="text-sm font-semibold text-neutral-900 dark:text-white">
+                  Mensagens Padrão do WhatsApp
+                </h3>
+              </div>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                Cadastre e edite textos prontos (com preenchimento automático de nome, evento, data e escola) para enviar com 1 clique nos leads e no CRM.
+              </p>
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
+                  {whatsappTemplatesCount} modelo{whatsappTemplatesCount !== 1 ? 's' : ''} salvo{whatsappTemplatesCount !== 1 ? 's' : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setWhatsappTemplatesOpen(true)}
+                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>Gerenciar Padrões</span>
+                </button>
               </div>
             </div>
           </div>
@@ -2515,6 +2545,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ section, onDataSynce
             </div>
           </div>
         </div>
+      )}
+
+      {whatsappTemplatesOpen && (
+        <WhatsAppTemplatesModal
+          onClose={() => setWhatsappTemplatesOpen(false)}
+          onChanged={() => setWhatsappTemplatesCount(getWhatsAppTemplates().length)}
+        />
       )}
     </div>
   );

@@ -41,6 +41,7 @@ import {
   isEmailValido,
   sanitizarEmailInput
 } from '../../utils/formatters';
+import { ENABLE_WHATSAPP_MODULE } from '../../services/whatsappService';
 
 interface UsersViewProps {
   onDataSynced?: () => void;
@@ -61,6 +62,9 @@ const PERMISSION_LABELS: {
   { key: 'crm', label: 'CRM Kanban Comercial', group: 'modulos' },
   { key: 'metas', label: 'Metas & Desempenho', group: 'modulos' },
   { key: 'qrcode', label: 'Links e QR Codes', group: 'modulos' },
+  ...(ENABLE_WHATSAPP_MODULE
+    ? [{ key: 'whatsapp' as keyof UsuarioPermissoes, label: 'WhatsApp & Agente IA', group: 'modulos' as const }]
+    : []),
   { key: 'apenas_proprios_eventos', label: 'Restringir Leads/CRM aos próprios eventos', group: 'escopo' },
   { key: 'config_empresa', label: 'Config: Dados da Empresa', group: 'config' },
   { key: 'config_usuarios', label: 'Config: Usuários & Permissões', group: 'config' },

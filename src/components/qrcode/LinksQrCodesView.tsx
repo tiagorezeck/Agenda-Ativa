@@ -268,6 +268,18 @@ export const LinksQrCodesView: React.FC<LinksQrCodesViewProps> = ({
                         <p className="text-xs text-neutral-500 dark:text-neutral-400 font-mono truncate">
                           /agendar/{ev.slug}
                         </p>
+                        {(ev.id_evento_pai || (Number(ev.fase_atual) || 1) > 1 || eventos.some((c) => c.id_evento_pai === ev.id_evento)) && (
+                          <p className="text-[11px] text-orange-600 dark:text-orange-400 font-medium truncate mt-0.5">
+                            {eventos.some((c) => c.id_evento_pai === ev.id_evento)
+                              ? `Portal (${eventos.filter((c) => c.id_evento_pai === ev.id_evento).length} edições)`
+                              : ev.id_evento_pai
+                              ? `Edição #${ev.numero_edicao || 1}`
+                              : ''}
+                            {(Number(ev.fase_atual) || 1) > 1
+                              ? `${ev.id_evento_pai || eventos.some((c) => c.id_evento_pai === ev.id_evento) ? ' · ' : ''}Fase ${ev.fase_atual}`
+                              : ''}
+                          </p>
+                        )}
                       </div>
                     </div>
 

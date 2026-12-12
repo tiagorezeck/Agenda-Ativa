@@ -42,6 +42,7 @@ const TAB_TITLES: Record<ActiveTab, { title: string; subtitle: string }> = {
   crm: { title: 'CRM', subtitle: 'Funil comercial com Follow-up / Stand By' },
   metas: { title: 'Metas & Desempenho', subtitle: 'Acompanhamento de metas financeiras, numéricas e por evento' },
   qrcode: { title: 'Links e QR Codes', subtitle: 'Divulgação, controle de abertura e download de QR Code' },
+  whatsapp: { title: 'WhatsApp & Agente IA', subtitle: 'QR Code, chat ao vivo, automações e radar de oportunidades' },
   pagina_publica_interna: {
     title: 'Página Pública Interna · Protocolos',
     subtitle: 'Todos os cards de protocolos salvos, pesquisa completa, filtros e backup JSON'

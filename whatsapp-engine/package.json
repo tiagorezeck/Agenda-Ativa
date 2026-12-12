@@ -1,0 +1,27 @@
+{
+  "name": "agenda-ativa-whatsapp-engine",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Microserviço isolado de WhatsApp (Baileys) para o Agenda Ativa — compatível com ngrok local e Railway.",
+  "scripts": {
+    "dev": "tsx watch index.ts",
+    "start": "tsx index.ts",
+    "build": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@hapi/boom": "^10.0.1",
+    "@whiskeysockets/baileys": "^6.7.16",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.10.0",
+    "@types/qrcode": "^1.5.5",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  }
+}

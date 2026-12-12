@@ -24,6 +24,8 @@ import {
   PwaSettingsView,
   OfflineIndicator
 } from './components/pwa/PWAInstallComponents';
+import { WhatsAppView } from './components/whatsapp/WhatsAppView';
+import { ENABLE_WHATSAPP_MODULE, OPEN_WHATSAPP_CHAT_EVENT } from './services/whatsappService';
 import { storage } from './services/storageService';
 import {
   applyDriveOverrideFromLocation,
@@ -65,6 +67,7 @@ export default function App() {
       if (tab === 'config_banco') return podeAcessarConfigBanco(usr);
       if (tab === 'config_usuarios') return podeAcessarConfigUsuarios(usr);
       if (tab === 'config_engseg') return podeAcessarConfigEngseg(usr);
+      if (tab === 'whatsapp' && !ENABLE_WHATSAPP_MODULE) return false;
       return podeAcessarModulo(usr, tab);
     };
 
@@ -150,6 +153,21 @@ export default function App() {
   const [modalNewEventOpen, setModalNewEventOpen] = useState(false);
   const [qrCodeModalEvento, setQrCodeModalEvento] = useState<EventoEntity | null>(null);
   const [targetEventoId, setTargetEventoId] = useState<string | undefined>(undefined);
+  const [targetWhatsApp, setTargetWhatsApp] = useState<{ phone: string; leadName?: string } | null>(null);
+
+  useEffect(() => {
+    if (!ENABLE_WHATSAPP_MODULE) return;
+    const onOpenChat = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ phone?: string; leadName?: string }>).detail;
+      if (detail?.phone) {
+        setTargetWhatsApp({ phone: detail.phone, leadName: detail.leadName });
+        setActiveTab('whatsapp');
+        setMobileMenuOpen(false);
+      }
+    };
+    window.addEventListener(OPEN_WHATSAPP_CHAT_EVENT, onOpenChat);
+    return () => window.removeEventListener(OPEN_WHATSAPP_CHAT_EVENT, onOpenChat);
+  }, []);
   const [refreshCounter, setRefreshCounter] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const isRefreshingRef = useRef(false);
@@ -466,6 +484,15 @@ export default function App() {
               onOpenPublicEvent={handleOpenPublicForEvent}
               onOpenPublicPortal={handleOpenPublicGeneral}
               onUpdated={() => setRefreshCounter((c) => c + 1)}
+            />
+          )}
+
+          {ENABLE_WHATSAPP_MODULE && activeTab === 'whatsapp' && (
+            <WhatsAppView
+              key="whatsapp"
+              initialPhone={targetWhatsApp?.phone}
+              initialLeadName={targetWhatsApp?.leadName}
+              onClearInitialPhone={() => setTargetWhatsApp(null)}
             />
           )}
 

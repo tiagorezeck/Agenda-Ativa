@@ -93,14 +93,16 @@ var SHEETS_SCHEMA = {
     "intervalo_minutos", "capacidade_padrao", "responsavel_id",
     "status", "agenda_publica_ativa", "motivo_indisponivel", "mensagem_indisponivel", "permitir_lista_espera",
     "mensagem_confirmacao", "permite_cancelamento",
-    "horas_antecedencia_cancelamento", "visitas", "criado_em", "atualizado_em"
+    "horas_antecedencia_cancelamento", "visitas",
+    "id_evento_pai", "nome_edicao", "numero_edicao", "fase_atual", "fase_rotulo", "fases_historico",
+    "criado_em", "atualizado_em"
   ],
   HORARIOS: ["id_horario", "id_evento", "hora_inicio", "hora_fim", "capacidade", "dias_aplicaveis", "ativo"],
   BLOQUEIOS: ["id_bloqueio", "id_evento", "data", "hora_inicio", "hora_fim", "motivo", "criado_por", "criado_em"],
   AGENDAMENTOS: [
     "id_agendamento", "protocolo", "id_evento", "id_lead",
     "data_agendamento", "hora_inicio", "hora_fim", "status",
-    "local", "aluno_ganhador", "turma",
+    "local", "aluno_ganhador", "turma", "fase_numero",
     "motivo_cancelamento", "cancelado_em", "criado_em"
   ],
   LEADS: [
@@ -1155,6 +1157,7 @@ function executeAtomicBookingOnDb(db, bookingData, dataFolder) {
     status: "CONFIRMADO",
     local: localNorm,
     aluno_ganhador: alunoGanhadorNorm,
+    fase_numero: Math.max(1, Number(evento.fase_atual) || 1),
     motivo_cancelamento: "",
     cancelado_em: "",
     criado_em: nowIso
@@ -1862,7 +1865,7 @@ function mapAgendamentoRow_(a, turmaMap, leadsById) {
   return [
     a.id_agendamento || Utilities.getUuid(), a.protocolo || "", a.id_evento || "", a.id_lead || "",
     a.data_agendamento || "", a.hora_inicio || "", a.hora_fim || "", a.status || "CONFIRMADO",
-    localVal, alunoVal, turmaVal,
+    localVal, alunoVal, turmaVal, Math.max(1, Number(a.fase_numero) || 1),
     a.motivo_cancelamento || "", a.cancelado_em || "", a.criado_em || ""
   ];
 }
@@ -1977,7 +1980,11 @@ function syncDataToGoogleSheets(ss, data, previousData) {
         ev.permitir_lista_espera !== false,
         ev.mensagem_confirmacao || "",
         ev.permite_cancelamento !== false, Number(ev.horas_antecedencia_cancelamento) || 24,
-        Number(ev.visitas) || 0, ev.criado_em || "", ev.atualizado_em || ""
+        Number(ev.visitas) || 0,
+        ev.id_evento_pai || "", ev.nome_edicao || "", ev.numero_edicao || "",
+        Math.max(1, Number(ev.fase_atual) || 1), ev.fase_rotulo || "",
+        JSON.stringify(ev.fases_historico || []),
+        ev.criado_em || "", ev.atualizado_em || ""
       ];
     });
   }
@@ -2585,6 +2592,12 @@ function readDatabaseFromSheets(folder) {
           permite_cancelamento: ev.permite_cancelamento !== false && String(ev.permite_cancelamento).toLowerCase() !== "false",
           horas_antecedencia_cancelamento: Number(ev.horas_antecedencia_cancelamento) || 24,
           visitas: Number(ev.visitas) || 0,
+          id_evento_pai: ev.id_evento_pai ? String(ev.id_evento_pai) : undefined,
+          nome_edicao: ev.nome_edicao ? String(ev.nome_edicao) : undefined,
+          numero_edicao: ev.numero_edicao ? Number(ev.numero_edicao) : undefined,
+          fase_atual: ev.fase_atual ? Number(ev.fase_atual) : 1,
+          fase_rotulo: ev.fase_rotulo ? String(ev.fase_rotulo) : undefined,
+          fases_historico: parseJsonCell(ev.fases_historico, []),
           criado_em: String(ev.criado_em || ""),
           atualizado_em: String(ev.atualizado_em || "")
         };
@@ -2625,6 +2638,7 @@ function readDatabaseFromSheets(folder) {
           status: String(a.status || "CONFIRMADO"),
           local: a.local ? String(a.local) : undefined,
           aluno_ganhador: a.aluno_ganhador ? String(a.aluno_ganhador) : undefined,
+          fase_numero: a.fase_numero ? Number(a.fase_numero) : 1,
           motivo_cancelamento: a.motivo_cancelamento ? String(a.motivo_cancelamento) : undefined,
           cancelado_em: a.cancelado_em ? String(a.cancelado_em) : undefined,
           criado_em: String(a.criado_em || "")

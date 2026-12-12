@@ -18,9 +18,11 @@ import {
   PinOff,
   FileText,
   X,
-  Download
+  Download,
+  MessageCircle
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
+import { ENABLE_WHATSAPP_MODULE } from '../../services/whatsappService';
 import { buildPublicEventPath, isCloudActive } from '../../services/driveSyncService';
 import {
   getLoggedInUser,
@@ -43,6 +45,7 @@ export type ActiveTab =
   | 'crm'
   | 'metas'
   | 'qrcode'
+  | 'whatsapp'
   | 'pagina_publica_interna'
   | 'notificacoes'
   | 'config_empresa'
@@ -181,6 +184,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
           icon: Kanban,
           count: crmAbertosCount,
           allowed: podeAcessarModulo(currentUser, 'crm')
+        },
+        {
+          id: 'whatsapp',
+          label: 'WhatsApp',
+          icon: MessageCircle,
+          allowed: ENABLE_WHATSAPP_MODULE && podeAcessarModulo(currentUser, 'whatsapp')
         }
       ]
     },
