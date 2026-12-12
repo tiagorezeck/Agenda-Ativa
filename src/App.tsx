@@ -29,9 +29,11 @@ import { ENABLE_WHATSAPP_MODULE, OPEN_WHATSAPP_CHAT_EVENT } from './services/wha
 import { storage } from './services/storageService';
 import {
   applyDriveOverrideFromLocation,
+  buildPublicEventRoutePath,
   getActiveDriveIdentifier,
   hasDirectDriveOverride,
-  isCloudActive
+  isCloudActive,
+  parsePublicBookingPath
 } from './services/driveSyncService';
 import { getEngsegConfig, isEngsegSessionVerified, subscribeEngseg } from './services/engsegService';
 import {
@@ -175,25 +177,10 @@ export default function App() {
 
   const syncRouteFromLocation = () => {
     applyDriveOverrideFromLocation(window.location.search);
-    const rawPath = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
-    if (rawPath === '/obrigado' || rawPath.endsWith('/obrigado')) {
-      const cleanSlug = rawPath
-        .replace(/^\/agendar\/?/, '')
-        .replace(/\/obrigado$/, '')
-        .replace(/^\/+/, '')
-        .trim();
-      setPublicSlug(cleanSlug ? decodeURIComponent(cleanSlug) : '');
-      setIsThankYouClosedRoute(true);
-      setIsPublicView(true);
-      return;
-    }
-
-    if (rawPath === '/agendar' || rawPath.startsWith('/agendar/')) {
-      const cleanSlug = rawPath
-        .replace(/^\/agendar\/?/, '')
-        .trim();
-      setPublicSlug(decodeURIComponent(cleanSlug));
-      setIsThankYouClosedRoute(false);
+    const parsed = parsePublicBookingPath(window.location.pathname);
+    if (parsed.isPublic) {
+      setPublicSlug(parsed.slug);
+      setIsThankYouClosedRoute(parsed.isThankYou);
       setIsPublicView(true);
       return;
     }
@@ -242,12 +229,7 @@ export default function App() {
     const handlePopState = () => {
       const prevWasPublic = storage.isUsingPublicPayload();
       syncRouteFromLocation();
-      const rawPath = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
-      const nowIsPublic =
-        rawPath === '/agendar' ||
-        rawPath.startsWith('/agendar/') ||
-        rawPath === '/obrigado' ||
-        rawPath.endsWith('/obrigado');
+      const nowIsPublic = parsePublicBookingPath(window.location.pathname).isPublic;
       if (prevWasPublic && !nowIsPublic && isCloudActive()) {
         storage.pullFromCloud(true).catch(() => {});
       }
@@ -304,7 +286,9 @@ export default function App() {
     setPublicSlug(slug);
     setIsThankYouClosedRoute(false);
     setIsPublicView(true);
-    const targetPath = slug ? `/agendar/${encodeURIComponent(slug)}${window.location.search}` : `/agendar${window.location.search}`;
+    const ev = storage.getDatabase().eventos.find((e) => e.slug === slug);
+    const basePath = slug ? buildPublicEventRoutePath(slug, ev?.fase_atual) : '/agendar';
+    const targetPath = `${basePath}${window.location.search}`;
     if (window.location.pathname + window.location.search !== targetPath) {
       window.history.pushState({}, '', targetPath);
     }
@@ -356,9 +340,9 @@ export default function App() {
         onToggleTheme={toggleTheme}
         onSelectSlug={(newSlug) => {
           setPublicSlug(newSlug);
-          const nextUrl = newSlug
-            ? `/agendar/${encodeURIComponent(newSlug)}${window.location.search}`
-            : `/agendar${window.location.search}`;
+          const ev = storage.getDatabase().eventos.find((e) => e.slug === newSlug);
+          const nextBase = newSlug ? buildPublicEventRoutePath(newSlug, ev?.fase_atual) : '/agendar';
+          const nextUrl = `${nextBase}${window.location.search}`;
           if (window.location.pathname + window.location.search !== nextUrl) {
             window.history.pushState({}, '', nextUrl);
           }

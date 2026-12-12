@@ -24,7 +24,7 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({
   }, []);
 
   const currentOrigin = window.location.origin;
-  const publicPath = buildPublicEventPath(evento.slug, activeWebappUrl);
+  const publicPath = buildPublicEventPath(evento.slug, activeWebappUrl, evento.fase_atual);
   const publicUrl = `${currentOrigin}${publicPath}`;
   const mensagemWhatsApp = `Olá! Gostaria de convidar você para o evento *${evento.nome}*.\n\nEscolha o melhor dia e horário disponível através do link abaixo:\n${publicUrl}`;
 

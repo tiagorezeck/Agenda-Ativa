@@ -421,7 +421,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Footer compacto: Página Externa + Status */}
       <div className="p-2 border-t border-neutral-200 dark:border-neutral-800 space-y-1.5 shrink-0">
         <a
-          href={buildPublicEventPath(db.eventos[0]?.slug)}
+          href={buildPublicEventPath(db.eventos[0]?.slug, undefined, db.eventos[0]?.fase_atual)}
           target="_blank"
           rel="noopener noreferrer"
           title="Abrir página pública externa (para clientes) em nova aba"

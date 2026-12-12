@@ -255,8 +255,8 @@ export function renderWhatsAppTemplate(
     .replace(/\{\{\s*link_remarcacao\s*\}\}/gi, vars.link_remarcacao || '');
 }
 
-function buildPublicRebookUrl(slug?: string): string {
-  const path = buildPublicEventPath(slug);
+function buildPublicRebookUrl(slug?: string, faseAtual?: number): string {
+  const path = buildPublicEventPath(slug, undefined, faseAtual);
   if (typeof window !== 'undefined' && window.location?.origin) {
     return `${window.location.origin}${path}`;
   }
@@ -491,7 +491,7 @@ export async function triggerBookingConfirmedWhatsApp(params: {
     data: formatDateBr(params.agendamento.data_agendamento),
     hora: params.agendamento.hora_inicio,
     protocolo: params.agendamento.protocolo,
-    link_remarcacao: buildPublicRebookUrl(params.evento?.slug)
+    link_remarcacao: buildPublicRebookUrl(params.evento?.slug, params.evento?.fase_atual)
   };
 
   const key = params.isReschedule
@@ -557,7 +557,7 @@ export async function triggerBookingCancelledWhatsApp(params: {
     data: formatDateBr(params.agendamento.data_agendamento),
     hora: params.agendamento.hora_inicio,
     protocolo: params.agendamento.protocolo,
-    link_remarcacao: buildPublicRebookUrl(params.evento?.slug)
+    link_remarcacao: buildPublicRebookUrl(params.evento?.slug, params.evento?.fase_atual)
   });
 
   const r = await whatsappApi
@@ -601,7 +601,7 @@ export async function triggerBookingNoShowWhatsApp(params: {
     data: formatDateBr(params.agendamento.data_agendamento),
     hora: params.agendamento.hora_inicio,
     protocolo: params.agendamento.protocolo,
-    link_remarcacao: buildPublicRebookUrl(params.evento?.slug)
+    link_remarcacao: buildPublicRebookUrl(params.evento?.slug, params.evento?.fase_atual)
   });
 
   const r = await whatsappApi

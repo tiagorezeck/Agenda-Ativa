@@ -1,7 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { EventoEntity, MotivoIndisponivelEvento } from '../../types/database';
 import { storage } from '../../services/storageService';
-import { buildPublicEventPath, getDriveConfig, subscribeDriveConfig } from '../../services/driveSyncService';
+import {
+  buildPublicEventPath,
+  buildPublicEventRoutePath,
+  getDriveConfig,
+  subscribeDriveConfig
+} from '../../services/driveSyncService';
 import {
   QrCode,
   Copy,
@@ -227,7 +232,7 @@ export const LinksQrCodesView: React.FC<LinksQrCodesViewProps> = ({
             const isPausado = !isAtivo && !isEncerrado;
 
             const resumo = storage.getEventoDisponibilidadeResumo(ev);
-            const eventPath = buildPublicEventPath(ev.slug, activeWebappUrl);
+            const eventPath = buildPublicEventPath(ev.slug, activeWebappUrl, ev.fase_atual);
             const eventFullUrl = `${window.location.origin}${eventPath}`;
 
             const storedDraft = buildDraftFromEvento(ev);
@@ -266,7 +271,7 @@ export const LinksQrCodesView: React.FC<LinksQrCodesViewProps> = ({
                           {ev.nome}
                         </h3>
                         <p className="text-xs text-neutral-500 dark:text-neutral-400 font-mono truncate">
-                          /agendar/{ev.slug}
+                          {buildPublicEventRoutePath(ev.slug, ev.fase_atual)}
                         </p>
                         {(ev.id_evento_pai || (Number(ev.fase_atual) || 1) > 1 || eventos.some((c) => c.id_evento_pai === ev.id_evento)) && (
                           <p className="text-[11px] text-orange-600 dark:text-orange-400 font-medium truncate mt-0.5">

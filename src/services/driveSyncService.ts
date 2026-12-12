@@ -51,10 +51,121 @@ const LEGACY_GAS_URL_KEY = 'SISTEMA_AGENDAMENTO_GAS_WEBAPP_URL';
 const SAVED_DRIVES_KEY = 'AGENDA_ATIVA_SAVED_DRIVES_V1';
 const ACTIVE_DRIVE_PINNED_KEY = 'AGENDA_ATIVA_ACTIVE_DRIVE_URL_V1';
 
+export interface ParsedPublicRoute {
+  isPublic: boolean;
+  slug: string;
+  stageSegment: string;
+  isThankYou: boolean;
+}
+
+function safeDecodeUriSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+export function buildStageSegment(faseAtual?: number): string {
+  const fase = Math.max(1, Number(faseAtual) || 1);
+  return fase > 1 ? `etapa${fase}-repick` : 'etapa1';
+}
+
+export function buildPublicEventRoutePath(slug?: string, faseAtual?: number): string {
+  const cleanSlug = (slug || '').trim();
+  if (!cleanSlug) return '/agendar';
+  return `/${encodeURIComponent(cleanSlug)}/${buildStageSegment(faseAtual)}`;
+}
+
+const RESERVED_NON_PUBLIC_PREFIXES = new Set([
+  'api',
+  'assets',
+  'node_modules',
+  'src',
+  'public',
+  '@vite',
+  '@react-refresh',
+  '@id',
+  '@fs'
+]);
+
+const STAGE_SEGMENT_REGEX = /^(?:etapa\d+(?:-repick)?|repick)$/i;
+
+export function parsePublicBookingPath(pathname?: string): ParsedPublicRoute {
+  const rawInput =
+    pathname !== undefined
+      ? pathname
+      : typeof window !== 'undefined'
+      ? window.location.pathname
+      : '/';
+
+  const normalized = (rawInput || '/').replace(/\/+$/, '') || '/';
+  if (normalized === '/') {
+    return { isPublic: false, slug: '', stageSegment: '', isThankYou: false };
+  }
+
+  const segments = normalized.split('/').filter(Boolean);
+  if (segments.length === 0) {
+    return { isPublic: false, slug: '', stageSegment: '', isThankYou: false };
+  }
+
+  const firstLower = segments[0].toLowerCase();
+  if (firstLower.startsWith('@') || RESERVED_NON_PUBLIC_PREFIXES.has(firstLower)) {
+    return { isPublic: false, slug: '', stageSegment: '', isThankYou: false };
+  }
+
+  // Ignora arquivos estáticos com extensão (ex: .js, .css, .png, .webmanifest, .ico)
+  const lastSeg = segments[segments.length - 1];
+  if (/\.[a-z0-9]{1,10}$/i.test(lastSeg)) {
+    return { isPublic: false, slug: '', stageSegment: '', isThankYou: false };
+  }
+
+  // /obrigado
+  if (firstLower === 'obrigado' && segments.length === 1) {
+    return { isPublic: true, slug: '', stageSegment: '', isThankYou: true };
+  }
+
+  // Rotas legadas /agendar/...
+  if (firstLower === 'agendar') {
+    if (segments.length === 1) {
+      return { isPublic: true, slug: '', stageSegment: '', isThankYou: false };
+    }
+    const rest = segments.slice(1);
+    const isThankYou = rest[rest.length - 1].toLowerCase() === 'obrigado';
+    const body = isThankYou ? rest.slice(0, -1) : rest;
+    const slug = body[0] ? safeDecodeUriSegment(body[0]).trim() : '';
+    const stageSegment = body[1] && STAGE_SEGMENT_REGEX.test(body[1]) ? body[1] : '';
+    return { isPublic: true, slug, stageSegment, isThankYou };
+  }
+
+  // Novas rotas curtas: /:slug/etapa1, /:slug/etapa2-repick, /:slug/etapa1/obrigado, /:slug/obrigado, /:slug
+  const isThankYou = segments.length > 1 && segments[segments.length - 1].toLowerCase() === 'obrigado';
+  const body = isThankYou ? segments.slice(0, -1) : segments;
+
+  if (body.length === 1) {
+    return {
+      isPublic: true,
+      slug: safeDecodeUriSegment(body[0]).trim(),
+      stageSegment: '',
+      isThankYou
+    };
+  }
+
+  if (body.length === 2 && STAGE_SEGMENT_REGEX.test(body[1])) {
+    return {
+      isPublic: true,
+      slug: safeDecodeUriSegment(body[0]).trim(),
+      stageSegment: body[1],
+      isThankYou
+    };
+  }
+
+  return { isPublic: false, slug: '', stageSegment: '', isThankYou: false };
+}
+
 function isCurrentPathPublic(): boolean {
   if (typeof window === 'undefined') return false;
-  const p = (window.location.pathname || '/').replace(/\/+$/, '') || '/';
-  return p === '/agendar' || p.startsWith('/agendar/') || p === '/obrigado' || p.endsWith('/obrigado');
+  return parsePublicBookingPath(window.location.pathname).isPublic;
 }
 
 export function normalizeGasUrl(rawUrl: string): string {
@@ -160,6 +271,7 @@ let runtimeConfigCache: RuntimeConfig = {
 
 let hasUrlDriveOverride = false;
 let hasPinnedAdminDrive = false;
+let serverRuntimeWebappUrl = '';
 
 function readSavedDrivesStorage(): SavedDriveProfile[] {
   if (typeof window === 'undefined') return [];
@@ -398,10 +510,26 @@ export function clearPinnedDrive(): void {
   });
 }
 
-export function buildPublicEventPath(slug?: string, explicitWebappUrl?: string): string {
-  const basePath = slug ? `/agendar/${encodeURIComponent(slug)}` : '/agendar';
+export function buildPublicEventPath(
+  slug?: string,
+  explicitWebappUrl?: string,
+  faseAtual?: number
+): string {
+  const basePath = buildPublicEventRoutePath(slug, faseAtual);
   const activeUrl = (explicitWebappUrl || inMemoryDriveConfig.webappUrl || initialGlobalUrl || '').trim();
   if (!activeUrl) return basePath;
+
+  const globalServerUrl = normalizeGasUrl(serverRuntimeWebappUrl || initialGlobalUrl || '');
+  const normalizedActive = normalizeGasUrl(activeUrl);
+  const needsDriveParam =
+    Boolean(explicitWebappUrl) ||
+    hasUrlDriveOverride ||
+    !globalServerUrl ||
+    normalizedActive !== globalServerUrl;
+
+  if (!needsDriveParam) {
+    return basePath;
+  }
 
   const deploymentId = extractGasDeploymentId(activeUrl);
   if (deploymentId) {
@@ -488,6 +616,13 @@ export async function hydrateRuntimeConfig(): Promise<RuntimeConfig> {
         const urlCheck = candidateUrl ? validateGasUrlClient(candidateUrl) : { valid: false };
         const validUrl = urlCheck.valid ? (urlCheck.normalizedUrl || candidateUrl) : '';
         const effectiveToken = serverApiToken || initialGlobalToken;
+
+        if (serverWebappUrl) {
+          const srvCheck = validateGasUrlClient(serverWebappUrl);
+          if (srvCheck.valid) {
+            serverRuntimeWebappUrl = srvCheck.normalizedUrl || serverWebappUrl;
+          }
+        }
 
         runtimeConfigCache = {
           cloudConfigured:

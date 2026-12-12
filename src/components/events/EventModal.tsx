@@ -1134,15 +1134,18 @@ export const EventModal: React.FC<EventModalProps> = ({
                         Link Exclusivo (Slug URL) *
                       </label>
                       <div className="flex items-center bg-neutral-50 dark:bg-neutral-950 border border-neutral-300 dark:border-neutral-700 rounded-lg overflow-hidden focus-within:border-orange-500">
-                        <span className="px-2.5 text-xs text-neutral-500 dark:text-neutral-400 font-mono">/agendar/</span>
+                        <span className="pl-2.5 pr-1 text-xs text-neutral-500 dark:text-neutral-400 font-mono">/</span>
                         <input
                           type="text"
                           required
                           value={slug}
                           onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
                           placeholder="consultoria-estrategica"
-                          className="w-full py-2 pr-3 bg-transparent text-sm text-neutral-900 dark:text-white focus:outline-none font-mono"
+                          className="w-full py-2 px-1 bg-transparent text-sm text-neutral-900 dark:text-white focus:outline-none font-mono"
                         />
+                        <span className="pr-2.5 pl-1 text-xs text-neutral-400 dark:text-neutral-500 font-mono whitespace-nowrap">
+                          /{Math.max(1, Number(eventoParaEditar?.fase_atual) || 1) > 1 ? `etapa${Math.max(2, Number(eventoParaEditar?.fase_atual) || 2)}-repick` : 'etapa1'}
+                        </span>
                       </div>
                     </div>
                   </div>

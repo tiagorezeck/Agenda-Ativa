@@ -452,7 +452,8 @@ export const InternalPublicPageView: React.FC = () => {
 
   const externalPublicPath = useMemo(() => {
     const selectedEv = db.eventos.find(e => e.id_evento === eventoFilter);
-    return buildPublicEventPath(selectedEv?.slug || db.eventos[0]?.slug);
+    const targetEv = selectedEv || db.eventos[0];
+    return buildPublicEventPath(targetEv?.slug, undefined, targetEv?.fase_atual);
   }, [db.eventos, eventoFilter]);
 
   const handleCopyExternalLink = () => {

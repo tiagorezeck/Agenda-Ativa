@@ -78,6 +78,7 @@ import {
   getDriveConfig,
   hydrateRuntimeConfig,
   isCloudActive,
+  parsePublicBookingPath,
   pushToGoogleDrive,
   saveDriveConfig
 } from './driveSyncService';
@@ -212,11 +213,7 @@ class StorageService {
       }
     }
     const isPublicRoute =
-      typeof window !== 'undefined' &&
-      (window.location.pathname === '/agendar' ||
-        window.location.pathname.startsWith('/agendar/') ||
-        window.location.pathname === '/obrigado' ||
-        window.location.pathname.endsWith('/obrigado'));
+      typeof window !== 'undefined' && parsePublicBookingPath(window.location.pathname).isPublic;
 
     if (isCloudActive() || isPublicRoute) {
       this.cloudState = {
@@ -268,13 +265,7 @@ class StorageService {
   private knownNotificacaoIds = new Set<string>();
 
   private isPublicRoutePath(): boolean {
-    return (
-      typeof window !== 'undefined' &&
-      (window.location.pathname === '/agendar' ||
-        window.location.pathname.startsWith('/agendar/') ||
-        window.location.pathname === '/obrigado' ||
-        window.location.pathname.endsWith('/obrigado'))
-    );
+    return typeof window !== 'undefined' && parsePublicBookingPath(window.location.pathname).isPublic;
   }
 
   public isUsingPublicPayload(): boolean {

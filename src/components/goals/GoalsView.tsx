@@ -16,7 +16,7 @@ import {
   BarChart3
 } from 'lucide-react';
 import { storage } from '../../services/storageService';
-import { buildPublicEventPath } from '../../services/driveSyncService';
+import { buildPublicEventPath, buildPublicEventRoutePath } from '../../services/driveSyncService';
 import { MetaEntity, UsuarioEntity } from '../../types/database';
 import { DEFAULT_USERS, getLoggedInUser, podeAcessarTodoCrm } from '../../services/authService';
 
@@ -314,9 +314,9 @@ export const GoalsView: React.FC = () => {
     setConfirmDeleteId(null);
   };
 
-  const handleCopyEventLink = (evId: string, slug: string) => {
+  const handleCopyEventLink = (evId: string, slug: string, faseAtual?: number) => {
     if (typeof window === 'undefined' || !navigator?.clipboard) return;
-    const path = buildPublicEventPath(slug);
+    const path = buildPublicEventPath(slug, undefined, faseAtual);
     const fullUrl = `${window.location.origin}${path}`;
     navigator.clipboard.writeText(fullUrl).then(() => {
       setCopiedEventId(evId);
@@ -563,7 +563,7 @@ export const GoalsView: React.FC = () => {
                         {evento?.slug && (
                           <button
                             type="button"
-                            onClick={() => handleCopyEventLink(evento.id_evento, evento.slug)}
+                            onClick={() => handleCopyEventLink(evento.id_evento, evento.slug, evento.fase_atual)}
                             className="inline-flex items-center gap-1 text-orange-600 dark:text-orange-400 hover:underline font-mono cursor-pointer"
                             title="Copiar link público do evento"
                           >
@@ -575,7 +575,7 @@ export const GoalsView: React.FC = () => {
                             ) : (
                               <>
                                 <Copy size={11} />
-                                <span>/agendar/{evento.slug}</span>
+                                <span>{buildPublicEventRoutePath(evento.slug, evento.fase_atual)}</span>
                               </>
                             )}
                           </button>

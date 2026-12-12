@@ -257,7 +257,7 @@ export const NewEditionModal: React.FC<NewEditionModalProps> = ({
 
             <div>
               <label className="block font-semibold text-neutral-700 dark:text-neutral-300 mb-1">
-                Link próprio (/agendar/...)
+                Link próprio (/{previewSlug || 'edicao'}/etapa1)
               </label>
               <input
                 type="text"

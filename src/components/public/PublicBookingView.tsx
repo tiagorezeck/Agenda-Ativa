@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { storage } from '../../services/storageService';
-import { isCloudActive } from '../../services/driveSyncService';
+import { buildPublicEventRoutePath, isCloudActive } from '../../services/driveSyncService';
 import {
   BookingSubmissionPayload,
   BookingSuccessResult,
@@ -706,7 +706,7 @@ export const PublicBookingView: React.FC<PublicBookingViewProps> = ({
       window.history.replaceState(
         {},
         '',
-        `/agendar/${encodeURIComponent(eventoAtual.slug)}/obrigado${window.location.search}`
+        `${buildPublicEventRoutePath(eventoAtual.slug, eventoAtual.fase_atual)}/obrigado${window.location.search}`
       );
     } catch (err: any) {
       setErroMsg(err.message || 'Erro ao realizar agendamento.');

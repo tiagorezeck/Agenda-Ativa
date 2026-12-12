@@ -1,7 +1,11 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { EventoEntity, EventoFaseHistorico, StatusAgendamento } from '../../types/database';
 import { storage } from '../../services/storageService';
-import { buildPublicEventPath } from '../../services/driveSyncService';
+import {
+  buildPublicEventPath,
+  buildPublicEventRoutePath,
+  subscribeRuntimeConfig
+} from '../../services/driveSyncService';
 import {
   formatarDataBR,
   formatarMoedaBRL,
@@ -37,7 +41,9 @@ import {
   RotateCcw,
   MessageCircle,
   CheckCircle2,
-  History
+  History,
+  Check,
+  Link2
 } from 'lucide-react';
 
 interface EventListViewProps {
@@ -99,11 +105,16 @@ export const EventListView: React.FC<EventListViewProps> = ({
     context?: WhatsAppLeadContext;
     anchorRect?: { top: number; bottom: number; left: number; right: number } | null;
   } | null>(null);
+  const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
 
   useEffect(() => {
     const unsub = storage.subscribe(() => setRefreshKey((k) => k + 1));
-    return () => unsub();
+    const unsubRuntime = subscribeRuntimeConfig(() => setRefreshKey((k) => k + 1));
+    return () => {
+      unsub();
+      unsubRuntime();
+    };
   }, []);
 
   const db = storage.getDatabase();
@@ -273,6 +284,10 @@ export const EventListView: React.FC<EventListViewProps> = ({
       isChildEdition && Array.isArray(ev.local_opcoes) && ev.local_opcoes.length > 0
         ? ev.local_opcoes[0]
         : ev.label_local?.trim() || 'Local';
+    const etapaRoutePath = buildPublicEventRoutePath(ev.slug, faseAtual);
+    const etapaPublicPath = buildPublicEventPath(ev.slug, undefined, faseAtual);
+    const etapaFullUrl =
+      typeof window !== 'undefined' ? `${window.location.origin}${etapaPublicPath}` : etapaPublicPath;
 
     return (
       <article
@@ -344,7 +359,7 @@ export const EventListView: React.FC<EventListViewProps> = ({
             </button>
 
             <a
-              href={buildPublicEventPath(ev.slug)}
+              href={etapaPublicPath}
               target="_blank"
               rel="noopener noreferrer"
               title={
@@ -625,6 +640,46 @@ export const EventListView: React.FC<EventListViewProps> = ({
                   <Edit className="w-3 h-3 text-orange-500 shrink-0" />
                   <span>Editar Etapa</span>
                 </button>
+
+                <div className="inline-flex items-center bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg overflow-hidden max-w-full">
+                  <a
+                    href={etapaPublicPath}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={`Abrir link da agenda desta etapa: ${etapaFullUrl}`}
+                    className="px-2.5 py-1.5 text-[11px] font-mono text-blue-700 dark:text-blue-400 hover:bg-neutral-200/70 dark:hover:bg-neutral-700/70 inline-flex items-center gap-1.5 transition-colors truncate max-w-[230px] sm:max-w-[300px]"
+                  >
+                    <Link2 className="w-3 h-3 text-blue-500 shrink-0" />
+                    <span className="truncate">{etapaRoutePath}</span>
+                    <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-75" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(etapaFullUrl).catch(() => {});
+                      setCopiedLinkId(ev.id_evento);
+                      window.setTimeout(
+                        () => setCopiedLinkId((curr) => (curr === ev.id_evento ? null : curr)),
+                        2000
+                      );
+                      showToast(`Link da agenda copiado: ${etapaFullUrl}`);
+                    }}
+                    title="Copiar link completo da agenda desta etapa"
+                    className="px-2 py-1.5 border-l border-neutral-200 dark:border-neutral-700 text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 hover:bg-neutral-200 dark:hover:bg-neutral-700 inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                  >
+                    {copiedLinkId === ev.id_evento ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+                        <span className="text-emerald-600 dark:text-emerald-400">Copiado</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3 shrink-0" />
+                        <span>Copiar</span>
+                      </>
+                    )}
+                  </button>
+                </div>
 
                 <button
                   type="button"
@@ -999,7 +1054,7 @@ export const EventListView: React.FC<EventListViewProps> = ({
           onCreated={(edicao) => {
             setNewEditionParent(null);
             setRefreshKey((k) => k + 1);
-            showToast(`Edição "${edicao.nome}" criada com link próprio (/agendar/${edicao.slug})!`);
+            showToast(`Edição "${edicao.nome}" criada com link próprio (${buildPublicEventRoutePath(edicao.slug, edicao.fase_atual)})!`);
           }}
         />
       )}
