@@ -15,7 +15,8 @@ import {
   Maximize2,
   Zap,
   Info,
-  ExternalLink
+  ExternalLink,
+  RefreshCw
 } from 'lucide-react';
 import {
   usePWAInstall,
@@ -23,6 +24,7 @@ import {
   isStartupDismissedThisSession,
   dismissStartupForSession
 } from '../../hooks/usePWAInstall';
+import { useAppVersion } from '../../services/appVersionService';
 
 const PLATFORM_TABS: { id: DevicePlatform; label: string; icon: React.ElementType }[] = [
   { id: 'desktop', label: 'Notebook / PC', icon: Laptop },
@@ -396,6 +398,15 @@ export const PwaSettingsView: React.FC = () => {
     install,
   } = usePWAInstall();
 
+  const {
+    hasUpdate,
+    isChecking,
+    isUpdating,
+    feedback: versionFeedback,
+    checkNow,
+    applyUpdateNow,
+  } = useAppVersion();
+
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -481,6 +492,30 @@ export const PwaSettingsView: React.FC = () => {
             )}
             <button
               type="button"
+              onClick={() => {
+                void checkNow();
+              }}
+              disabled={isChecking || isUpdating}
+              className="px-3.5 py-2.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 text-xs font-semibold border border-neutral-200 dark:border-neutral-700 flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isChecking ? 'animate-spin text-orange-500' : ''}`} />
+              <span>{isChecking ? 'Verificando...' : 'Verificar Atualização do App'}</span>
+            </button>
+            {hasUpdate && (
+              <button
+                type="button"
+                onClick={() => {
+                  void applyUpdateNow();
+                }}
+                disabled={isUpdating}
+                className="px-3.5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-neutral-950 text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isUpdating ? 'animate-spin' : ''}`} />
+                <span>{isUpdating ? 'Atualizando...' : 'Atualizar App Agora'}</span>
+              </button>
+            )}
+            <button
+              type="button"
               onClick={() => setPreviewModalOpen(true)}
               className="px-3.5 py-2.5 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 text-xs font-semibold border border-neutral-200 dark:border-neutral-700 transition-colors cursor-pointer"
             >
@@ -489,9 +524,9 @@ export const PwaSettingsView: React.FC = () => {
           </div>
         </div>
 
-        {statusMessage && (
+        {(statusMessage || versionFeedback) && (
           <div className="mt-4 px-3.5 py-2.5 rounded-xl bg-orange-50 dark:bg-orange-950/40 border border-orange-200 dark:border-orange-800 text-xs text-orange-800 dark:text-orange-200 font-medium">
-            {statusMessage}
+            {versionFeedback?.message || statusMessage}
           </div>
         )}
 
@@ -596,6 +631,53 @@ export const PwaSettingsView: React.FC = () => {
       {previewModalOpen && (
         <PWAInstallStartupModal forceOpen onClose={() => setPreviewModalOpen(false)} />
       )}
+    </div>
+  );
+};
+
+export const AppUpdateBanner: React.FC = () => {
+  const { hasUpdate, dismissedBanner, isUpdating, applyUpdateNow, dismissBanner } = useAppVersion();
+
+  if (!hasUpdate || dismissedBanner) return null;
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="w-full shrink-0 z-40 bg-gradient-to-r from-orange-600 via-amber-600 to-orange-600 dark:from-orange-700 dark:via-amber-700 dark:to-orange-700 text-white border-b border-orange-500/40 px-3 sm:px-6 py-2 shadow-md"
+    >
+      <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex items-center gap-2 min-w-0">
+          <RefreshCw className={`w-4 h-4 shrink-0 ${isUpdating ? 'animate-spin' : ''}`} />
+          <span className="font-semibold">
+            Nova versão do aplicativo disponível com melhorias e atualizações.
+          </span>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0 ml-auto">
+          <button
+            type="button"
+            onClick={() => {
+              void applyUpdateNow();
+            }}
+            disabled={isUpdating}
+            className="px-3.5 py-1.5 rounded-lg bg-white text-orange-700 hover:bg-orange-50 active:bg-orange-100 font-bold text-xs flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer disabled:opacity-70"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isUpdating ? 'animate-spin' : ''}`} />
+            <span>{isUpdating ? 'Atualizando...' : 'Atualizar App Agora'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={dismissBanner}
+            disabled={isUpdating}
+            title="Lembrar depois"
+            aria-label="Fechar aviso de atualização"
+            className="p-1.5 rounded-lg text-white/85 hover:text-white hover:bg-white/15 transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
     </div>
   );
 };

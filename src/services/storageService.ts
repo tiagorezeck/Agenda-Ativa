@@ -3503,8 +3503,13 @@ class StorageService {
     const index = this.db.eventos.findIndex(e => e.id_evento === evento.id_evento);
     const nowIso = new Date().toISOString();
 
+    let reabriuAgenda = false;
     if (index >= 0) {
       const existing = this.db.eventos[index];
+      const estavaFechado = existing.status !== 'PUBLICADO' || existing.agenda_publica_ativa === false;
+      const agoraAberto = evento.status === 'PUBLICADO' && evento.agenda_publica_ativa !== false;
+      reabriuAgenda = estavaFechado && agoraAberto;
+
       this.db.eventos[index] = {
         ...evento,
         visitas: evento.visitas !== undefined ? evento.visitas : (Number(existing.visitas) || 0),
@@ -3559,6 +3564,10 @@ class StorageService {
     this.db.campos_formulario = this.db.campos_formulario.filter(c => c.id_evento !== evento.id_evento);
     this.db.campos_formulario.push(...sanitizedCampos);
 
+    if (reabriuAgenda) {
+      this.moverFollowUpsParaEntradaRepick(evento.id_evento, Math.max(1, Number(evento.fase_atual) || 1));
+    }
+
     this.log('INFO', 'EVENT_SAVED', `Evento ${evento.nome} (${evento.id_evento}) salvo.`);
     this.salvarAndFlush(this.db);
   }
@@ -3583,9 +3592,82 @@ class StorageService {
       atualizado_em: nowIso
     };
     this.db.eventos[idx] = updated;
+
+    const estavaFechado = current.status !== 'PUBLICADO' || current.agenda_publica_ativa === false;
+    const agoraAberto = updated.status === 'PUBLICADO' && updated.agenda_publica_ativa !== false;
+    const movedRepick =
+      estavaFechado && agoraAberto
+        ? this.moverFollowUpsParaEntradaRepick(idEvento, Math.max(1, Number(updated.fase_atual) || 1))
+        : 0;
+
     this.log('INFO', 'EVENT_PUBLIC_CONFIG_UPDATED', `Configuração pública de "${updated.nome}" atualizada.`);
-    this.salvar(this.db);
+    if (movedRepick > 0) {
+      this.salvarAndFlush(this.db);
+    } else {
+      this.salvar(this.db);
+    }
     return updated;
+  }
+
+  private moverFollowUpsParaEntradaRepick(idEvento: string, faseRepick?: number): number {
+    const evento = this.db.eventos.find((e) => e.id_evento === idEvento);
+    const agdIdsDoEvento = new Set<string>();
+    const leadIdsNoEvento = new Set<string>();
+
+    for (const agd of this.db.agendamentos) {
+      if (agd.id_evento === idEvento) {
+        agdIdsDoEvento.add(agd.id_agendamento);
+        if (agd.id_lead) leadIdsNoEvento.add(agd.id_lead);
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const usuarioId = getLoggedInUser()?.id_usuario || 'USR-001';
+    const faseNum = Math.max(1, Number(faseRepick ?? evento?.fase_atual) || 1);
+    let movedCount = 0;
+
+    for (const card of this.db.crm) {
+      const pertenceAoEvento = card.id_agendamento_origem
+        ? agdIdsDoEvento.has(card.id_agendamento_origem)
+        : leadIdsNoEvento.has(card.id_lead);
+
+      if (!pertenceAoEvento) continue;
+
+      const isFollow =
+        card.estagio === 'FOLLOW_UP' ||
+        (card.estagio === 'FOLLOW_UP_STAND_BY' && card.sub_status !== 'STAND');
+
+      if (!isFollow) continue;
+
+      const estagioAnt = card.estagio;
+      card.estagio = 'ENTRADA';
+      card.sub_status = undefined;
+      card.repick = true;
+      card.repick_fase = faseNum;
+      card.atualizado_em = nowIso;
+      movedCount += 1;
+
+      this.db.historico_crm.unshift({
+        id_historico: `HCRM-${gerarCodigoAleatorio(6)}`,
+        id_oportunidade: card.id_oportunidade,
+        tipo: 'MUDANCA_ESTAGIO',
+        estagio_anterior: estagioAnt,
+        estagio_novo: 'ENTRADA',
+        descricao: `Lead em Follow-up retornou automaticamente para Entrada ao reabrir a agenda (${faseNum > 1 ? `Repick · Fase ${faseNum}` : 'Repick'}).`,
+        usuario_id: usuarioId,
+        criado_em: nowIso
+      });
+    }
+
+    if (movedCount > 0) {
+      this.log(
+        'INFO',
+        'CRM_REPICK_RETURN_ENTRADA',
+        `${movedCount} lead(s) em Follow-up retornaram para Entrada como Repick ao reabrir "${evento?.nome || idEvento}".`
+      );
+    }
+
+    return movedCount;
   }
 
   public createWaitlistLead(payload: WaitlistSubmissionPayload, skipSaveSync: boolean = false): WaitlistSuccessResult {
@@ -4097,10 +4179,15 @@ class StorageService {
     if (isEdicaoFaseAtual) {
       this.log('INFO', 'EVENT_PHASE_UPDATED', `Etapa vigente (Fase ${nextFase}) do evento ${idEvento} atualizada.`);
     } else {
+      const movidosRepick = this.moverFollowUpsParaEntradaRepick(idEvento, nextFase);
+      const sufixoFollow =
+        movidosRepick > 0
+          ? ` ${movidosRepick} lead(s) em Follow-up retornaram para Entrada como Repick.`
+          : '';
       this.adicionarNotificacao(
         'SISTEMA',
         `Fase ${nextFase} (Repick) Ativada`,
-        `O evento "${atualizado.nome}" foi reativado na Fase ${nextFase}${atualizado.fase_rotulo ? ` (${atualizado.fase_rotulo})` : ''} com novas datas.`,
+        `O evento "${atualizado.nome}" foi reativado na Fase ${nextFase}${atualizado.fase_rotulo ? ` (${atualizado.fase_rotulo})` : ''} com novas datas.${sufixoFollow}`,
         false
       );
       this.log('INFO', 'EVENT_REPICK_PHASE', `Evento ${idEvento} reativado para Fase ${nextFase}.`);

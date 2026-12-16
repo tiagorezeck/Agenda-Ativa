@@ -541,6 +541,31 @@ export const GLOBAL_GAS_CONFIG = {
     }
   });
 
+  app.use((req: Request, res: Response, next) => {
+    const reqPath = (req.path || '/').toLowerCase();
+    const isControlFile =
+      reqPath === '/' ||
+      reqPath === '/index.html' ||
+      reqPath === '/sw.js' ||
+      reqPath === '/registersw.js' ||
+      reqPath === '/manifest.webmanifest' ||
+      reqPath === '/version.json' ||
+      /^\/workbox-[^/]+\.js$/.test(reqPath);
+    const isHtmlRoute =
+      req.method === 'GET' &&
+      !reqPath.startsWith('/api/') &&
+      !reqPath.startsWith('/assets/') &&
+      !reqPath.startsWith('/@') &&
+      !/\.[a-z0-9]{1,10}$/i.test(reqPath);
+
+    if (isControlFile || isHtmlRoute) {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
+    next();
+  });
+
   const httpServer = http.createServer(app);
 
   if (!IS_PROD) {
@@ -558,8 +583,29 @@ export const GLOBAL_GAS_CONFIG = {
     app.use(vite.middlewares);
   } else {
     const distDir = path.join(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath).toLowerCase();
+          if (
+            base === 'index.html' ||
+            base === 'sw.js' ||
+            base === 'registersw.js' ||
+            base === 'manifest.webmanifest' ||
+            base === 'version.json' ||
+            base.startsWith('workbox-')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            res.setHeader('Pragma', 'no-cache');
+            res.setHeader('Expires', '0');
+          }
+        }
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

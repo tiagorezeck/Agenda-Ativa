@@ -1332,6 +1332,15 @@ export const CrmKanbanView: React.FC = () => {
                       } else if (coluna.id === 'CANCELADO') {
                         cardStyle =
                           'bg-neutral-100 dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 hover:border-neutral-400 dark:hover:border-neutral-600';
+                      } else if (
+                        card.repick &&
+                        (coluna.id === 'ENTRADA' ||
+                          (coluna.id === 'REUNIAO' &&
+                            agendamento?.status !== 'REALIZADO' &&
+                            agendamento?.status !== 'CANCELADO'))
+                      ) {
+                        cardStyle =
+                          'bg-amber-50/90 dark:bg-amber-950/35 border-amber-300/90 dark:border-amber-700/70 text-neutral-900 dark:text-amber-100 hover:border-amber-400 dark:hover:border-amber-600';
                       } else if (agendamento?.status === 'REALIZADO') {
                         cardStyle =
                           'bg-emerald-50/75 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70 text-neutral-900 dark:text-emerald-100 hover:border-emerald-400 dark:hover:border-emerald-600';
@@ -1470,6 +1479,31 @@ export const CrmKanbanView: React.FC = () => {
                                 )}
                               </button>
                             </div>
+
+                            {card.repick && (
+                              <div className="flex items-center gap-1 flex-wrap">
+                                <span
+                                  title={
+                                    card.repick_fase && card.repick_fase > 1
+                                      ? `Lead retornou do Follow-up ao reabrir a agenda (Repick · Fase ${card.repick_fase})`
+                                      : 'Lead retornou do Follow-up ao reabrir a agenda (Repick)'
+                                  }
+                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9.5px] font-bold uppercase tracking-wide ${
+                                    isPerdidoCol
+                                      ? 'bg-red-700/70 border-red-200/50 text-white'
+                                      : 'bg-amber-300/90 dark:bg-amber-800/80 border-amber-500/80 dark:border-amber-600 text-amber-950 dark:text-amber-50 shadow-2xs'
+                                  }`}
+                                >
+                                  <RotateCcw className="w-2.5 h-2.5 shrink-0" />
+                                  <span>
+                                    Repick
+                                    {card.repick_fase && card.repick_fase > 1
+                                      ? ` · Fase ${card.repick_fase}`
+                                      : ''}
+                                  </span>
+                                </span>
+                              </div>
+                            )}
 
                             {agendamento ? (() => {
                               const agdDataNorm = normalizarDataIso(agendamento.data_agendamento) || agendamento.data_agendamento;
@@ -2287,7 +2321,20 @@ export const CrmKanbanView: React.FC = () => {
             {/* Header */}
             <div className="px-6 py-4 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-3">
               <div className="space-y-0.5 min-w-0">
-                <h3 className="text-base font-bold truncate">{modalCtx.leadNomeDisplay}</h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base font-bold truncate">{modalCtx.leadNomeDisplay}</h3>
+                  {cardEmEdicao.repick && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-400 dark:border-amber-600 bg-amber-200/90 dark:bg-amber-900/70 text-amber-950 dark:text-amber-100 text-[10px] font-bold uppercase tracking-wide shrink-0">
+                      <RotateCcw className="w-3 h-3 shrink-0" />
+                      <span>
+                        Repick
+                        {cardEmEdicao.repick_fase && cardEmEdicao.repick_fase > 1
+                          ? ` · Fase ${cardEmEdicao.repick_fase}`
+                          : ''}
+                      </span>
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
                   {modalEvt ? `Evento: ${modalEvt.nome}` : 'Oportunidade CRM'} · Estágio: {cardEmEdicao.estagio}
                 </p>

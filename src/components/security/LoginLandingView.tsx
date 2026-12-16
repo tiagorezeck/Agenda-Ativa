@@ -276,7 +276,7 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
             <span>
               {isDirectDeviceMode
                 ? `Acesso Direto Conectado · ${empresaNome}`
-                : 'Sistema Definitivo de Agendamentos, Leads & CRM'}
+                : 'Organização de Eventos e Agendamentos com Segurança'}
             </span>
           </div>
 
@@ -285,15 +285,15 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
               isDark ? 'text-white' : 'text-neutral-900'
             }`}
           >
-            Simplifique seus{' '}
+            Organize seus{' '}
             <span className="bg-gradient-to-r from-orange-500 to-amber-500 bg-clip-text text-transparent">
-              Agendamentos
+              Eventos
             </span>{' '}
-            e Acelere Vendas
+            e Agende com Segurança
           </h1>
 
           <p className={`text-sm md:text-base leading-relaxed ${isDark ? 'text-neutral-400' : 'text-neutral-600'}`}>
-            Gestão completa com Google Sheets e Drive. Anti-overbooking rigoroso, CRM Kanban de arrastar e soltar, metas por agente e controle de aprovações pelo Administrador.
+            Organize seus eventos por edições e fases, controle vagas por horário sem conflitos e ofereça agendamentos online com confirmação rápida, segurança e total praticidade para você e seus participantes.
           </p>
 
           <div className="flex flex-wrap items-center gap-4 pt-2">
@@ -339,9 +339,9 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
             />
             <div className="absolute inset-0 bg-gradient-to-t from-neutral-950 via-transparent to-transparent flex items-end p-6">
               <div className="space-y-1">
-                <span className="text-xs font-bold text-orange-400">Agenda Ativa Pro</span>
+                <span className="text-xs font-bold text-orange-400">Agenda Ativa</span>
                 <p className="text-xs text-neutral-300">
-                  Controle total de horários, CRM e faturamento em tempo real.
+                  Organize eventos, horários, confirmações e atendimentos em um só lugar com segurança.
                 </p>
               </div>
             </div>
@@ -357,16 +357,16 @@ export const LoginLandingView: React.FC<LoginLandingViewProps> = ({
       >
         <div className="flex items-center gap-6">
           <span className="flex items-center gap-1.5">
-            <CheckCircle2 size={14} className="text-orange-500" /> Anti-Overbooking
+            <CheckCircle2 size={14} className="text-orange-500" /> Eventos Organizados
           </span>
           <span className="flex items-center gap-1.5">
-            <CheckCircle2 size={14} className="text-orange-500" /> CRM Kanban
+            <CheckCircle2 size={14} className="text-orange-500" /> Vagas Sem Conflito
           </span>
           <span className="flex items-center gap-1.5">
-            <CheckCircle2 size={14} className="text-orange-500" /> Google Sheets &amp; Drive
+            <CheckCircle2 size={14} className="text-orange-500" /> Confirmação Segura
           </span>
           <span className="flex items-center gap-1.5">
-            <CheckCircle2 size={14} className="text-orange-500" /> Controle de Metas
+            <CheckCircle2 size={14} className="text-orange-500" /> Dados Sincronizados
           </span>
         </div>
         <p>Agenda Ativa &copy; {new Date().getFullYear()}</p>

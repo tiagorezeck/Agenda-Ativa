@@ -296,6 +296,8 @@ export interface CrmOportunidadeEntity {
   pagamento_ganho?: PagamentoGanhoRegistro; // Registro contábil de pagamento ao mover para Ganho
   estagio: EstagioCrm;
   sub_status?: 'FOLLOW' | 'STAND'; // 'FOLLOW' (amarelo) ou 'STAND' (cinza)
+  repick?: boolean; // true quando retornou de Follow-up para Entrada ao reabrir agenda (repick)
+  repick_fase?: number; // Fase da agenda em que retornou como Repick
   motivo_followup?: string; // Comentário/motivo do acompanhamento em Follow-up
   motivo_standby?: string; // Comentário/motivo da pausa em Stand By
   valor_estimado: number;

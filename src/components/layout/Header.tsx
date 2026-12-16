@@ -14,6 +14,7 @@ import {
   isAdminUser
 } from '../../services/authService';
 import { getActiveDriveIdentifier } from '../../services/driveSyncService';
+import { useAppVersion } from '../../services/appVersionService';
 import { UsuarioEntity, NotificacaoEntity } from '../../types/database';
 
 interface HeaderProps {
@@ -83,6 +84,7 @@ export const Header: React.FC<HeaderProps> = ({
   const [showNotificationsDropdown, setShowNotificationsDropdown] = useState(false);
   const [showUserDropdown, setShowUserDropdown] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const appVersion = useAppVersion();
 
   useEffect(() => {
     setNotificacoes(storage.getNotificacoesDoSino());
@@ -425,6 +427,12 @@ export const Header: React.FC<HeaderProps> = ({
             <span className="px-1.5 py-0.5 rounded bg-orange-500/10 text-orange-600 dark:text-orange-400 text-[10px] font-bold">
               {currentUser.perfil}
             </span>
+            {appVersion.hasUpdate && (
+              <span
+                title="Nova versão do aplicativo disponível"
+                className="w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0"
+              />
+            )}
           </button>
 
           {/* Dropdown de Usuário */}
@@ -456,6 +464,53 @@ export const Header: React.FC<HeaderProps> = ({
               </div>
 
               <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800 space-y-1">
+                {appVersion.hasUpdate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void appVersion.applyUpdateNow();
+                    }}
+                    disabled={appVersion.isUpdating}
+                    className="w-full px-3 py-2 rounded-xl text-xs font-bold text-white bg-orange-600 hover:bg-orange-500 flex items-center justify-between gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <span className="flex items-center gap-2">
+                      <RefreshCw size={14} className={appVersion.isUpdating ? 'animate-spin' : ''} />
+                      <span>{appVersion.isUpdating ? 'Atualizando App...' : 'Atualizar App Agora'}</span>
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-white/20 text-[10px] font-bold">
+                      Nova
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    void appVersion.checkNow();
+                  }}
+                  disabled={appVersion.isChecking || appVersion.isUpdating}
+                  className="w-full px-3 py-2 rounded-xl text-xs font-semibold text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw
+                    size={14}
+                    className={`text-orange-500 shrink-0 ${appVersion.isChecking ? 'animate-spin' : ''}`}
+                  />
+                  <span>
+                    {appVersion.isChecking ? 'Verificando atualização...' : 'Verificar Atualização do App'}
+                  </span>
+                </button>
+                {appVersion.feedback && (
+                  <div
+                    className={`mx-1 px-2.5 py-1.5 rounded-lg text-[11px] font-medium ${
+                      appVersion.feedback.type === 'update'
+                        ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800'
+                        : appVersion.feedback.type === 'success'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                        : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300'
+                    }`}
+                  >
+                    {appVersion.feedback.message}
+                  </div>
+                )}
                 {onOpenProfile && (
                   <button
                     onClick={() => {

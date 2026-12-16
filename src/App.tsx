@@ -20,6 +20,7 @@ import { GoalsView } from './components/goals/GoalsView';
 import { InternalPublicPageView } from './components/protocols/InternalPublicPageView';
 import { NotificationsArchiveView } from './components/notifications/NotificationsArchiveView';
 import {
+  AppUpdateBanner,
   PWAInstallStartupModal,
   PwaSettingsView,
   OfflineIndicator
@@ -317,47 +318,60 @@ export default function App() {
   // Se não estiver logado e não for visualização pública, exibe a Mini Landing Page de Login
   if (!isLoggedIn && !isPublicView) {
     return (
-      <>
-        <LoginLandingView
-          onLoginSuccess={() => setIsLoggedIn(true)}
-          onOpenPublicBooking={handleOpenPublicGeneral}
-          theme={theme}
-          onToggleTheme={toggleTheme}
-        />
+      <div className="min-h-screen flex flex-col">
+        <AppUpdateBanner />
+        <div className="flex-1 flex flex-col">
+          <LoginLandingView
+            onLoginSuccess={() => setIsLoggedIn(true)}
+            onOpenPublicBooking={handleOpenPublicGeneral}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+          />
+        </div>
         <PWAInstallStartupModal />
         <OfflineIndicator />
-      </>
+      </div>
     );
   }
 
   // Visualização pública 100% independente (sem acesso ao painel administrativo)
   if (isPublicView) {
     return (
-      <PublicBookingView
-        initialSlug={publicSlug}
-        initialThankYouClosed={isThankYouClosedRoute}
-        theme={theme}
-        onToggleTheme={toggleTheme}
-        onSelectSlug={(newSlug) => {
-          setPublicSlug(newSlug);
-          const ev = storage.getDatabase().eventos.find((e) => e.slug === newSlug);
-          const nextBase = newSlug ? buildPublicEventRoutePath(newSlug, ev?.fase_atual) : '/agendar';
-          const nextUrl = `${nextBase}${window.location.search}`;
-          if (window.location.pathname + window.location.search !== nextUrl) {
-            window.history.pushState({}, '', nextUrl);
-          }
-        }}
-      />
+      <div className="min-h-screen flex flex-col">
+        <AppUpdateBanner />
+        <div className="flex-1 flex flex-col">
+          <PublicBookingView
+            initialSlug={publicSlug}
+            initialThankYouClosed={isThankYouClosedRoute}
+            theme={theme}
+            onToggleTheme={toggleTheme}
+            onSelectSlug={(newSlug) => {
+              setPublicSlug(newSlug);
+              const ev = storage.getDatabase().eventos.find((e) => e.slug === newSlug);
+              const nextBase = newSlug ? buildPublicEventRoutePath(newSlug, ev?.fase_atual) : '/agendar';
+              const nextUrl = `${nextBase}${window.location.search}`;
+              if (window.location.pathname + window.location.search !== nextUrl) {
+                window.history.pushState({}, '', nextUrl);
+              }
+            }}
+          />
+        </div>
+      </div>
     );
   }
 
   // Se o Módulo ENGSEG 2FA estiver ativo e a sessão ainda não verificada
   if (engsegEnabled && !engsegVerified) {
     return (
-      <EngsegTwoFactorGate
-        onVerified={() => setEngsegVerified(true)}
-        onOpenPublic={handleOpenPublicGeneral}
-      />
+      <div className="min-h-screen flex flex-col">
+        <AppUpdateBanner />
+        <div className="flex-1 flex flex-col">
+          <EngsegTwoFactorGate
+            onVerified={() => setEngsegVerified(true)}
+            onOpenPublic={handleOpenPublicGeneral}
+          />
+        </div>
+      </div>
     );
   }
 
@@ -385,6 +399,7 @@ export default function App() {
 
       {/* Área de Conteúdo Principal */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+        <AppUpdateBanner />
         {/* Top Bar Contextual com Alternador de Tema e Controle de Fixação */}
         <Header
           activeTab={activeTab}

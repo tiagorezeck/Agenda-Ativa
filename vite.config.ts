@@ -1,14 +1,59 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, type Plugin} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+
+const APP_BUILD_VERSION =
+  (process.env.VERCEL_GIT_COMMIT_SHA || process.env.BUILD_VERSION || '').trim().slice(0, 12) ||
+  new Date().toISOString();
+
+function appVersionManifestPlugin(version: string): Plugin {
+  const payload = JSON.stringify(
+    {
+      version,
+      builtAt: new Date().toISOString(),
+    },
+    null,
+    2
+  );
+
+  return {
+    name: 'agenda-ativa-version-manifest',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const rawUrl = (req.url || '').split('?')[0];
+        if (rawUrl === '/version.json') {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          res.setHeader('Pragma', 'no-cache');
+          res.setHeader('Expires', '0');
+          res.end(payload);
+          return;
+        }
+        next();
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'version.json',
+        source: payload,
+      });
+    },
+  };
+}
 
 export default defineConfig(() => {
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(APP_BUILD_VERSION),
+    },
     plugins: [
       react(),
       tailwindcss(),
+      appVersionManifestPlugin(APP_BUILD_VERSION),
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
@@ -19,10 +64,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Agenda Ativa — Agendamento, Leads e CRM',
+          name: 'Agenda Ativa — Organização de Eventos e Agendamentos',
           short_name: 'Agenda Ativa',
           description:
-            'Sistema profissional para gestão de eventos, agendamentos, captação de leads e CRM.',
+            'Organize seus eventos, gerencie horários e faça agendamentos online com segurança, praticidade e controle total de vagas em um só lugar.',
           start_url: '/',
           scope: '/',
           display: 'standalone',
@@ -53,14 +98,18 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cleanupOutdatedCaches: true,
+          clientsClaim: true,
+          skipWaiting: true,
           globPatterns: [
             '**/*.{js,css,html,ico,svg,woff,woff2}',
             'pwa-*.png',
             'apple-touch-icon.png',
           ],
+          globIgnores: ['**/version.json'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/version\.json/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.(googleapis|gstatic)\.com\/.*/i,
