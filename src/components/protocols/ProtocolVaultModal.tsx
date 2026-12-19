@@ -30,7 +30,9 @@ import {
   ShieldCheck,
   Loader2,
   Eye,
-  EyeOff
+  EyeOff,
+  LayoutGrid,
+  List
 } from 'lucide-react';
 
 interface ProtocolVaultModalProps {
@@ -127,6 +129,22 @@ export const ProtocolVaultModal: React.FC<ProtocolVaultModalProps> = ({
   const [copiedProtocol, setCopiedProtocol] = useState<string | null>(null);
   const [restoringProtocol, setRestoringProtocol] = useState<string | null>(null);
   const [localRefresh, setLocalRefresh] = useState(0);
+  const [viewMode, setViewMode] = useState<'cards' | 'lista'>(() => {
+    try {
+      const saved = window.localStorage.getItem('agenda_ativa_protocols_view_mode');
+      return saved === 'lista' ? 'lista' : 'cards';
+    } catch {
+      return 'cards';
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('agenda_ativa_protocols_view_mode', viewMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [viewMode]);
 
   const toggleExpand = (protocolo: string) => {
     setExpandedProtocols((prev) => ({ ...prev, [protocolo]: !prev[protocolo] }));
@@ -822,6 +840,37 @@ export const ProtocolVaultModal: React.FC<ProtocolVaultModalProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                      <div className="inline-flex items-center p-0.5 rounded-lg bg-neutral-100 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700">
+                        <button
+                          type="button"
+                          onClick={() => setViewMode('cards')}
+                          aria-pressed={viewMode === 'cards'}
+                          title="Visualizar em cards"
+                          className={`px-2 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                            viewMode === 'cards'
+                              ? 'bg-white dark:bg-neutral-950 text-orange-600 dark:text-orange-400 shadow-2xs'
+                              : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
+                          }`}
+                        >
+                          <LayoutGrid className="w-3.5 h-3.5" />
+                          <span>Cards</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setViewMode('lista')}
+                          aria-pressed={viewMode === 'lista'}
+                          title="Visualizar em lista"
+                          className={`px-2 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                            viewMode === 'lista'
+                              ? 'bg-white dark:bg-neutral-950 text-orange-600 dark:text-orange-400 shadow-2xs'
+                              : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
+                          }`}
+                        >
+                          <List className="w-3.5 h-3.5" />
+                          <span>Lista</span>
+                        </button>
+                      </div>
+
                       {cloudEnabled && (
                         <>
                           <button
@@ -972,6 +1021,242 @@ export const ProtocolVaultModal: React.FC<ProtocolVaultModalProps> = ({
                           ? 'Tente ajustar os filtros de busca, status, data ou horário.'
                           : 'Os novos agendamentos serão gravados automaticamente em JSON separado na nuvem.'}
                       </p>
+                    </div>
+                  ) : viewMode === 'lista' ? (
+                    <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl overflow-hidden shadow-sm">
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="bg-neutral-50 dark:bg-neutral-950 border-b border-neutral-200 dark:border-neutral-800 text-[10px] font-semibold uppercase tracking-wider text-neutral-500 dark:text-neutral-400">
+                              <th className="py-2.5 px-3 whitespace-nowrap">Protocolo</th>
+                              <th className="py-2.5 px-3 whitespace-nowrap">Participante</th>
+                              <th className="py-2.5 px-3 whitespace-nowrap">Evento</th>
+                              <th className="py-2.5 px-3 whitespace-nowrap">Data / Horário</th>
+                              <th className="py-2.5 px-3 whitespace-nowrap">Status</th>
+                              <th className="py-2.5 px-3 whitespace-nowrap">Respostas</th>
+                              <th className="py-2.5 px-3 text-right whitespace-nowrap">Ações</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                            {filteredCards.map((card) => {
+                              const isExpanded = Boolean(expandedProtocols[card.protocolo]);
+                              const isCopied = copiedProtocol === card.protocolo;
+                              const isRestoring = restoringProtocol === card.protocolo;
+                              const primaryFile = vaultFiles.find((f) => f.id_evento === card.id_evento);
+
+                              return (
+                                <React.Fragment key={card.protocolo}>
+                                  <tr className="hover:bg-neutral-50/80 dark:hover:bg-neutral-800/40 transition-colors align-top">
+                                    <td className="py-2.5 px-3 whitespace-nowrap">
+                                      <div className="flex items-center gap-1">
+                                        <span className="font-mono font-bold text-orange-600 dark:text-orange-400">
+                                          {card.protocolo}
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleCopyProtocol(card.protocolo)}
+                                          title="Copiar protocolo"
+                                          className="p-1 rounded text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                                        >
+                                          {isCopied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                                        </button>
+                                      </div>
+                                      {!card.inMainDb && (
+                                        <span className="mt-1 inline-block px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                                          Faltando no Sistema
+                                        </span>
+                                      )}
+                                      {card.inMainDb && card.missingDataInMainDb && (
+                                        <span className="mt-1 inline-block px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                                          Incompleto
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3 min-w-[160px]">
+                                      <div className="font-semibold text-neutral-900 dark:text-white">
+                                        {card.dados_cliente?.nome || 'Sem nome'}
+                                      </div>
+                                      {card.dados_cliente?.whatsapp && (
+                                        <div className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400">
+                                          {formatarTelefoneBR(card.dados_cliente.whatsapp)}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3 min-w-[140px]">
+                                      <div className="font-medium text-neutral-900 dark:text-white">
+                                        {card.evento_nome}
+                                      </div>
+                                      {card.dados_cliente?.local && (
+                                        <div className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                                          {card.dados_cliente.local}
+                                        </div>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-3 whitespace-nowrap font-mono tabular-nums">
+                                      <div className="font-medium text-neutral-900 dark:text-white">
+                                        {formatarDataBR(card.data_agendamento)}
+                                      </div>
+                                      <div className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                                        {card.hora_inicio}
+                                        {card.hora_fim && card.hora_fim !== card.hora_inicio ? `–${card.hora_fim}` : ''}
+                                      </div>
+                                    </td>
+                                    <td className="py-2.5 px-3 whitespace-nowrap">
+                                      <span
+                                        className={`inline-block px-2 py-0.5 rounded-md border text-[10px] font-bold uppercase tracking-wide ${getStatusPillClasses(
+                                          card.status
+                                        )}`}
+                                      >
+                                        {getStatusLabel(card.status)}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-3 whitespace-nowrap">
+                                      <button
+                                        type="button"
+                                        onClick={() => toggleExpand(card.protocolo)}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 text-[11px] font-semibold cursor-pointer"
+                                      >
+                                        <span>{isExpanded ? 'Ocultar' : 'Ver'}</span>
+                                        {isExpanded ? (
+                                          <ChevronUp className="w-3.5 h-3.5 text-orange-500" />
+                                        ) : (
+                                          <ChevronDown className="w-3.5 h-3.5 text-neutral-400" />
+                                        )}
+                                      </button>
+                                    </td>
+                                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                      <div className="inline-flex items-center justify-end gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDownloadSingleJson(card)}
+                                          title="Baixar JSON deste protocolo"
+                                          className="p-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-950 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-200 cursor-pointer"
+                                        >
+                                          <Download className="w-3.5 h-3.5 text-orange-500" />
+                                        </button>
+                                        {mode === 'system_event' && (!card.inMainDb || card.missingDataInMainDb) && (
+                                          <button
+                                            type="button"
+                                            disabled={isRestoring}
+                                            onClick={() => handleRestoreCard(card)}
+                                            className="px-2 py-1 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                          >
+                                            {isRestoring ? (
+                                              <Loader2 className="w-3 h-3 animate-spin" />
+                                            ) : (
+                                              <RotateCcw className="w-3 h-3" />
+                                            )}
+                                            <span>{card.inMainDb ? 'Completar' : 'Recadastrar'}</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                  {isExpanded && (
+                                    <tr className="bg-neutral-50/70 dark:bg-neutral-950/70">
+                                      <td colSpan={7} className="p-3.5 border-t border-neutral-100 dark:border-neutral-800 space-y-2.5">
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+                                          <div>
+                                            <span className="text-[10px] uppercase tracking-wider font-semibold text-neutral-400 block">
+                                              Nome Completo
+                                            </span>
+                                            <span className="font-semibold text-neutral-900 dark:text-white">
+                                              {card.dados_cliente?.nome || '-'}
+                                            </span>
+                                          </div>
+                                          <div>
+                                            <span className="text-[10px] uppercase tracking-wider font-semibold text-neutral-400 block">
+                                              WhatsApp
+                                            </span>
+                                            <span className="font-mono text-neutral-900 dark:text-white">
+                                              {card.dados_cliente?.whatsapp ? formatarTelefoneBR(card.dados_cliente.whatsapp) : '-'}
+                                            </span>
+                                          </div>
+                                          <div>
+                                            <span className="text-[10px] uppercase tracking-wider font-semibold text-neutral-400 block">
+                                              E-mail
+                                            </span>
+                                            <span className="text-neutral-900 dark:text-white break-all">
+                                              {card.dados_cliente?.email || '-'}
+                                            </span>
+                                          </div>
+                                          <div>
+                                            <span className="text-[10px] uppercase tracking-wider font-semibold text-neutral-400 block">
+                                              Local / Escola
+                                            </span>
+                                            <span className="text-neutral-900 dark:text-white">
+                                              {card.dados_cliente?.local || '-'}
+                                            </span>
+                                          </div>
+                                          {card.dados_cliente?.aluno_ganhador && (
+                                            <div>
+                                              <span className="text-[10px] uppercase tracking-wider font-semibold text-neutral-400 block">
+                                                Aluno Premiado / Ganhador
+                                              </span>
+                                              <span className="font-semibold text-neutral-900 dark:text-white">
+                                                {card.dados_cliente.aluno_ganhador}
+                                              </span>
+                                            </div>
+                                          )}
+                                          <div>
+                                            <span className="text-[10px] uppercase tracking-wider font-semibold text-neutral-400 block">
+                                              Emitido em
+                                            </span>
+                                            <span className="font-mono text-neutral-600 dark:text-neutral-300">
+                                              {formatDateTimeBr(card.criado_em)}
+                                            </span>
+                                          </div>
+                                        </div>
+                                        {Array.isArray(card.respostas) && card.respostas.length > 0 && (
+                                          <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 space-y-1.5">
+                                            <span className="text-[10px] uppercase tracking-wider font-bold text-orange-600 dark:text-orange-400 block">
+                                              Respostas do Formulário ({card.respostas.length})
+                                            </span>
+                                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                                              {card.respostas.map((r, idx) => (
+                                                <div
+                                                  key={`${card.protocolo}-row-${r.id_campo}-${idx}`}
+                                                  className="p-2 rounded-lg bg-white dark:bg-neutral-900 border border-neutral-200/70 dark:border-neutral-800"
+                                                >
+                                                  <span className="text-[10px] font-semibold text-neutral-500 dark:text-neutral-400 block">
+                                                    {r.label || r.id_campo}
+                                                  </span>
+                                                  <span className="text-xs font-medium text-neutral-900 dark:text-white break-words">
+                                                    {r.valor || '-'}
+                                                  </span>
+                                                </div>
+                                              ))}
+                                            </div>
+                                          </div>
+                                        )}
+                                        {card.motivo_cancelamento && (
+                                          <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 text-[11px] text-rose-600 dark:text-rose-400">
+                                            <strong>Motivo do cancelamento:</strong> {card.motivo_cancelamento}
+                                          </div>
+                                        )}
+                                        {primaryFile?.fileUrl && (
+                                          <div className="pt-2 border-t border-neutral-200 dark:border-neutral-800 flex items-center justify-between text-[11px] text-neutral-500">
+                                            <span className="truncate font-mono">{primaryFile.fileName}</span>
+                                            <a
+                                              href={primaryFile.fileUrl}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              className="text-orange-600 dark:text-orange-400 hover:underline flex items-center gap-1 shrink-0 font-semibold"
+                                            >
+                                              <span>Abrir JSON no Drive</span>
+                                              <ExternalLink className="w-3 h-3" />
+                                            </a>
+                                          </div>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  )}
+                                </React.Fragment>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
                   ) : (
                     <div className="space-y-3">{filteredCards.map(renderProtocolCard)}</div>

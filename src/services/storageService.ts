@@ -3452,14 +3452,60 @@ class StorageService {
     agendamento.hora_fim = novaHoraFimNorm;
     agendamento.status = 'CONFIRMADO';
 
+    const nowReschedIso = new Date().toISOString();
+    const faseEventoResched = Math.max(1, Number(evento.fase_atual) || 1);
+    const dataBrResched = formatarDataBR(novaDataNorm);
+    let isRepickResched = Boolean(isExpiredNoShow || faseEventoResched > 1);
+
+    for (const crmCard of this.db.crm) {
+      if (crmCard.id_agendamento_origem !== agendamento.id_agendamento) continue;
+      const isFollowCard =
+        crmCard.estagio === 'FOLLOW_UP' ||
+        (crmCard.estagio === 'FOLLOW_UP_STAND_BY' && crmCard.sub_status !== 'STAND');
+      if (isFollowCard) {
+        const prevEstagio = crmCard.estagio;
+        crmCard.estagio = 'ENTRADA';
+        crmCard.sub_status = undefined;
+        crmCard.repick = true;
+        crmCard.repick_fase = faseEventoResched;
+        crmCard.atualizado_em = nowReschedIso;
+        isRepickResched = true;
+        this.db.historico_crm.unshift({
+          id_historico: `HCRM-${gerarCodigoAleatorio(6)}`,
+          id_oportunidade: crmCard.id_oportunidade,
+          tipo: 'MUDANCA_ESTAGIO',
+          estagio_anterior: prevEstagio,
+          estagio_novo: 'ENTRADA',
+          descricao: `Cliente remarcou o agendamento ${agendamento.protocolo} para ${dataBrResched} às ${novaHoraInicioNorm}. Retornou automaticamente de Follow-up para Entrada (${faseEventoResched > 1 ? `Repick · Fase ${faseEventoResched}` : 'Repick'}).`,
+          usuario_id: 'SISTEMA',
+          criado_em: nowReschedIso
+        });
+      } else if (isRepickResched) {
+        crmCard.repick = true;
+        crmCard.repick_fase = faseEventoResched;
+        crmCard.atualizado_em = nowReschedIso;
+        this.db.historico_crm.unshift({
+          id_historico: `HCRM-${gerarCodigoAleatorio(6)}`,
+          id_oportunidade: crmCard.id_oportunidade,
+          tipo: 'NOTA',
+          descricao: `Cliente remarcou o agendamento ${agendamento.protocolo} para ${dataBrResched} às ${novaHoraInicioNorm} (${faseEventoResched > 1 ? `Repick · Fase ${faseEventoResched}` : 'Repick'}).`,
+          usuario_id: 'SISTEMA',
+          criado_em: nowReschedIso
+        });
+      }
+    }
+
+    const repickTag = isRepickResched
+      ? ` (${faseEventoResched > 1 ? `Repick · Fase ${faseEventoResched}` : 'Repick'})`
+      : '';
     const leadResch = this.db.leads.find(l => l.id_lead === agendamento.id_lead);
     this.adicionarNotificacao(
       'AGENDAMENTO',
-      'Agendamento Remarcado pelo Cliente',
-      `${leadResch?.nome || 'Participante'} remarcou "${evento.nome}" para ${formatarDataBR(novaDataNorm)} às ${novaHoraInicioNorm} (Protocolo: ${agendamento.protocolo})`,
+      isRepickResched ? 'Repick Remarcado pelo Cliente' : 'Agendamento Remarcado pelo Cliente',
+      `${leadResch?.nome || 'Participante'} remarcou "${evento.nome}"${repickTag} para ${dataBrResched} às ${novaHoraInicioNorm} (Protocolo: ${agendamento.protocolo})`,
       true
     );
-    this.log('INFO', 'BOOKING_RESCHEDULED', `Protocolo ${agendamento.protocolo} remarcado de ${oldDate} para ${novaDataNorm} ${novaHoraInicioNorm}.`);
+    this.log('INFO', 'BOOKING_RESCHEDULED', `Protocolo ${agendamento.protocolo} remarcado de ${oldDate} para ${novaDataNorm} ${novaHoraInicioNorm}${repickTag}.`);
     this.salvar(this.db);
     triggerBookingConfirmedWhatsApp({ agendamento, lead: leadResch, evento, isReschedule: true }).catch(() => {});
     return agendamento;
@@ -3565,7 +3611,16 @@ class StorageService {
     this.db.campos_formulario.push(...sanitizedCampos);
 
     if (reabriuAgenda) {
-      this.moverFollowUpsParaEntradaRepick(evento.id_evento, Math.max(1, Number(evento.fase_atual) || 1));
+      const faseRepick = Math.max(1, Number(evento.fase_atual) || 1);
+      const movidosRepick = this.moverFollowUpsParaEntradaRepick(evento.id_evento, faseRepick);
+      if (movidosRepick > 0) {
+        this.adicionarNotificacao(
+          'SISTEMA',
+          `Agenda Reaberta (${faseRepick > 1 ? `Repick · Fase ${faseRepick}` : 'Repick'})`,
+          `O evento "${evento.nome}" foi reaberto e ${movidosRepick} lead(s) em Follow-up retornaram para Entrada como Repick.`,
+          true
+        );
+      }
     }
 
     this.log('INFO', 'EVENT_SAVED', `Evento ${evento.nome} (${evento.id_evento}) salvo.`);
@@ -3595,10 +3650,20 @@ class StorageService {
 
     const estavaFechado = current.status !== 'PUBLICADO' || current.agenda_publica_ativa === false;
     const agoraAberto = updated.status === 'PUBLICADO' && updated.agenda_publica_ativa !== false;
+    const faseRepickCfg = Math.max(1, Number(updated.fase_atual) || 1);
     const movedRepick =
       estavaFechado && agoraAberto
-        ? this.moverFollowUpsParaEntradaRepick(idEvento, Math.max(1, Number(updated.fase_atual) || 1))
+        ? this.moverFollowUpsParaEntradaRepick(idEvento, faseRepickCfg)
         : 0;
+
+    if (movedRepick > 0) {
+      this.adicionarNotificacao(
+        'SISTEMA',
+        `Agenda Reaberta (${faseRepickCfg > 1 ? `Repick · Fase ${faseRepickCfg}` : 'Repick'})`,
+        `O evento "${updated.nome}" foi reaberto e ${movedRepick} lead(s) em Follow-up retornaram para Entrada como Repick.`,
+        true
+      );
+    }
 
     this.log('INFO', 'EVENT_PUBLIC_CONFIG_UPDATED', `Configuração pública de "${updated.nome}" atualizada.`);
     if (movedRepick > 0) {

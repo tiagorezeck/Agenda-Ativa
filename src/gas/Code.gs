@@ -120,7 +120,7 @@ var SHEETS_SCHEMA = {
     "produto_valor_mensal", "produto_parcelas",
     "estagio", "sub_status", "valor_estimado", "valor_fechado", "responsavel_id",
     "data_proximo_followup", "motivo_perda", "data_fechamento",
-    "ordem_coluna", "criado_em", "atualizado_em"
+    "ordem_coluna", "criado_em", "atualizado_em", "repick", "repick_fase"
   ],
   HISTORICO_CRM: [
     "id_historico", "id_oportunidade", "tipo", "estagio_anterior",
@@ -1447,6 +1447,8 @@ function executeAtomicRescheduleOnDb(db, input) {
   db.horarios = Array.isArray(db.horarios) ? db.horarios : [];
   db.bloqueios = Array.isArray(db.bloqueios) ? db.bloqueios : [];
   db.leads = Array.isArray(db.leads) ? db.leads : [];
+  db.crm = Array.isArray(db.crm) ? db.crm : [];
+  db.historico_crm = Array.isArray(db.historico_crm) ? db.historico_crm : [];
   db.notificacoes = Array.isArray(db.notificacoes) ? db.notificacoes : [];
   db.logs = Array.isArray(db.logs) ? db.logs : [];
 
@@ -1582,13 +1584,58 @@ function executeAtomicRescheduleOnDb(db, input) {
   agd.status = "CONFIRMADO";
 
   var nowReschedIso = new Date().toISOString();
+  var faseEventoResched = Math.max(1, Number(evento.fase_atual) || 1);
   var leadNomeResched = (lead && lead.nome) ? lead.nome : agd.protocolo;
   var dataBrResched = formatBrDateFromIso_(novaData);
+  var isRepickResched = Boolean(isExpiredNoShowRem || faseEventoResched > 1);
+
+  for (var ci = 0; ci < db.crm.length; ci++) {
+    var crmCard = db.crm[ci];
+    if (!crmCard || crmCard.id_agendamento_origem !== agd.id_agendamento) continue;
+    var isFollowCard =
+      crmCard.estagio === "FOLLOW_UP" ||
+      (crmCard.estagio === "FOLLOW_UP_STAND_BY" && crmCard.sub_status !== "STAND");
+    if (isFollowCard) {
+      var prevEstagioResched = crmCard.estagio;
+      crmCard.estagio = "ENTRADA";
+      crmCard.sub_status = "";
+      crmCard.repick = true;
+      crmCard.repick_fase = faseEventoResched;
+      crmCard.atualizado_em = nowReschedIso;
+      isRepickResched = true;
+      db.historico_crm.unshift({
+        id_historico: "HCRM-" + Utilities.getUuid().slice(0, 8).toUpperCase(),
+        id_oportunidade: crmCard.id_oportunidade,
+        tipo: "MUDANCA_ESTAGIO",
+        estagio_anterior: prevEstagioResched,
+        estagio_novo: "ENTRADA",
+        descricao: "Cliente remarcou o agendamento " + agd.protocolo + " para " + dataBrResched + " às " + novaHoraInicio + ". Retornou automaticamente de Follow-up para Entrada (" + (faseEventoResched > 1 ? "Repick · Fase " + faseEventoResched : "Repick") + ").",
+        usuario_id: "SISTEMA",
+        criado_em: nowReschedIso
+      });
+    } else if (isRepickResched) {
+      crmCard.repick = true;
+      crmCard.repick_fase = faseEventoResched;
+      crmCard.atualizado_em = nowReschedIso;
+      db.historico_crm.unshift({
+        id_historico: "HCRM-" + Utilities.getUuid().slice(0, 8).toUpperCase(),
+        id_oportunidade: crmCard.id_oportunidade,
+        tipo: "NOTA",
+        descricao: "Cliente remarcou o agendamento " + agd.protocolo + " para " + dataBrResched + " às " + novaHoraInicio + " (" + (faseEventoResched > 1 ? "Repick · Fase " + faseEventoResched : "Repick") + ").",
+        usuario_id: "SISTEMA",
+        criado_em: nowReschedIso
+      });
+    }
+  }
+
+  var repickTagNotif = isRepickResched
+    ? " (" + (faseEventoResched > 1 ? "Repick · Fase " + faseEventoResched : "Repick") + ")"
+    : "";
   pushUniqueNotification_(db, {
     id_notificacao: "NTF-" + Utilities.getUuid().slice(0, 8).toUpperCase(),
     tipo: "AGENDAMENTO",
-    titulo: "Agendamento Remarcado pelo Cliente",
-    mensagem: leadNomeResched + " remarcou \"" + evento.nome + "\" para " + dataBrResched + " às " + novaHoraInicio + " · Protocolo " + agd.protocolo,
+    titulo: isRepickResched ? "Repick Remarcado pelo Cliente" : "Agendamento Remarcado pelo Cliente",
+    mensagem: leadNomeResched + " remarcou \"" + evento.nome + "\"" + repickTagNotif + " para " + dataBrResched + " às " + novaHoraInicio + " · Protocolo " + agd.protocolo,
     lida: false,
     criado_em: nowReschedIso
   });
@@ -1598,7 +1645,7 @@ function executeAtomicRescheduleOnDb(db, input) {
     nivel: "INFO",
     origem: "GAS_V2",
     acao: "BOOKING_RESCHEDULED",
-    detalhes: "Protocolo " + protocolo + " remarcado de " + oldInfo + " para " + novaData + " " + novaHoraInicio,
+    detalhes: "Protocolo " + protocolo + " remarcado de " + oldInfo + " para " + novaData + " " + novaHoraInicio + repickTagNotif,
     ip_ou_user_agent: "",
     timestamp: nowReschedIso
   });
@@ -2047,7 +2094,8 @@ function syncDataToGoogleSheets(ss, data, previousData) {
         c.estagio || "ENTRADA", c.sub_status || "FOLLOW",
         Number(c.valor_estimado) || 0, Number(c.valor_fechado) || 0, c.responsavel_id || "",
         c.data_proximo_followup || "", c.motivo_perda || "", c.data_fechamento || "",
-        Number(c.ordem_coluna) || 1, c.criado_em || "", c.atualizado_em || ""
+        Number(c.ordem_coluna) || 1, c.criado_em || "", c.atualizado_em || "",
+        c.repick === true ? true : false, c.repick_fase ? Number(c.repick_fase) : ""
       ];
     });
   }
@@ -2253,7 +2301,8 @@ function syncBookingDeltaToSheets(ss, touched, fullDb) {
           c.estagio || "ENTRADA", c.sub_status || "FOLLOW",
           Number(c.valor_estimado) || 0, Number(c.valor_fechado) || 0, c.responsavel_id || "",
           c.data_proximo_followup || "", c.motivo_perda || "", c.data_fechamento || "",
-          Number(c.ordem_coluna) || 1, c.criado_em || "", c.atualizado_em || ""
+          Number(c.ordem_coluna) || 1, c.criado_em || "", c.atualizado_em || "",
+          c.repick === true ? true : false, c.repick_fase ? Number(c.repick_fase) : ""
         ];
       };
       if (crmInfo.schemaChanged && fullDb && Array.isArray(fullDb.crm)) {
@@ -2349,7 +2398,8 @@ function syncBookingStatusDeltaToSheets(ss, data) {
       c.estagio || "ENTRADA", c.sub_status || "FOLLOW",
       Number(c.valor_estimado) || 0, Number(c.valor_fechado) || 0, c.responsavel_id || "",
       c.data_proximo_followup || "", c.motivo_perda || "", c.data_fechamento || "",
-      Number(c.ordem_coluna) || 1, c.criado_em || "", c.atualizado_em || ""
+      Number(c.ordem_coluna) || 1, c.criado_em || "", c.atualizado_em || "",
+      c.repick === true ? true : false, c.repick_fase ? Number(c.repick_fase) : ""
     ];
   });
   mirrorArrayToSheet(ss, "HISTORICO_CRM", SHEETS_SCHEMA.HISTORICO_CRM, data.historico_crm, function(hc) {
@@ -2691,6 +2741,8 @@ function readDatabaseFromSheets(folder) {
         };
       }),
       crm: crmRaw.map(function(c) {
+        var isRepickRow = c.repick === true || String(c.repick).toLowerCase() === "true";
+        var repickFaseNum = Number(c.repick_fase);
         return {
           id_oportunidade: String(c.id_oportunidade || ""),
           id_lead: String(c.id_lead || ""),
@@ -2709,7 +2761,9 @@ function readDatabaseFromSheets(folder) {
           data_fechamento: c.data_fechamento ? formatSheetDate_(c.data_fechamento, ssTz) : undefined,
           ordem_coluna: Number(c.ordem_coluna) || 1,
           criado_em: String(c.criado_em || ""),
-          atualizado_em: String(c.atualizado_em || "")
+          atualizado_em: String(c.atualizado_em || ""),
+          repick: isRepickRow ? true : undefined,
+          repick_fase: repickFaseNum > 0 ? repickFaseNum : undefined
         };
       }),
       historico_crm: histCrmRaw.map(function(hc) {
